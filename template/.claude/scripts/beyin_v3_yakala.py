@@ -911,6 +911,10 @@ def now():
     return datetime.now().astimezone()
 
 
+def _stamp():
+    return now().isoformat(timespec='seconds')
+
+
 def slug(text, limit=48):
     text = str(text or '').replace('ı', 'i').replace('İ', 'I')
     text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii').lower()
@@ -1062,8 +1066,12 @@ def _card_snapshot(path):
     return raw
 
 
+def _lf(text):
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
 def _card_text(path):
-    return _card_snapshot(path).decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    return _lf(_card_snapshot(path).decode('utf-8-sig'))
 
 
 def read_card(path):
@@ -1247,10 +1255,13 @@ def _confined_folder(vault, folder):
     return Path(folder)
 
 
+_NO_FOLLOW = getattr(os, 'O_NOFOLLOW', 0)  # a planted link is refused, not opened
+_PLAIN = getattr(os, 'O_BINARY', 0) | _NO_FOLLOW
+
+
 def _new_file(path, mode=0o666):
-    """Create, never replace; a planted link is not followed."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    return os.fdopen(os.open(str(path), flags, mode), 'wb')
+    """Create, never replace."""
+    return os.fdopen(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _PLAIN, mode), 'wb')
 
 
 def _local_only(vault, folder):
@@ -1427,8 +1438,7 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
             addition += '\n\n' + SAME_PAGE + ':\n\n' + _bullets(aliases)
         # A hand-edited link can change category. Leave unchanged lists and user annotations intact.
         if (public, local) != kept:
-            for key, values, name in (('ek_urller', public, 'Ek bağlantılar'),
-                                      ('ek_urller_yerel', local, LOCAL_LINKS)):
+            for key, values, name in (('ek_urller', public, 'Ek bağlantılar'), ('ek_urller_yerel', local, LOCAL_LINKS)):
                 if values:
                     meta[key] = values
                     if _section(body, name):
@@ -1457,12 +1467,10 @@ def _capture(vault, folder, existing, url, text, files, why, app, title, tool, c
         body = '# ' + meta['baslik'] + '\n\n## Neden\n\n' + why
         if url:
             body += '\n\n## Kaynak\n\n' + url
-        if public:
-            meta['ek_urller'] = public
-            body += '\n\n## Ek bağlantılar\n\n' + _bullets(public)
-        if local:
-            meta['ek_urller_yerel'] = local
-            body += '\n\n## ' + LOCAL_LINKS + '\n\n' + _bullets(local, True)
+        for key, values, name in (('ek_urller', public, 'Ek bağlantılar'), ('ek_urller_yerel', local, LOCAL_LINKS)):
+            if values:
+                meta[key] = values
+                body += '\n\n## ' + name + '\n\n' + _bullets(values, name == LOCAL_LINKS)
         aliases = _other_addresses(given, [url] + public + local)
         if aliases:
             body += '\n\n## ' + SAME_PAGE + '\n\n' + _bullets(aliases)
@@ -1552,10 +1560,8 @@ def _capture_source(source):
         raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source))
     if not stat.S_ISREG(info.st_mode):
         raise ValueError('Dosya bulunamadi: ' + str(source))
-    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
-             getattr(os, 'O_NONBLOCK', 0))  # a name swapped for a link or a pipe is not opened or waited on
-    try:
-        descriptor = os.open(source, flags)
+    try:  # a name swapped for a link or a pipe is not opened or waited on
+        descriptor = os.open(source, os.O_RDONLY | _PLAIN | getattr(os, 'O_NONBLOCK', 0))
     except OSError:
         if os.path.islink(source):
             raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source)) from None
@@ -1836,11 +1842,10 @@ def _prompt_defuddle_approval(state):
         if sys.stdin is None or not sys.stdin.isatty():
             print('Defuddle ilk onayı etkileşimli terminal gerektirir; npx çalıştırılmadı.', file=sys.stderr)
             return False
-        print(f'\nYakala, web sayfalarından metin çıkarmak için "npx -y {DEFUDDLE}" paketini indirip çalıştırmak istiyor.', file=sys.stderr)
-        print('Bu işlem: Node.js (npx) gerektirir, defuddle paketini geçici olarak indirir, kullanıcı ayrıcalıklarıyla çalışır.', file=sys.stderr)
-        print(f'Sürüm sabit: {DEFUDDLE}; bu sabitleme paket içeriğini veya yayıncıyı doğrulamaz.', file=sys.stderr)
-        print('Onay veriyor musunuz? [e/E/yes/Y] ', end='', file=sys.stderr)
-        sys.stderr.flush()
+        print(f'\nYakala, web sayfalarından metin çıkarmak için "npx -y {DEFUDDLE}" paketini indirip çalıştırmak istiyor.\n'
+              'Bu işlem: Node.js (npx) gerektirir, defuddle paketini geçici olarak indirir, kullanıcı ayrıcalıklarıyla çalışır.\n'
+              f'Sürüm sabit: {DEFUDDLE}; bu sabitleme paket içeriğini veya yayıncıyı doğrulamaz.\n'
+              'Onay veriyor musunuz? [e/E/yes/Y] ', end='', file=sys.stderr, flush=True)
         response = sys.stdin.readline(129)
         if len(response) <= 128 and response.strip().lower() in ('e', 'evet', 'yes', 'y'):
             _grant_defuddle_approval(state)
@@ -2764,6 +2769,10 @@ def _other_warning(meta):
     return text.strip() or None
 
 
+def _notes(*parts):
+    return ' '.join(filter(None, parts))
+
+
 def _with_clip(clipped, text):
     """Keep a signed-in browser clip if the fetched page lacks it, e.g. a login screen."""
     def words(value):
@@ -2834,8 +2843,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
 
         for link in _card_attachment_links(meta, body):
             path = _card_file(vault_root, card, link)
-            identity = path.stat()
-            identity = (identity.st_dev, identity.st_ino) if identity.st_ino else str(path)
+            found_file = path.stat()
+            identity = _file_identity(found_file) if found_file.st_ino else str(path)
             if identity in seen:
                 continue  # a file listed again (or under another name) is read once
             seen.add(identity)
@@ -2849,8 +2858,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     with path.open('rb') as source:
                         data = source.read(budget + 1)
                     cut = len(data) > budget
-                    content = _head_text(data[:budget], 'utf-8-sig', 'strict', final=not cut)
-                    content = content.replace('\r\n', '\n').replace('\r', '\n')  # as read_text did
+                    content = _lf(_head_text(data[:budget], 'utf-8-sig', 'strict', final=not cut))  # as read_text did
                 except UnicodeDecodeError:
                     warnings.append(f'{path.name}: okunamadı (UTF-8)')
                 else:
@@ -2888,7 +2896,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None
         if document_issues:
             detail = '; '.join(document_issues) + '; cikarilan metin eksik olabilir, kalan icerik icin dosyayi ajan incelesin.'
-            note = ' '.join(filter(None, (note, detail)))
+            note = _notes(note, detail)
         info['uyari'] = note
         if parts:
             return '\n\n'.join(parts), 'dosya', note
@@ -2898,13 +2906,13 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         clip = None
         if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
             warning = _PAGE_MISSING + _PAGE_RETRY
-            clip = clipped, 'web-clipper', ' '.join(filter(None, (legacy, warning)))
+            clip = clipped, 'web-clipper', _notes(legacy, warning)
         try:
             _safe_network_url(url)  # before npx/yt-dlp can make the first request
         except ValueError as exc:
             if clip is None or isinstance(exc.__cause__, OSError) and not _page_missing(meta):
                 raise  # no DNS answer: this computer may be offline, a later run can still get the page
-            info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
+            info['uyari'] = _notes(_other_warning(meta), warning)
             return clip
         check = {}
         text, method = via_defuddle(url, found, info, state=state), 'defuddle'
@@ -2921,12 +2929,12 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             if _page_missing(meta):
                 info.setdefault('uyari', _other_warning(meta))  # the page is here now
             text, note = _with_clip(clipped, text)
-            return text, method, ' '.join(filter(None, (check.get('uyari'), note))) or None
+            return text, method, _notes(check.get('uyari'), note) or None
         if clip:
             if kind == 'pdf' or info.get('dosya'):  # trying again would only find the file again
-                warning, clip = _FILE_LINK, (clipped, 'web-clipper', ' '.join(filter(None, (legacy, _FILE_LINK))))
+                warning, clip = _FILE_LINK, (clipped, 'web-clipper', _notes(legacy, _FILE_LINK))
             info.clear()  # nothing of the failed attempts describes the clip
-            info['uyari'] = ' '.join(filter(None, (_other_warning(meta), warning)))
+            info['uyari'] = _notes(_other_warning(meta), warning)
             return clip
         if info.get('ag_engeli'):
             return None, None, 'Sayfa yerel veya ozel bir ag adresine yonlendirdi; Yakala o adrese baglanmadi.'
@@ -2956,7 +2964,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     for card in targets:
         try:  # a sync can replace a listed card while earlier cards are extracted
             expected = _card_snapshot(card['path'])
-            meta, body = _parse_card_text(expected.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n'))
+            meta, body = _parse_card_text(_lf(expected.decode('utf-8-sig')))
         except (OSError, ValueError):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
@@ -2972,14 +2980,12 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             text, method, note = extract(vault, card, found, allow_audio, info, state)
         except Exception as exc:  # one broken source must not stop the queue
             text, method, note, info = None, None, type(exc).__name__ + ': ' + _extracted_unicode(str(exc))[:200], {}
-        cleaned = _extracted_unicode(text)
-        clean_info = {key: _extracted_unicode(value) for key, value in info.items()}
-        clean_note = _extracted_unicode(note)
-        if cleaned != text or clean_info != info or clean_note != note:
+        given = text, info, note
+        text, note = _extracted_unicode(text), _extracted_unicode(note)
+        info = {key: _extracted_unicode(value) for key, value in info.items()}
+        if (text, info, note) != given:
             notice = 'Kaynakta gecersiz Unicode bulundu; eslesmeyen karakterler � ile degistirildi.'
-            clean_info['uyari'] = ' '.join(filter(None, (clean_info.get('uyari'), notice)))
-            clean_note = ' '.join(filter(None, (clean_note, notice)))
-        text, info, note = cleaned, clean_info, clean_note
+            info['uyari'], note = _notes(info.get('uyari'), notice), _notes(note, notice)
         raw = card['path'].parent / RAW / (card['id'] + '.md')
         raw_rel = raw.relative_to(vault).as_posix()
         entry = {'id': card['id'], 'kart': card['path'].relative_to(vault).as_posix(),
@@ -3003,7 +3009,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                 header = ['---', 'tur: yakala-ham', 'kart: ' + _json_line(entry['kart']),
                           'baslik: ' + _json_line(meta.get('baslik') or ''),
                           'url: ' + _json_line(meta.get('url') or ''),
-                          'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
+                          'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(_stamp()),
                           'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
                 for source, target in PAGE_META_KEYS:
                     # Only remove legacy copies that still match. Keep user and template values.
@@ -3024,7 +3030,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                     if len(clip) > 200:
                         clip = 'Tam metin ham dosyaya tasindi: `' + raw_rel + '`'
                     body = _CLIPPER_SECTION.sub(lambda m: f'## {m[1]}\n\n{clip}\n\n', body, count=1)
-                meta.update(durum='cikarildi', yontem=method, ham=raw_rel)
+                done = dict(durum='cikarildi', yontem=method, ham=raw_rel)
+                meta.update(done)
                 meta.pop('hata', None)
                 # A missing check must leave an earlier warning intact.
                 for key in ('dil', 'altyazi', 'uyari'):
@@ -3032,14 +3039,15 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
                         meta.pop(key, None)
                         if info[key]:
                             meta[key] = info[key]
-                entry.update(durum='cikarildi', yontem=method, ham=raw_rel, karakter=len(text))
+                entry.update(done, karakter=len(text))
                 entry.update({key: info[key] for key in ('dil', 'altyazi') if info.get(key)})
                 if meta.get('uyari') and not note:
                     note = meta['uyari']  # an unavailable check does not silently hide an earlier warning
             elif method == 'web-clipper-mevcut':
-                meta.update(durum='cikarildi', yontem='web-clipper', ham=raw_rel)
+                done = dict(durum='cikarildi', yontem='web-clipper', ham=raw_rel)
+                meta.update(done)
                 meta.pop('hata', None)
-                entry.update(durum='cikarildi', yontem='web-clipper', ham=raw_rel)
+                entry.update(done)
             elif method == 'ajan-okusun':  # a file card without readable text
                 for key in ('ham', 'hata', 'uyari'):
                     meta.pop(key, None)
@@ -3090,7 +3098,7 @@ def finish(vault, card_id, sources=(), summary=None, state=None):
             source = str(source).replace('\\', '/')
             _safe_vault_file(vault, source)
             links.append('- [[' + source.removesuffix('.md') + ']]')
-        meta.update(durum='islendi', islendi=now().isoformat(timespec='seconds'))
+        meta.update(durum='islendi', islendi=_stamp())
         addition = '\n\n## Islendi\n\n' + ((summary.strip() + '\n\n') if summary else '') + '\n'.join(links)
         write_card(card['path'], meta, body + addition)
         return {'status': 'islendi', 'id': card['id'], 'bilgi': sources}
@@ -7205,7 +7213,7 @@ def _listener_log(state, line):
         folder = Path(state) / 'yakala'
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / 'dinleyici.log', 'a', encoding='utf-8') as out:
-            out.write(now().isoformat(timespec='seconds') + ' ' + line + '\n')
+            out.write(_stamp() + ' ' + line + '\n')
     except OSError:
         pass
 
@@ -8475,10 +8483,18 @@ def _mac_path():
                                    '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']))
 
 
+def _launchctl(*arguments):
+    return subprocess.run(['launchctl', *arguments], capture_output=True)
+
+
+def _launch_domain():
+    return 'gui/' + str(os.getuid())
+
+
 def _bootstrap_with_retry(domain, agent, retries=5, delay=0.2):
     """`launchctl bootstrap` answers EIO (5) until the job that was just booted out is completely gone."""
     for attempt in range(retries):
-        proc = subprocess.run(['launchctl', 'bootstrap', domain, str(agent)], capture_output=True)
+        proc = _launchctl('bootstrap', domain, str(agent))
         if proc.returncode == 0:
             return proc
         if proc.returncode != 5 or attempt == retries - 1:
@@ -8504,7 +8520,7 @@ def _listener_ok(wait=1.2):
     `state = running` counts.
     """
     time.sleep(wait)
-    probe = subprocess.run(['launchctl', 'print', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
+    probe = _launchctl('print', _launch_domain() + '/' + LAUNCH_LABEL)
     return probe.returncode == 0 and b'state = running' in probe.stdout
 
 
@@ -8647,7 +8663,6 @@ def _argline(values):
 DESKTOP_NAME = 'beyne-at.desktop'
 GNOME_KEYS = 'org.gnome.settings-daemon.plugins.media-keys'
 GNOME_PATH = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/beyne-at/'
-KGLOBAL = ['gdbus', 'call', '--session', '-d', 'org.kde.kglobalaccel']
 KDE_ACTION = "['beyne-at.desktop','_launch','Beyne At','Beyne At']"
 
 
@@ -8722,8 +8737,20 @@ def _gnome_schema():
     return GNOME_KEYS + '.custom-keybinding:' + GNOME_PATH
 
 
+def _kde_call(method, *arguments, path='/kglobalaccel', interface='org.kde.KGlobalAccel'):
+    return _try(['gdbus', 'call', '--session', '-d', 'org.kde.kglobalaccel', '-o', path, '-m', interface + '.' + method,
+                 *arguments])
+
+
+def _kde_shortcut(*value):
+    """Write (or `--delete`) the key of our launcher; None without KDE's own writer."""
+    writer = _which('kwriteconfig6', 'kwriteconfig5')
+    return _try([writer, '--file', 'kglobalshortcutsrc', '--group', 'services', '--group', DESKTOP_NAME,
+                 '--key', '_launch', *value])[0] if writer else None
+
+
 def _kde_active():
-    code, out = _try(KGLOBAL + ['-o', '/component/beyne_at_desktop', '-m', 'org.kde.kglobalaccel.Component.isActive'])
+    code, out = _kde_call('isActive', path='/component/beyne_at_desktop', interface='org.kde.kglobalaccel.Component')
     return code == 0 and 'true' in out
 
 
@@ -8768,16 +8795,14 @@ def _linux_hotkey_install(kde, qt, gnome, command):
     """Registers the key on KDE or GNOME; True/False = key verified, None = desktop not supported."""
     desktop = _linux_desktop()
     if desktop == 'kde':
-        writer = _which('kwriteconfig6', 'kwriteconfig5')
-        if not writer or _try([writer, '--file', 'kglobalshortcutsrc', '--group', 'services', '--group', DESKTOP_NAME,
-                               '--key', '_launch', kde])[0] != 0:
+        if _kde_shortcut(kde) != 0:
             return False
         _try([_which('kbuildsycoca6', 'kbuildsycoca5') or 'kbuildsycoca6'], timeout=30)
-        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.doRegister', KDE_ACTION])
+        _kde_call('doRegister', KDE_ACTION)
         # Flags 6 = SetPresent|NoAutoloading; with 4 alone the key is stored but never grabbed.
         # KDE marshals a QKeySequence as four integer slots, zero-filled for a single chord.
-        _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.setShortcutKeys', KDE_ACTION, '[([%d, 0, 0, 0],)]' % qt, '6'])
-        code, out = _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.getGlobalShortcutsByKey', str(qt)])
+        _kde_call('setShortcutKeys', KDE_ACTION, '[([%d, 0, 0, 0],)]' % qt, '6')
+        code, out = _kde_call('getGlobalShortcutsByKey', str(qt))
         return code == 0 and DESKTOP_NAME in out
     if desktop == 'gnome':
         paths = _gnome_list()
@@ -8929,10 +8954,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
         moves_from(_agent_vault())
         agent.parent.mkdir(parents=True, exist_ok=True)
         _launch_log().parent.mkdir(parents=True, exist_ok=True)
-        domain = 'gui/' + str(os.getuid())
-        subprocess.run(['launchctl', 'bootout', domain + '/' + LAUNCH_LABEL], capture_output=True)
+        _launchctl('bootout', _launch_domain() + '/' + LAUNCH_LABEL)
         write_file(agent.resolve(), plistlib.dumps(plist))
-        _bootstrap_with_retry(domain, agent)
+        _bootstrap_with_retry(_launch_domain(), agent)
         done['kisayol'] = label
         done['kisayol_calisiyor'] = _listener_ok()
     elif hotkey and sys.platform.startswith('linux'):
@@ -8990,7 +9014,7 @@ def uninstall(vault, state):
     removed = []
     # Only the listener this vault installed: one hotkey serves one vault at a time.
     if sys.platform == 'darwin' and _hotkey_registered(vault):
-        subprocess.run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + LAUNCH_LABEL], capture_output=True)
+        _launchctl('bootout', _launch_domain() + '/' + LAUNCH_LABEL)
         remove_file(_launch_agent())
         removed.append('LaunchAgent')
     elif sys.platform.startswith('linux') and _hotkey_registered(vault):
@@ -8998,11 +9022,8 @@ def uninstall(vault, state):
         removed.append(DESKTOP_NAME)
         desktop = _linux_desktop()
         if desktop == 'kde':
-            writer = _which('kwriteconfig6', 'kwriteconfig5')
-            if writer:
-                _try([writer, '--file', 'kglobalshortcutsrc', '--group', 'services', '--group', DESKTOP_NAME,
-                      '--key', '_launch', '--delete'])
-            _try(KGLOBAL + ['-o', '/kglobalaccel', '-m', 'org.kde.KGlobalAccel.unregister', DESKTOP_NAME, '_launch'])
+            _kde_shortcut('--delete')
+            _kde_call('unregister', DESKTOP_NAME, '_launch')
         elif desktop == 'gnome':
             paths = _gnome_list() or []
             if GNOME_PATH in paths:
@@ -9202,7 +9223,7 @@ def _agent_prepare_runtime(vault, state, job):
         raise ValueError('Ajan calisaninin surec kimligi dogrulanamadi.')
     _agent_save_job(vault, state, job, worker_pid=os.getpid(), worker_identity=identity,
                     runtime_deadline_ns=time.monotonic_ns() + job['config']['timeout_seconds'] * 1000000000,
-                    started=now().isoformat(timespec='seconds'))
+                    started=_stamp())
 
 
 class _AgentPosixProcess:
@@ -9320,7 +9341,7 @@ class _AgentFileLock:
     def __enter__(self):
         _agent_private_dir(self.path.parent)
         _agent_no_links(self.path)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | _NO_FOLLOW, 0o600)
         self.stream = os.fdopen(fd, 'r+b', buffering=0)
         try:
             if os.name == 'nt' and sys.platform == 'win32':
@@ -9402,14 +9423,24 @@ def _agent_private_dir(path):
     return path
 
 
+def _agent_json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
 def _agent_json(path, value):
     _agent_private_dir(Path(path).parent)
     path = _agent_no_links(path)
-    write_file(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), mode=0o600)
+    write_file(path, _agent_json_bytes(value), mode=0o600)
+
+
+def _agent_load_json(path, limit, problem, encoding='utf-8'):
+    if path.stat().st_size > limit:
+        raise ValueError(problem)
+    return json.loads(path.read_text(encoding=encoding))
 
 
 def _agent_vault_file(vault, relative):
-    path = _agent_checked_path(Path(vault).resolve(), _agent_parts(relative))
+    path = _agent_checked_path(vault, _agent_parts(relative))
     if not path.is_file():
         raise ValueError('Vault dosyasi yok: ' + relative)
     return path
@@ -9448,19 +9479,15 @@ def _agent_extra_source_urls(values, primary=''):
 
 
 def _agent_load_job(vault, state, job_id, check_card=True):
-    path = _agent_no_links(_agent_job_dir(vault, state, job_id) / 'job.json')
-    if path.stat().st_size > 128 * 1024:
-        raise ValueError('Ajan is kaydi gecersiz.')
-    job = json.loads(path.read_text(encoding='utf-8'))
+    job = _agent_load_json(_agent_no_links(_agent_job_dir(vault, state, job_id) / 'job.json'), 128 * 1024,
+                           'Ajan is kaydi gecersiz.')
     if (not isinstance(job, dict) or job.get('schema') != AGENT_SCHEMA or job.get('id') != job_id or
             job.get('vault') != str(Path(vault).resolve()) or job.get('client') not in ('claude', 'codex')):
         raise ValueError('Ajan is kaydi baska vaulta ait veya semasi desteklenmiyor.')
     # A damaged record is refused here, so it cannot stop every other request in the queue.
     if (job.get('state') not in (*AGENT_ACTIVE, 'completed', 'failed', 'approval_required', 'cancelled') or
             type(job.get('created_ns')) is not int or job['created_ns'] < 0 or
-            not isinstance(job.get('request'), str) or not job['request'].strip() or
-            len(job['request']) > AGENT_MAX_REQUEST or '\0' in job['request'] or
-            not isinstance(job.get('url'), str) or not isinstance(job.get('config'), dict)):
+            not _agent_request_ok(job.get('request')) or not isinstance(job.get('url'), str) or not isinstance(job.get('config'), dict)):
         raise ValueError('Ajan is kaydinin durumu, sirasi veya girdisi gecersiz.')
     _agent_extra_source_urls(job.get('extra_urls', []), job['url'])
     if job.get('batch_id') is not None:
@@ -9493,8 +9520,7 @@ def _agent_save_job(vault, state, job, /, **changes):  # `/`: a change is also c
 
 def _agent_validate_new_job(job):
     # The loader's limit is 128 KiB of bytes for the whole record; 32 KiB stay free for later fields.
-    size = len((json.dumps(job, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-    if size > 96 * 1024:
+    if len(_agent_json_bytes(job)) > 96 * 1024:
         raise ValueError('Ajan is kaydi cok buyuk; istek veya ek kaynak listesini kisalt.')
 
 
@@ -9507,11 +9533,15 @@ def _agent_log(state, card_id, line):
         path = _agent_no_links(folder / (card_id + '.log'))
         if path.exists() and path.stat().st_size > AGENT_OUTPUT_LIMIT:
             return
-        fd = os.open(path, os.O_APPEND | os.O_WRONLY | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        fd = os.open(path, os.O_APPEND | os.O_WRONLY | os.O_CREAT | _NO_FOLLOW, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', errors='replace') as output:
-            output.write(now().isoformat(timespec='seconds') + ' ' + str(line)[:65536] + '\n')
+            output.write(_stamp() + ' ' + str(line)[:65536] + '\n')
     except (OSError, ValueError):
         pass  # a missing notification or full disk must not delete a capture
+
+
+def _agent_request_ok(text):
+    return isinstance(text, str) and bool(text.strip()) and len(text) <= AGENT_MAX_REQUEST and '\0' not in text
 
 
 def _agent_downloads():
@@ -9589,9 +9619,7 @@ def agent_settings(vault, state):
     config = _agent_defaults(vault)
     path = _agent_no_links(_agent_root(state) / 'config.json')
     if path.exists():
-        if path.stat().st_size > 16384:
-            raise ValueError('Ajan ayar dosyasi gecersiz.')
-        loaded = json.loads(path.read_text(encoding='utf-8-sig'))
+        loaded = _agent_load_json(path, 16384, 'Ajan ayar dosyasi gecersiz.', 'utf-8-sig')
         if not isinstance(loaded, dict):
             raise ValueError('Ajan ayari JSON nesnesi olmali.')
         config.update(loaded)
@@ -9633,10 +9661,7 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
         # Models, effort values and executable paths belong to one CLI; a `kapali` setting has no owner.
         config.update(extra_args=[], executable=None)
     if config_file:
-        path = Path(config_file)
-        if path.stat().st_size > 16384:
-            raise ValueError('Ajan ayar dosyasi cok buyuk.')
-        updates = json.loads(path.read_text(encoding='utf-8-sig'))
+        updates = _agent_load_json(Path(config_file), 16384, 'Ajan ayar dosyasi cok buyuk.', 'utf-8-sig')
         if not isinstance(updates, dict):
             raise ValueError('Ajan ayari bir JSON nesnesi olmali.')
         config.update(updates)
@@ -9667,7 +9692,7 @@ def _agent_jobs(vault, state):
 
 
 def _agent_card_path(vault, job):
-    path = _agent_checked_path(Path(vault).resolve(), _agent_parts(job['card_path']))
+    path = _agent_checked_path(vault, _agent_parts(job['card_path']))
     if path.stem != job['card_id'] or not path.is_file():
         raise ValueError('Ajan kart yolu degisti.')
     return path
@@ -9733,7 +9758,7 @@ def _agent_update_card(vault, job, status, reason='', **fields):
         # A result needs the job's ajanda card; a claim or run stage (ajanda) keeps the base owner check.
         if not (_agent_owns_card(meta, job) if status != 'ajanda' else meta.get('ajan_isi') == job['id']):
             raise ValueError('Kart baska bir is tarafindan degistirilmis; uzerine yazilmadi.')
-        meta.update(durum=status, ajan_guncellendi=now().isoformat(timespec='seconds'), **fields)
+        meta.update(durum=status, ajan_guncellendi=_stamp(), **fields)
         if reason:
             meta['ajan_notu'] = str(reason)[:1000]
         write_card(path, meta, body)
@@ -9757,11 +9782,14 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
     config = agent_settings(vault, state)
     if config['client'] == 'kapali':
         raise ValueError('Ajan kapali; kart yalniz kaydedildi.')
-    if not isinstance(request, str) or not request.strip() or len(request) > AGENT_MAX_REQUEST or '\0' in request:
+    if not _agent_request_ok(request):
         raise ValueError('Ajana verilecek istegi Neden alanina yaz (en fazla 16000 karakter).')
     if delivery_id is not None and not re.fullmatch(r'[a-f0-9]{32}', delivery_id):
         raise ValueError('Gecersiz teslim kimligi.')
     music = _agent_music_permissions({'music': music}) if music is not None else None
+
+    def answer(status, job_id, **more):
+        return {'status': status, 'id': card_id, 'job_id': job_id, **more}
     with _AgentFileLock(_agent_root(state) / 'queue.lock'):
         config = agent_settings(vault, state)  # the off switch may have changed while waiting
         if config['client'] == 'kapali':
@@ -9784,10 +9812,9 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
                         _agent_spawn_worker(vault, state)
                     except Exception as exc:
                         _agent_log(state, card_id, 'Var olan ajan isi uyandirilamadi: ' + str(exc)[:300])
-                        return {'status': 'ajan_baslatilamadi', 'id': card_id, 'job_id': old['id'],
-                                'session_id': old.get('session_id'),
-                                'hata': 'Kayitli is korunuyor; ajan-devam ile kuyrugu uyandir.'}
-                return {'status': 'ayni_ajan_isi', 'id': card_id, 'job_id': old['id'], 'session_id': old.get('session_id')}
+                        return answer('ajan_baslatilamadi', old['id'], session_id=old.get('session_id'),
+                                      hata='Kayitli is korunuyor; ajan-devam ile kuyrugu uyandir.')
+                return answer('ayni_ajan_isi', old['id'], session_id=old.get('session_id'))
         if sum(job.get('state') in AGENT_ACTIVE for job in jobs) >= config['max_queue']:
             raise ValueError('Ajan kuyrugu dolu; kart kaydedildi, is gonderilmedi.')
         if any(job['card_id'] == card_id and job.get('state') in AGENT_ACTIVE for job in jobs):
@@ -9804,7 +9831,7 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
                    'extra_urls': _agent_extra_source_urls(card['meta'].get('ek_urller', []),
                                                           card['meta'].get('url') or ''),
                    'delivery_id': delivery_id, 'created_ns': _agent_next_created_ns(jobs),
-                   'created': now().isoformat(timespec='seconds'),
+                   'created': _stamp(),
                    'state': 'preparing', 'config': config}
             if music is not None:
                 job['music'] = music  # host-authored CLI consent, committed before worker wake-up
@@ -9816,15 +9843,15 @@ def enqueue_agent(vault, state, card_id, request, delivery_id=None, *, music=Non
         with _AgentFileLock(_agent_root(state) / 'queue.lock'):
             job = _agent_load_job(vault, state, job_id)
             if job['state'] != 'queued':
-                return {'status': 'ayni_ajan_isi', 'id': card_id, 'job_id': job_id, 'session_id': job.get('session_id')}
+                return answer('ayni_ajan_isi', job_id, session_id=job.get('session_id'))
             reason = 'Bagimsiz calisan baslatilamadi: ' + str(exc)[:300]
             if getattr(exc, 'winerror', None) == 5:
                 # A listener copy older than this module keeps the popup in a Job Object
                 # without breakaway; capture still works, only the worker cannot leave it.
                 reason += ' (Windows: yakala kur ile dinleyiciyi yenile, sonra karti yeniden gonder.)'
             _agent_end(vault, state, job, 'failed', reason)
-        return {'status': 'ajan_baslatilamadi', 'id': card_id, 'job_id': job_id, 'hata': reason}
-    return {'status': 'ajanda', 'id': card_id, 'job_id': job_id, 'session_id': session_id}
+        return answer('ajan_baslatilamadi', job_id, hata=reason)
+    return answer('ajanda', job_id, session_id=session_id)
 
 
 def _agent_env(state, job_id=None):
@@ -9850,7 +9877,7 @@ def _agent_spawn_worker(vault, state):
     command = [_windows_python(), str(Path(__file__).resolve()), '_ajan-worker', '--vault', str(vault), '--state', str(state)]
     flags = (getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) | 0x01000000) if os.name == 'nt' else 0
     log = _agent_no_links(root / 'worker.log')
-    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NO_FOLLOW, 0o600)
     with os.fdopen(fd, 'ab', buffering=0) as output:
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                 close_fds=True, cwd=str(root), env=_agent_env(state), creationflags=flags,
@@ -10346,8 +10373,7 @@ def _agent_publish_downloads(vault, state, job, manifest):
         _agent_save_job(vault, state, job)
         digest, copied = hashlib.sha256(), 0
         with source.open('rb') as incoming, _new_file(partial, 0o600) as outgoing:
-            info = os.fstat(outgoing.fileno())
-            identity = (info.st_dev, info.st_ino)
+            identity = _file_identity(os.fstat(outgoing.fileno()))
             for block in iter(lambda: incoming.read(1024 * 1024), b''):
                 copied += len(block)
                 if copied > _AGENT_MEDIA_BYTES:
@@ -10371,10 +10397,8 @@ def _agent_publish_downloads(vault, state, job, manifest):
 
 def _agent_finalize(vault, state, job):
     vault = Path(vault).resolve()  # note paths below are compared with the resolved bridge paths
-    path = _agent_no_links(_agent_job_dir(vault, state, job['id']) / 'result.json')
-    if path.stat().st_size > 512 * 1024:
-        raise ValueError('Sonuc manifesti gecersiz.')
-    manifest = json.loads(path.read_text(encoding='utf-8'))
+    manifest = _agent_load_json(_agent_no_links(_agent_job_dir(vault, state, job['id']) / 'result.json'), 512 * 1024,
+                                'Sonuc manifesti gecersiz.')
     if (not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('job_id') != job['id'] or
             manifest.get('status') not in ('completed', 'approval_required', 'failed') or
             not isinstance(manifest.get('summary'), str) or not 1 <= len(manifest['summary']) <= 4000):
@@ -10423,7 +10447,7 @@ def _agent_finalize(vault, state, job):
 def _agent_write_journal(vault, state, job, terminal):
     """Add a pointer to the monthly journal, never the summary: any card can have a private result."""
     # Pinned before writing, so a retry in the next month finds its entry.
-    stamp = datetime.fromisoformat(job.setdefault('journal_time', now().isoformat(timespec='seconds')))
+    stamp = datetime.fromisoformat(job.setdefault('journal_time', _stamp()))
     parts = _agent_parts(job['card_path'])[:-1] + ['Ajan']
     directory = _agent_checked_path(vault, parts, create=True)
     journal = _agent_no_links(directory / ('Gunluk-' + stamp.strftime('%Y-%m') + '.md'))
@@ -10496,7 +10520,7 @@ def _agent_end(vault, state, job, status, reason):
     # A retried card update gets the stored summary back as plain text; the job record says whose it is.
     agent_text = isinstance(reason, _AgentText) or (job.get('result_by_agent') is True and
                                                     reason == job.get('result_summary'))
-    _agent_save_job(vault, state, job, state=status, ended=now().isoformat(timespec='seconds'),
+    _agent_save_job(vault, state, job, state=status, ended=_stamp(),
                     result_summary=str(reason), result_by_agent=agent_text, card_reconcile=True)
     try:
         _agent_update_card(vault, job, AGENT_CARD_RESULT[status],
@@ -11024,8 +11048,8 @@ def _agent_register_toast(state, vault):
 
 def _agent_notification_uri(vault, target):
     """Open only an existing vault note through its default file association."""
-    path = _agent_checked_path(Path(vault).resolve(), _agent_parts(target))
-    if not path.is_file() or path.suffix.lower() not in ('.md', '.txt'):
+    path = _agent_vault_file(vault, target)
+    if path.suffix.lower() not in ('.md', '.txt'):
         raise ValueError('Bildirim hedefi mevcut bir not olmali.')
     return path.resolve().as_uri()
 
@@ -11288,8 +11312,7 @@ def _agent_capture_folder(vault, folder, job=None, state=None, cache=None, store
             if (entry.name.startswith('.') or Path(entry.name).suffix.lower() != '.md' or
                     not entry.is_file(follow_symlinks=False) or _agent_reparse(entry.path)):
                 continue
-            descriptor = os.open(entry.path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0))
-            with os.fdopen(descriptor, 'rb') as source:
+            with os.fdopen(os.open(entry.path, os.O_RDONLY | _PLAIN), 'rb') as source:
                 if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                     continue
                 head = source.read(4096).decode('utf-8-sig', 'replace')
@@ -11443,9 +11466,7 @@ def _agent_attachment_elsewhere(vault, card, target, text):
 
 
 def _agent_read_text(path, limit=_AGENT_NOTE_BYTES):
-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    descriptor = os.open(str(path), flags)
-    with os.fdopen(descriptor, 'rb') as handle:
+    with os.fdopen(os.open(str(path), os.O_RDONLY | _PLAIN), 'rb') as handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError('Note is not a regular file or exceeds the 200 KiB read limit.')
@@ -12053,11 +12074,14 @@ def _agent_fetch_source(url):
             'content_type': fetched['content_type'], 'source_trust': 'untrusted'}
 
 
+def _file_identity(info):
+    return info.st_dev, info.st_ino
+
+
 def _agent_discard(path, identity):
     """Remove a temporary file only while the name still holds the file this call created."""
     try:
-        info = os.lstat(path)
-        if identity == (info.st_dev, info.st_ino):
+        if identity == _file_identity(os.lstat(path)):
             os.unlink(path)
     except FileNotFoundError:
         pass
@@ -12098,7 +12122,7 @@ def _agent_publish_file(source, target, identity):
         _agent_no_links(source)
         _agent_no_links(target)
         info = source.lstat()
-        if not stat.S_ISREG(info.st_mode) or identity != (info.st_dev, info.st_ino):
+        if not stat.S_ISREG(info.st_mode) or identity != _file_identity(info):
             raise ValueError('Gecici yayin dosyasi degisti; sonuc yayimlanmadi.')
 
     unchanged()
@@ -12128,8 +12152,7 @@ def _agent_create_bytes(path, data):
     identity = None
     try:
         with os.fdopen(descriptor, 'wb') as handle:
-            info = os.fstat(handle.fileno())
-            identity = (info.st_dev, info.st_ino)
+            identity = _file_identity(os.fstat(handle.fileno()))
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -12139,8 +12162,7 @@ def _agent_create_bytes(path, data):
 
 
 def _agent_create_json(path, value):
-    data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    _agent_create_bytes(path, data)
+    _agent_create_bytes(path, _agent_json_bytes(value))
 
 
 def _agent_media_valid(path, suffix):
@@ -12187,8 +12209,7 @@ def _agent_download(vault, state, job, url, filename):
     path, identity = staging / filename, None
     try:
         with _new_file(path, 0o600) as handle:  # private until the worker promotes it
-            info = os.fstat(handle.fileno())
-            identity = (info.st_dev, info.st_ino)
+            identity = _file_identity(os.fstat(handle.fileno()))
             fetched = _agent_public_get(url, byte_limit=_AGENT_MEDIA_BYTES, output=handle)
             handle.flush()
             os.fsync(handle.fileno())
@@ -12329,7 +12350,7 @@ def _agent_record_source_urls(vault, state, job, fetched):
             continue
         _safe_source_url(value)
         urls.append(value)
-        if len((json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')) > _AGENT_NOTE_BYTES:
+        if len(_agent_json_bytes(manifest)) > _AGENT_NOTE_BYTES:
             urls.pop()
             break
     folder = _agent_job_folder(vault, state, job['id'])
@@ -12678,6 +12699,11 @@ def _agent_music_metadata(body, content_type, source):
             'message': 'Sayfa meta verisi ipucudur; Orijinal ses etiketi sarki kimligini dogrulamaz.'}
 
 
+def _agent_music_none(message, status='unavailable', **more):
+    """The answer of a stage that recognized nothing."""
+    return {'status': status, 'recognized': False, **more, 'message': message}
+
+
 def _agent_music_cached(folder, name):
     path = _agent_no_links(folder / name)
     if not path.exists():
@@ -12697,8 +12723,7 @@ def _agent_music_info(vault, state, job, deadline):
     try:
         _agent_create_json(marker, {'schema': 1, 'attempted': True})
     except FileExistsError:
-        return {'status': 'unavailable', 'recognized': False,
-                'message': 'Sayfa onceki denemede kesildi; bu iste ag denemesi tekrarlanmaz.'}
+        return _agent_music_none('Sayfa onceki denemede kesildi; bu iste ag denemesi tekrarlanmaz.')
     try:
         platform, _ = _agent_music_source(job['url'])
         _agent_require_live_job(_agent_load_job(vault, state, job['id']))
@@ -12706,9 +12731,8 @@ def _agent_music_info(vault, state, job, deadline):
                                    deadline=min(deadline, time.monotonic() + 7), limit=_AGENT_MUSIC_PAGE_BYTES)
         result = _agent_music_metadata(fetched['body'], fetched['content_type'], fetched['url'])
     except (OSError, ValueError, RecursionError) as exc:
-        result = {'status': 'unavailable', 'recognized': False,
-                  'message': 'Sayfa meta verisi alinamadi; giris/erisim siniri veya desteklenmeyen kaynak.',
-                  'error_type': type(exc).__name__}
+        result = _agent_music_none('Sayfa meta verisi alinamadi; giris/erisim siniri veya desteklenmeyen kaynak.')
+        result['error_type'] = type(exc).__name__
     _agent_json(folder / 'music-info.json', result)
     return result
 
@@ -12980,12 +13004,12 @@ def _agent_music_listening_link(value):
 def _agent_music_audd_result(response, token):
     # Response/error strings can echo credentials. No raw response or service error is persisted.
     if not isinstance(response, dict) or response.get('status') != 'success':
-        return {'status': 'unavailable', 'recognized': False, 'provider': 'audd',
-                'message': 'Tani servisi istegi reddetti; tekrar gonderilmedi. Anahtar/kota durumunu kullanici kontrol etmeli.'}
+        return _agent_music_none('Tani servisi istegi reddetti; tekrar gonderilmedi. Anahtar/kota durumunu '
+                                 'kullanici kontrol etmeli.', provider='audd')
     found = response.get('result')
     if found is None:
-        return {'status': 'unmatched', 'recognized': False, 'provider': 'audd',
-                'message': 'Bu 12 sn veya daha kisa ornekte eslesme yok; sarki adi tahmin edilmedi.'}
+        return _agent_music_none('Bu 12 sn veya daha kisa ornekte eslesme yok; sarki adi tahmin edilmedi.',
+                                 'unmatched', provider='audd')
     if not isinstance(found, dict):
         raise ValueError('Tani servisi sonuc bicimi gecersiz.')
     def cleaned(value):
@@ -13036,22 +13060,23 @@ def _agent_music_identify(vault, state, job, deadline):
     metadata = _agent_music_info(vault, state, job, deadline)
     consent = _agent_music_permissions(job)
     if not consent['extract'] or not _agent_open_network(job.get('config') or {}):
-        return {'status': 'approval_required', 'recognized': False, 'metadata': metadata,
-                'message': 'Yerel ses isleme icin ag acik ve bu ise --ses-isle gerekir. AudD icin ayrica '
-                           '--tani-servise-gonder gerekir. Acik istek metni bu izinlerin yerine gecmez.',
-                'next_cli': 'beyin.py yakala ajan-gonder ' + job['card_id'] +
-                            ' --istek "Sarkiyi tani ve mesru baglanti ver" --ses-isle --tani-servise-gonder'}
+        answer = _agent_music_none('Yerel ses isleme icin ag acik ve bu ise --ses-isle gerekir. AudD icin ayrica '
+                                   '--tani-servise-gonder gerekir. Acik istek metni bu izinlerin yerine gecmez.',
+                                   'approval_required', metadata=metadata)
+        answer['next_cli'] = ('beyin.py yakala ajan-gonder ' + job['card_id'] +
+                              ' --istek "Sarkiyi tani ve mesru baglanti ver" --ses-isle --tani-servise-gonder')
+        return answer
     try:
         _agent_create_json(folder / 'music-extract-attempt.json', {'schema': 1, 'attempted': True})
     except FileExistsError:
-        return {'status': 'unavailable', 'recognized': False, 'metadata': metadata,
-                'message': 'Bu iste ses islemesi daha once denendi; kesinti sonrasi otomatik tekrar yok.'}
+        return _agent_music_none('Bu iste ses islemesi daha once denendi; kesinti sonrasi otomatik tekrar yok.',
+                                 metadata=metadata)
     result = None
     try:
         token = _agent_music_key(vault, state) if consent['upload'] == 'audd' else None
         if consent['upload'] == 'audd' and token is None:
-            result = {'status': 'unavailable', 'recognized': False, 'provider': None,
-                      'message': 'Tani servisi kapali/anahtar yok. Kullanici ajan-muzik audd ile ayarlamali; yukleme yapilmadi.'}
+            result = _agent_music_none('Tani servisi kapali/anahtar yok. Kullanici ajan-muzik audd ile ayarlamali; '
+                                       'yukleme yapilmadi.', provider=None)
         else:
             platform, canonical = _agent_music_source(job['url'])
             _agent_require_live_job(_agent_load_job(vault, state, job['id']))
@@ -13070,9 +13095,9 @@ def _agent_music_identify(vault, state, job, deadline):
             sample = _agent_music_sample(vault, state, job, fetched['body'], deadline)
             del fetched, info
             if not consent['upload']:
-                result = {'status': 'approval_required', 'recognized': False, 'sample_bytes': len(sample),
-                          'message': 'Kisa ses ornegi yalniz yerelde cikarildi ve kalici tutulmadi. Tani icin '
-                                     'yeni ise --ses-isle --tani-servise-gonder ve AudD anahtari gerekir.'}
+                result = _agent_music_none('Kisa ses ornegi yalniz yerelde cikarildi ve kalici tutulmadi. Tani icin '
+                                           'yeni ise --ses-isle --tani-servise-gonder ve AudD anahtari gerekir.',
+                                           'approval_required', sample_bytes=len(sample))
             else:
                 # A key switched off or changed during the slow download revokes this upload, and once
                 # `ajan-muzik kapali` returns no POST may still start: check, debit and send under its lock.
@@ -13095,10 +13120,10 @@ def _agent_music_identify(vault, state, job, deadline):
                     result = _agent_music_audd(sample, fresh_token, min(deadline, time.monotonic() + 7))
             del sample
     except (OSError, ValueError, RecursionError) as exc:
-        result = {'status': 'unavailable', 'recognized': False, 'error_type': type(exc).__name__,
-                  'message': 'Muzik islemi sinirlar icinde tamamlanamadi. Giris/cookie, DRM, HLS/DASH, JS '
-                             'gereksinimi, arac surumu veya ag siniri olabilir; guvenlik siniri gevsetilmedi. '
-                             'Servis denemesi varsa sonuc belirsizdir ve otomatik tekrarlanmaz.'}
+        result = _agent_music_none('Muzik islemi sinirlar icinde tamamlanamadi. Giris/cookie, DRM, HLS/DASH, JS '
+                                   'gereksinimi, arac surumu veya ag siniri olabilir; guvenlik siniri gevsetilmedi. '
+                                   'Servis denemesi varsa sonuc belirsizdir ve otomatik tekrarlanmaz.',
+                                   error_type=type(exc).__name__)
     result['metadata'] = metadata
     result['sample_max_seconds'] = _AGENT_MUSIC_SAMPLE_SECONDS
     _agent_json(folder / 'music-result.json', result)
@@ -13326,10 +13351,7 @@ def _agent_batch_path(state, batch_id):
 
 
 def _agent_batch_load(vault, state, batch_id):
-    path = _agent_batch_path(state, batch_id)
-    if path.stat().st_size > AGENT_BATCH_BYTES:
-        raise ValueError('Toplu is kaydi cok buyuk.')
-    batch = json.loads(path.read_text(encoding='utf-8'))
+    batch = _agent_load_json(_agent_batch_path(state, batch_id), AGENT_BATCH_BYTES, 'Toplu is kaydi cok buyuk.')
     if (not isinstance(batch, dict) or batch.get('schema') != 1 or batch.get('id') != batch_id or
             batch.get('vault') != str(Path(vault).resolve()) or
             batch.get('state') not in ('preparing', 'submitted', 'interrupted') or
@@ -13340,8 +13362,7 @@ def _agent_batch_load(vault, state, batch_id):
     identifiers, cards_seen = set(), set()
     for item in batch['items']:
         if (not isinstance(item, dict) or not isinstance(item.get('card_id'), str) or
-                not isinstance(item.get('request'), str) or not item['request'].strip() or
-                len(item['request']) > AGENT_MAX_REQUEST or '\0' in item['request']):
+                not _agent_request_ok(item.get('request'))):
             raise ValueError('Toplu is uyesi gecersiz.')
         job_id = _agent_uuid(item.get('job_id'))
         parts = _agent_parts(item.get('card_path'))
@@ -13393,7 +13414,7 @@ def _agent_batch_cards(vault, state):
         except UnicodeDecodeError:
             unreadable.append({'id': path.stem, 'neden': 'Not UTF-8 degil; toplu ise alinmadi.'})
             continue
-        meta, body = _parse_card_text(text.replace('\r\n', '\n').replace('\r', '\n'))
+        meta, body = _parse_card_text(_lf(text))
         if meta.get('tur') == 'yakala':
             relative = path.relative_to(vault).as_posix()
             try:
@@ -13439,7 +13460,7 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
     import hashlib
     if not 1 <= limit <= AGENT_BATCH_LIMIT:
         raise ValueError('Toplu is limiti 1 ile 32 arasinda olmali.')
-    if request is not None and (not request.strip() or len(request) > AGENT_MAX_REQUEST or '\0' in request):
+    if request is not None and not _agent_request_ok(request):
         raise ValueError('Ortak istek bos olamaz; en fazla 16000 karakter olmali.')
     if len(ids) > AGENT_BATCH_LIMIT * 2:
         raise ValueError('Kart kimlikleri liste olmali; en fazla 64 kimlik veya dosya adi ver.')
@@ -13503,13 +13524,13 @@ def _agent_batch_plan(vault, state, ids=(), request=None, use_why=False, kinds=(
     chosen, rows = candidates[:limit], []
     # Placeholders as long as real ids measure the serialized job; sending validates it again.
     probe_id = '00000000-0000-4000-8000-000000000000'
-    probe_batch = {'id': probe_id, 'created': now().isoformat(timespec='seconds')}
+    probe_batch = {'id': probe_id, 'created': _stamp()}
     probe_created_ns = _agent_next_created_ns(jobs)
     for index, card in enumerate(chosen):
         instruction = request.strip() if request is not None else _section(card['body'], 'Neden')
         error = ''
         relative = card['path'].relative_to(vault).as_posix()
-        if not instruction or instruction == '_(not yok)_' or len(instruction) > AGENT_MAX_REQUEST or '\0' in instruction:
+        if instruction == '_(not yok)_' or not _agent_request_ok(instruction):
             error = 'Neden alani bos veya gecersiz; bu kart icin acik bir istek ver.'
         else:
             item = {'job_id': probe_id, 'card_path': relative, 'request': instruction}
@@ -13635,7 +13656,7 @@ def enqueue_agent_batch(vault, state, ids=(), request=None, use_why=False, kinds
             return dict(plan, status='toplu_bos', ipucu='Gonderilecek uygun bekleyen kart yok; is baslatilmadi.')
         batch_id, created_ns = str(uuid.uuid4()), _agent_next_created_ns(jobs)
         batch = {'schema': 1, 'id': batch_id, 'vault': str(vault), 'state': 'preparing',
-                 'created_ns': created_ns, 'created': now().isoformat(timespec='seconds'),
+                 'created_ns': created_ns, 'created': _stamp(),
                  'request_source': plan['istek_kaynagi'], 'plan': plan['plan'],
                  'items': [{'card_id': row['id'], 'card_path': row['path'], 'request': row['istek'],
                             'job_id': str(uuid.uuid4())} for row in plan['kartlar']]}
@@ -13676,7 +13697,7 @@ def _agent_end_cancelled(vault, state, job, reason):
         return
     if current.get('ajan_isi') != job['id']:
         raise ValueError('Kart baska bir ise ait; iptal icin degistirilmedi.')
-    job.setdefault('ended', now().isoformat(timespec='seconds'))
+    job.setdefault('ended', _stamp())
     _agent_save_job(vault, state, job, state='cancelled', result_summary=reason, card_reconcile=True)
     try:
         _agent_update_card(vault, job, 'bekliyor', reason, ajan_asama='iptal')
@@ -13703,7 +13724,7 @@ def cancel_agent_batch(vault, state, batch_id):
                 cancelled.append(item['card_id'])
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 skipped.append({'id': item['card_id'], 'neden': 'Guvenli iptal dogrulanamadi: ' + type(exc).__name__})
-        batch['cancel_requested'] = now().isoformat(timespec='seconds')
+        batch['cancel_requested'] = _stamp()
         _agent_json(_agent_batch_path(state, batch_id), batch)
     result = agent_batch_status(vault, state, batch_id)
     result.update(status='toplu_iptal', iptal_edilen=cancelled, korunan=skipped)
