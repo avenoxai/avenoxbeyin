@@ -12136,6 +12136,15 @@ def _agent_create_json(path, value):
     _agent_create_bytes(path, _agent_json_bytes(value))
 
 
+# How each downloadable type starts; an unlisted one is never valid.
+_AGENT_MEDIA_HEADS = {
+    '.mp3': rb'ID3|\xff[\xe0-\xff]', '.aac': rb'ADIF|\xff[\xf0-\xff]', '.wav': rb'RIFF.{4}WAVE', '.flac': rb'fLaC',
+    '.m4a': rb'.{4}ftyp', '.mp4': rb'.{4}ftyp', '.ogg': rb'OggS', '.oga': rb'OggS', '.opus': rb'OggS',
+    '.webm': rb'\x1a\x45\xdf\xa3', '.png': rb'\x89PNG\r\n\x1a\n', '.jpg': rb'\xff\xd8\xff', '.jpeg': rb'\xff\xd8\xff',
+    '.webp': rb'RIFF.{4}WEBP', '.gif': rb'GIF8[79]a', '.pdf': rb'%PDF-',
+}
+
+
 def _agent_media_valid(path, suffix):
     with open(path, 'rb') as handle:
         head = handle.read(32)
@@ -12153,18 +12162,8 @@ def _agent_media_valid(path, suffix):
                 decoder.decode(chunk)
         if head.startswith((b'MZ', b'\x7fELF', b'#!', b'PK\x03\x04')):
             return False
-        checks = {
-            '.mp3': head.startswith(b'ID3') or (len(head) > 1 and head[0] == 0xff and head[1] & 0xe0 == 0xe0),
-            '.aac': head.startswith(b'ADIF') or (len(head) > 1 and head[0] == 0xff and head[1] & 0xf0 == 0xf0),
-            '.wav': head[:4] == b'RIFF' and head[8:12] == b'WAVE', '.flac': head.startswith(b'fLaC'),
-            '.m4a': head[4:8] == b'ftyp', '.mp4': head[4:8] == b'ftyp',
-            '.ogg': head.startswith(b'OggS'), '.oga': head.startswith(b'OggS'), '.opus': head.startswith(b'OggS'),
-            '.webm': head.startswith(b'\x1a\x45\xdf\xa3'), '.png': head.startswith(b'\x89PNG\r\n\x1a\n'),
-            '.jpg': head.startswith(b'\xff\xd8\xff'), '.jpeg': head.startswith(b'\xff\xd8\xff'),
-            '.webp': head[:4] == b'RIFF' and head[8:12] == b'WEBP',
-            '.gif': head.startswith((b'GIF87a', b'GIF89a')), '.pdf': head.startswith(b'%PDF-'),
-        }
-        return bool(checks.get(suffix))
+        pattern = _AGENT_MEDIA_HEADS.get(suffix)
+        return bool(pattern and re.match(pattern, head, re.S))
 
 
 def _agent_download(vault, state, job, url, filename):
@@ -12372,37 +12371,34 @@ def _agent_music_permissions(job):
     return dict(value)
 
 
+# Host and path of the single-video pages the music tools accept, and the address each one is read from.
+_AGENT_MUSIC_SOURCES = (
+    ('youtube', r'(?:(?:www|m|music)\.)?youtube\.com/watch\?v=([A-Za-z0-9_-]{11})', r'www.youtube.com/watch?v=\1'),
+    ('youtube', r'(?:(?:www|m|music)\.)?youtube\.com/(?:shorts|embed)/([A-Za-z0-9_-]{11})/?', r'www.youtube.com/watch?v=\1'),
+    ('youtube', r'youtu\.be/+([A-Za-z0-9_-]{11})/*', r'www.youtube.com/watch?v=\1'),
+    ('instagram', r'(?:www\.)?instagram\.com/(reel|p|tv)/([A-Za-z0-9_-]{3,80})/?', r'www.instagram.com/\1/\2/'),
+    ('tiktok', r'(?:(?:www|m)\.)?tiktok\.com(/@[A-Za-z0-9_.-]{1,80}/video/[0-9]{8,30})/?', r'www.tiktok.com\1'),
+    ('tiktok', r'(?:(?:www|m)\.)?tiktok\.com(/t/[A-Za-z0-9]{3,80})/?', r'www.tiktok.com\1/'),
+    ('tiktok', r'(v[mt]\.tiktok\.com/[A-Za-z0-9]{3,80})/?', r'\1/'),
+)
+
+
 def _agent_music_source(value):
     """Only a captured single-video URL, never a model-supplied search, playlist or path."""
     if not isinstance(value, str) or len(value) > 8192:
         raise ValueError('Bu kartta desteklenen tek video baglantisi yok.')
     _safe_source_url(value)
     parsed = urlparse(value)
-    host = (parsed.hostname or '').lower()
     if parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.username or parsed.password:
         raise ValueError('Muzik kaynagi kimlik bilgisi icermeyen HTTPS video baglantisi olmali.')
-    if host in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'):
-        if host == 'youtu.be':
-            identifier = parsed.path.strip('/')
-        elif parsed.path == '/watch':
-            values = parse_qs(parsed.query).get('v', [])
-            identifier = values[0] if len(values) == 1 else ''
-        else:
-            match = re.fullmatch(r'/(?:shorts|embed)/([A-Za-z0-9_-]{11})/?', parsed.path)
-            identifier = match[1] if match else ''
-        if re.fullmatch(r'[A-Za-z0-9_-]{11}', identifier):
-            return 'youtube', 'https://www.youtube.com/watch?v=' + identifier
-    if host in ('instagram.com', 'www.instagram.com'):
-        match = re.fullmatch(r'/(reel|p|tv)/([A-Za-z0-9_-]{3,80})/?', parsed.path)
+    page = (parsed.hostname or '').lower() + parsed.path
+    videos = parse_qs(parsed.query).get('v', []) if page.endswith('youtube.com/watch') else []
+    if len(videos) == 1:
+        page += '?v=' + videos[0]
+    for platform, pattern, address in _AGENT_MUSIC_SOURCES:
+        match = re.fullmatch(pattern, page)
         if match:
-            return 'instagram', 'https://www.instagram.com/' + match[1] + '/' + match[2] + '/'
-    if host in ('tiktok.com', 'www.tiktok.com', 'm.tiktok.com'):
-        if re.fullmatch(r'/@[A-Za-z0-9_.-]{1,80}/video/[0-9]{8,30}/?', parsed.path):
-            return 'tiktok', 'https://www.tiktok.com' + parsed.path.rstrip('/')
-        if re.fullmatch(r'/t/[A-Za-z0-9]{3,80}/?', parsed.path):
-            return 'tiktok', 'https://www.tiktok.com' + parsed.path.rstrip('/') + '/'
-    if host in ('vm.tiktok.com', 'vt.tiktok.com') and re.fullmatch(r'/[A-Za-z0-9]{3,80}/?', parsed.path):
-        return 'tiktok', 'https://' + host + parsed.path.rstrip('/') + '/'
+            return platform, 'https://' + match.expand(address)
     raise ValueError('Yalniz tek Instagram reel/video, TikTok veya YouTube/Shorts desteklenir.')
 
 
@@ -12734,18 +12730,11 @@ def _agent_music_media_url(info, platform):
 
 def _agent_music_demuxer(data):
     # A suffix/MIME is no evidence. Refuse playlists and XML before a local-only fixed demuxer runs.
-    if len(data) >= 12 and data[4:8] == b'ftyp':
-        return 'mov'
-    if data.startswith(b'\x1aE\xdf\xa3'):
-        return 'matroska'
-    if data.startswith(b'RIFF') and data[8:12] == b'WAVE':
-        return 'wav'
-    if data.startswith(b'OggS'):
-        return 'ogg'
-    if data.startswith(b'fLaC'):
-        return 'flac'
-    if data.startswith(b'ID3') or (len(data) > 2 and data[0] == 255 and data[1] & 0xE0 == 0xE0):
-        return 'aac' if len(data) > 2 and data[0] == 255 and data[1] & 0xF6 == 0xF0 else 'mp3'
+    for demuxer, pattern in (('mov', rb'.{4}ftyp.{4}'), ('matroska', rb'\x1aE\xdf\xa3'), ('wav', rb'RIFF.{4}WAVE'),
+                             ('ogg', rb'OggS'), ('flac', rb'fLaC'), ('aac', rb'\xff[\xf0\xf1\xf8\xf9].'),
+                             ('mp3', rb'ID3|\xff[\xe0-\xff].')):
+        if re.match(pattern, data, re.S):
+            return demuxer
     raise ValueError('Ses kaynagi izinli medya basligi tasimiyor; oynatma listesi veya metin acilmaz.')
 
 
