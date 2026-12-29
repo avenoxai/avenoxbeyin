@@ -7,7 +7,6 @@ import json, os, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
 from test_weekly_jev import FakeClient
-
 ALLOWED=r.config.allowed
 
 class Flow(unittest.TestCase):
@@ -18,28 +17,23 @@ class Flow(unittest.TestCase):
                                          PROJECT=self.dest/"unused", TRIAL=self.dest/"unused"))
         self.enterContext(self.only("weekly", "monthly", "astra"))
         self.now = datetime(2026,12,20,12,tzinfo=r.TZ)
-
     def only(self, *grants):
         return patch.object(r.config, "allowed", side_effect=grants.__contains__)
-
     def cli(self, action, mode="weekly"):
         out = StringIO()
         with redirect_stdout(out), patch.object(sys, "argv", ["runner.py", action, mode]), \
              patch.object(r.config, "SETTINGS", {"auto_dir":str(r.HERE)}), \
              patch.object(r.ozet, "tam_suzgec", return_value=True):
             return r.main(), out.getvalue()
-
     def test_boundaries(self):
         self.assertEqual(r.period("monthly",datetime(2027,1,1,12,30,tzinfo=r.TZ))[1],date(2026,12,31))
         self.assertEqual(r.period("weekly",self.now)[0],date(2026,12,20))
         self.assertEqual(r.period("weekly",self.now.replace(hour=11))[0],date(2026,12,13))
         self.assertEqual(r.period("monthly",datetime(2028,3,2,tzinfo=r.TZ))[1],date(2028,2,29))
         self.assertEqual(r.execute("monthly","run",self.now)["status"],"not_due")
-
     def test_center_view_needs_its_own_opt_in(self):
         # weekly, monthly and astra are allowed here; center is not.
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
-
     def test_a_broken_status_file_is_named_beside_the_error_type(self):
         folder=self.dest/"weekly-2026-12-20"
         folder.mkdir()
@@ -58,7 +52,6 @@ class Flow(unittest.TestCase):
             self.assertTrue(answer["mesaj"].startswith(str(status)),answer)
             self.assertIn(reason,answer["mesaj"])
             self.assertNotIn("gizli-metin",out)
-
     def test_only_a_plain_broken_file_lets_the_weekly_run_go_on_without_the_chat(self):
         def broken(cause):
             error=r.ozet.DosyaHatasi("iz okunamadı")
@@ -72,7 +65,6 @@ class Flow(unittest.TestCase):
                 with patch.object(r.weekly,"preview",side_effect=broken(cause)):
                     scope=r.inputs("weekly",self.now.date(),self.now)[-1]
                 self.assertEqual(scope["chat_status"],type(cause or ValueError()).__name__)
-
     def test_a_week_above_the_manual_limit_keeps_its_chat(self):
         project=self.dest/"-Bahce"
         project.mkdir()
@@ -83,7 +75,6 @@ class Flow(unittest.TestCase):
              patch.object(r.notes_auto,"collect",return_value=([],{},{})):
             scope=r.inputs("weekly",self.now.date(),self.now)[-1]
         self.assertEqual((scope["chat_status"],scope["messages_seen"]),("ok",1))
-
     def test_what_no_report_covered_is_in_the_next_one(self):
         project=self.dest/"-Bahce"
         project.mkdir()
@@ -110,7 +101,6 @@ class Flow(unittest.TestCase):
             report(7)
             self.assertEqual(reach(),(7,[6.5,2]))
             self.assertEqual(reach(late=1),(7,[6.5,2]))  # the computer was off on Sunday
-
     def test_a_too_deep_trace_keeps_its_cause(self):
         project,state=self.dest/"p",self.dest/"h"
         project.mkdir()
@@ -122,21 +112,16 @@ class Flow(unittest.TestCase):
             with self.assertRaises(r.ozet.DosyaHatasi) as raised:
                 r.weekly._read(state,key)
             self.assertIsInstance(raised.exception.__cause__,cause)
-
     def test_the_answer_is_ascii_for_any_console(self):
         for effect in (dict(side_effect=r.ozet.DosyaHatasi("ş bozuk")),dict(return_value=dict(status="ok",mesaj="ş"))):
             with patch.object(r, "execute", **effect):
                 _, out = self.cli("status")
             self.assertTrue(out.isascii(), out)
             self.assertIn("ş", json.loads(out)["mesaj"])
-
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
             first=r.execute("weekly","run",self.now)
-            self.assertEqual(first,r.execute("weekly","run",self.now))
-            self.assertEqual(first["status"],"ok")
-            self.assertEqual(fn.call_count,1)
-
+            self.assertEqual((first, first['status'], fn.call_count), (r.execute('weekly', 'run', self.now), 'ok', 1))
     def test_a_run_waits_for_the_task_at_work_and_a_view_does_not(self):
         other=r.lock(self.dest)
         other.__enter__()
@@ -155,7 +140,6 @@ class Flow(unittest.TestCase):
             with r.lock(self.dest),self.assertRaises(OSError):  # and the wait has an end
                 r.execute("weekly","run",self.now)
             self.assertEqual(pause.call_count,239)
-
     def test_view_retry_does_not_repeat_paid_job(self):
         with patch.object(r,"run_review",return_value={}) as job, \
              patch.object(r.config,"allowed",return_value=True), \
@@ -167,7 +151,6 @@ class Flow(unittest.TestCase):
             self.assertEqual(r.execute("view","view",self.now)["written"],7)
             self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
             self.assertEqual((job.call_count,view.call_count),(1,2))
-
     def test_interrupted_last_attempt_stops_reporting_running_after_timeout(self):
         from datetime import timedelta
         with patch.object(r, "run_review", side_effect=[ValueError(), KeyboardInterrupt()]) as job:
@@ -179,9 +162,7 @@ class Flow(unittest.TestCase):
             result = r.execute("weekly", "run", later)
             self.assertEqual((result["attempt"], result["status"]), (2, "failed"))
             self.assertEqual(r.execute("weekly", "status", later), result)
-            self.assertEqual(r.execute("weekly", "run", later), result)
-            self.assertEqual(job.call_count, 2)
-
+            self.assertEqual((r.execute('weekly', 'run', later), job.call_count), (result, 2))
     def test_failed_retry_cap(self):
         with patch.object(r,"run_review",side_effect=ValueError("Sensitive example")) as fn:
             for i in range(3):
@@ -189,7 +170,6 @@ class Flow(unittest.TestCase):
                 self.assertEqual(result["status"],"failed")
                 self.assertNotIn("Sensitive",str(result))
             self.assertEqual(fn.call_count,2)
-
     def test_a_run_that_sent_nothing_uses_up_no_retry(self):
         # A CLI that updated itself, a signed out account, no network or no quota stops the job before its request.
         notes=[dict(id="n1",date="2026-12-10",project="p1",text="Bahçenin ilk bölümünde vana denetimi tamamlandı.")]
@@ -207,14 +187,10 @@ class Flow(unittest.TestCase):
             self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
         self.assertEqual(run(_ask=lost),("failed",1))
         self.assertEqual(run(remaining=lambda:None),("failed",1))
-        self.assertEqual(run(_ask=lost),("failed",2))
-        self.assertEqual(run(_ask=lost),("failed",2))
-        self.assertEqual(lost.call_count,2)
-
+        self.assertEqual((run(_ask=lost), run(_ask=lost), lost.call_count), (('failed', 2), ('failed', 2), 2))
     def test_stop(self):
         (self.dest/"DUR").touch()
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
-
     def test_each_grant_opens_only_its_own_call(self):
         for mode,grants in (("weekly",("weekly",)),("weekly",("astra","monthly")),
                             ("monthly",("monthly",)),("monthly",("astra","weekly"))):
@@ -228,7 +204,6 @@ class Flow(unittest.TestCase):
                  patch.object(r.weekly_jev,"_client",side_effect=ValueError) as client:
                 self.example("weekly")
                 self.assertEqual(client.called,bool(extra))
-
     @contextmanager
     def session(self, on):
         """Record real Session prompts at the transport boundary, without a CLI."""
@@ -241,7 +216,6 @@ class Flow(unittest.TestCase):
              patch.object(r.modelio.subprocess, "Popen"), \
              patch.object(r.config, "allowed", side_effect=on.__contains__):
             yield
-
     @contextmanager
     def withdraw(self, on, change, at, *, after_answer=False):
         """Withdraw a source or permission while the numbered source scan runs."""
@@ -261,7 +235,6 @@ class Flow(unittest.TestCase):
                 yield calls
             finally:
                 (self.dest/"DUR").unlink(missing_ok=True)
-
     def test_a_grant_withdrawn_during_the_last_source_check_stops_the_send(self):
         # Before the session opens, as it opens, then right before the prompt leaves.
         for mode in ("weekly", "monthly"):
@@ -271,7 +244,6 @@ class Flow(unittest.TestCase):
                      patch.object(r.notes_auto, "EXPANDED", True), self.assertRaises(RuntimeError):
                     self.example(mode, real=True, guarded=True)
                 self.assertEqual((len(calls), self.sent), (3, []))
-
     def test_weekly_consent_is_asked_again_when_the_jev_request_leaves(self):
         client = FakeClient()
         client.cfg["mode"] = "on"
@@ -286,7 +258,6 @@ class Flow(unittest.TestCase):
                     pass
                 self.assertGreaterEqual(len(calls), 2)
                 self.assertEqual(client._transport.call_count, int(gone is None))
-
     def test_switching_another_grant_does_not_discard_a_paid_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
@@ -313,7 +284,6 @@ class Flow(unittest.TestCase):
                 file.write_text(json.dumps(dict(cfg,weekly=False)))
                 with self.assertRaises(PermissionError):self.example("weekly",real=True)
                 self.assertEqual(len(self.sent),1)
-
     def test_only_a_change_in_the_scanned_chat_discards_a_paid_answer(self):
         def row(text,**gap):
             at=self.now+r.timedelta(**gap)
@@ -363,7 +333,6 @@ class Flow(unittest.TestCase):
                         found=real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)
                         self.assertEqual(found["batch"]==saved["batch"],when!="old")
                         self.assertLessEqual({m["id"] for m in found["messages"]},set(saved["automation"]["scanned"]))
-
     def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
         # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
         with tempfile.TemporaryDirectory() as tmp:
@@ -383,7 +352,6 @@ class Flow(unittest.TestCase):
                  patch.object(r.weekly_auto,"build",side_effect=build),self.assertRaisesRegex(PermissionError,"stop here"):
                 r.run_review("weekly",date(2026,12,20),self.now,self.dest)
             self.assertEqual(answers,[False]*3)
-
     def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
         for mode in ("weekly", "monthly"):
             with self.withdraw({mode, "astra"}, None, None) as scans:
@@ -398,7 +366,6 @@ class Flow(unittest.TestCase):
                         self.example(mode, guarded=True)
                     self.assertEqual((self.dest/"REPORT.md").exists(), not change)
                     self.assertEqual((self.dest/"packet.json").exists(), mode == "weekly" and not change)
-
     def test_a_source_that_changes_after_the_answer_leaves_no_report(self):
         fresh=[True]
         def render(report):
@@ -408,14 +375,12 @@ class Flow(unittest.TestCase):
              patch.object(r.notes_auto,"guard",side_effect=lambda *args:fresh[0]):
             with self.assertRaises(PermissionError):self.example("monthly",guarded=True)
         self.assertFalse((self.dest/"REPORT.md").exists())
-
     def test_a_packet_names_the_scope_its_notes_were_chosen_in(self):
         for wide in (False,True):
             with self.session({"weekly","astra"}|({"expanded_astra"} if wide else set())), \
                  patch.object(r.notes_auto,"EXPANDED",wide):
                 self.example("weekly")
             self.assertIs(r.load(self.dest/"packet.json")["automation"]["expanded_astra"],wide)
-
     def example(self,mode,real=False,guarded=False,**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
@@ -459,7 +424,6 @@ class Flow(unittest.TestCase):
             else:
                 self.assertGreaterEqual(counts["goals"],1)
             return counts
-
     def test_weekly_names_each_gap_in_the_chat_scan(self):
         warning="Sohbet kapsamı eksik. Görünmeyen konuşmadan sonuç çıkarma."
         note="Sohbet kapsamı eksik. Seçim dışında kalan iletiler veya dökümler var."
@@ -468,7 +432,6 @@ class Flow(unittest.TestCase):
                 self.example("weekly",**gap)
                 self.assertEqual(warning in self.prompt,bool(gap))
                 self.assertEqual(note in (self.dest/"REPORT.md").read_text("utf8"),bool(gap))
-
     def test_local_comparison_needs_the_research_grant_and_its_own_flag(self):
         import embedding
         trial=self.dest/"trial"
@@ -489,12 +452,10 @@ class Flow(unittest.TestCase):
             r.execute(None,"view",self.now,local_compare=True)
             index.assert_called_once()
             self.assertIs(view.call_args.args[1],index.return_value.__enter__.return_value)
-
     def test_local_comparison_is_only_an_option_of_view(self):
         with patch.object(sys,"argv",["runner.py","status","weekly","--local-compare"]), \
              patch.object(sys,"stderr"),self.assertRaises(SystemExit):
             r.main()
-
     def test_late_weekly_report_distinguishes_note_and_chat_dates(self):
         self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
         self.example("weekly")
@@ -502,7 +463,6 @@ class Flow(unittest.TestCase):
         self.assertIn("Notlar için dönem sonu 2026-12-20", report)
         self.assertIn("Sohbet taraması " + self.now.isoformat(timespec="minutes"), report)
         self.assertEqual(r.load(self.dest/"packet.json")["automation"]["at"], self.now.isoformat())
-
     def test_notes_only_weekly_report_claims_no_chat_scan(self):
         self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
         notes=[dict(id="n1",date="2026-12-03",project="p1",text="Kurgusal bahçede İğdır vanası denetlendi.")]
@@ -522,16 +482,12 @@ class Flow(unittest.TestCase):
         self.assertIn("Sohbet kapsamı eksik", reader.ask.call_args.args[0])
         self.assertNotIn("FileNotFoundError", reader.ask.call_args.args[0])
         self.assertNotIn("Sohbet taraması", report)
-
-
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
         for hours,day in ((10,"20"),(-5,"19")):
             with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
                 self.example("weekly")
                 self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
-
-
     def test_knowledge_check_does_not_confirm_partial_words(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()
@@ -541,7 +497,6 @@ class Flow(unittest.TestCase):
                 with self.subTest(text=text,fact=fact):
                     index.write_text(text,encoding="utf8")
                     self.assertIsNone(r.knowledge_check(fact))
-
     def test_knowledge_check_respects_token_boundaries_from_topic(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()
@@ -551,7 +506,6 @@ class Flow(unittest.TestCase):
                     index.write_text(f"Eğitim {token} örnekleri",encoding="utf8")
                     self.assertIsNone(r.knowledge_check("Eğitim C"))
                     self.assertIs(r.knowledge_check(f"Eğitim {token}"),True)
-
     def test_knowledge_check_still_finds_whole_phrases(self):
         index=self.dest/"knowledge/index.md"
         index.parent.mkdir()
@@ -561,7 +515,6 @@ class Flow(unittest.TestCase):
                 with self.subTest(text=text):
                     index.write_text(text,encoding="utf8")
                     self.assertIs(r.knowledge_check("sipariş verildi"),True)
-
     def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
         # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.
         closed=dict(project="P",batch="b",closed_at="2026-12-31T21:30:00+00:00",
@@ -572,8 +525,6 @@ class Flow(unittest.TestCase):
                 with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
                     self.example("monthly")
                 self.assertIn(f"Haftalık · {count} kapanış",(self.dest/"REPORT.md").read_text("utf8"))
-
-
 if __name__=="__main__":
     if sys.argv[1:]==["--synthetic-astra"]:
         for mode in ("weekly","monthly"):

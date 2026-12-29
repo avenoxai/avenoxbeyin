@@ -12,16 +12,17 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-
 HERE = Path(__file__).resolve().parent
 sys.path.extend(map(str, (HERE, HERE.parents[1] / "ruya", HERE.parent / "research")))
-import center
-import ruya_settings
-
+import datetime as _dt
+from copy import deepcopy
+from datetime import timedelta
+from unittest import TestCase
+from unittest.mock import Mock
+import center, monthly_auto as auto, ruya_settings, strategy, weekly_auto as w
 
 def save(file, value):
     file.write_text(json.dumps(value), encoding="utf-8")
-
 
 class CenterTests(unittest.TestCase):
     def setUp(self):
@@ -39,10 +40,8 @@ class CenterTests(unittest.TestCase):
         self.enterContext(patch.object(center, "_ENGINE", os.environ["BEYIN_ENGINE_ROOT"]))
         self.enterContext(patch.object(center.ozet, "tam_suzgec", return_value=True))
         self.enterContext(patch.object(center.ozet, "gizli_var", return_value=False))
-
     def all_pages(self):
         return "\n".join(center.render(**self.args).values())
-
     def source(self, rel, text="Yaprak ölçüldü.", **fields):
         """A real note with its V3 record."""
         file = self.vault / rel
@@ -52,16 +51,13 @@ class CenterTests(unittest.TestCase):
             db.execute("INSERT OR REPLACE INTO records VALUES(?,?)",
                        (rel, json.dumps(dict(source=rel, kind="note", visibility="internal", **fields))))
         return file
-
     chat = "c" * 64  # The ID of a chat message, the only evidence of the topics below.
-
     def weekly(self, day="2028-12-31", status="ok", confidence="high", **counts):
         path = self.private / f"weekly-{day}"
         path.mkdir()
         summary = dict(proposals=1, open=1, uncertain=0, selected_messages=7, selected_notes=4)
         save(path / "status.json", dict(mode="weekly", scheduled_for=day, period_end=day,
-             start=day + "T12:00:00+00:00", status=status, report="https://example.invalid",
-             counts=summary | counts))
+             start=day + "T12:00:00+00:00", status=status, report="https://example.invalid", counts=summary | counts))
         save(path / "packet.json", dict(batch="a" * 64, notes={"secret": "PrivateNote"},
              automation=dict(messages=[self.chat], mapping={}),
              candidates=[dict(topic="Saksı", reason="PrivateReason", confidence=confidence,
@@ -73,13 +69,11 @@ class CenterTests(unittest.TestCase):
              usage=[dict(input_tokens=17, cached_input_tokens=12, output_tokens=3)]))
         (path / "REPORT.md").write_text("PrivateReport")
         return path
-
     def record_packet(self, path, version, **counts):
         status = json.loads((path / "status.json").read_bytes())
         status["version"] = version
         status["counts"].update(counts, packet_sha256=sha256((path / "packet.json").read_bytes()).hexdigest())
         save(path / "status.json", status)
-
     def test_an_unreadable_note_is_named_where_every_text_turns_hidden(self):
         self.weekly()
         locked = self.source("knowledge/Kilitli.md")
@@ -93,7 +87,6 @@ class CenterTests(unittest.TestCase):
             home = center.render(**self.args)[center.HOME]
         self.assertEqual(home.count("Gizlilik taraması tamamlanamadı"), 1)
         self.assertIn("knowledge/Kilitli.md", home)
-
     def test_report_link_tracks_its_sources_without_rewriting_an_old_report(self):
         path = self.weekly(selected_notes=1)
         report = path / "REPORT.md"
@@ -107,7 +100,6 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn(report.as_uri(), pages)
         self.assertIn("Saksı", pages)  # Independent chat decision.
         self.assertEqual(previous, {p: p.read_bytes() for p in path.iterdir()})
-
     def report(self, *sources):
         """A finished monthly report over real notes."""
         folder = self.private / "monthly-2028-12-01"
@@ -119,7 +111,6 @@ class CenterTests(unittest.TestCase):
              start="2028-12-01T12:00:00+00:00", status="ok", counts=dict(goals=2, stalled=1, patterns=0, lessons=1)))
         save(folder / "coverage.json", dict(usage=[]))
         return folder / "REPORT.md"
-
     def linked(self, report):
         """Refresh the center as the runner does. Says whether the report is linked, and proves it was not touched."""
         before = report.read_bytes()
@@ -130,7 +121,6 @@ class CenterTests(unittest.TestCase):
         withheld = "Rapor yerinde duruyor: monthly-2028-12-01/REPORT.md" in page
         self.assertEqual(report.as_uri() in page, not withheld)
         return not withheld
-
     def test_a_report_is_withheld_only_while_a_source_is_private_and_never_changed(self):
         rel, text = "knowledge/Sera.md", "Damla hattı ölçüldü."
         file = self.source(rel, text)
@@ -143,7 +133,6 @@ class CenterTests(unittest.TestCase):
                 self.assertFalse(self.linked(report))
                 file.write_text(text, encoding="utf-8")
                 self.assertTrue(self.linked(report))
-
     def test_what_the_user_does_with_a_report_or_an_ordinary_source_keeps_its_link(self):
         file = self.source("knowledge/Sera.md", "Damla hattı ölçüldü.")
         report = self.report("knowledge/Sera.md")
@@ -157,7 +146,6 @@ class CenterTests(unittest.TestCase):
         self.assertTrue(self.linked(report))
         (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Arsiv"]}', encoding="utf-8")
         self.assertFalse(self.linked(report))  # The same note under a new name, in a folder that stays local.
-
     def test_a_report_without_a_link_does_not_turn_counters_into_center_text(self):
         from corpus import Exclusions, remember_center
         self.source("knowledge/Sera.md", remote_allowed=False)
@@ -177,7 +165,6 @@ class CenterTests(unittest.TestCase):
                     self.vault / rel).read_bytes())
                 seen = Exclusions(source, center_only=True)
                 self.assertFalse(seen.echoes("Bugün serada 1 duraklama var.", seen.center))
-
     def test_separation_links_rates_and_unknowns(self):
         path = self.weekly()
         pages = center.render(**self.args)
@@ -191,7 +178,6 @@ class CenterTests(unittest.TestCase):
         for number in ("2/3", "2/5", "5/7", "17", "12", "3", "ölçülmedi"):
             self.assertIn(number, pages["Performans"])
         self.assertIn("ölçülemedi", center.rate(0, 0))
-
     def test_failed_attempt_packet_cannot_surface_in_later_success(self):
         path = self.weekly()
         status = json.loads((path / "status.json").read_text())
@@ -201,7 +187,6 @@ class CenterTests(unittest.TestCase):
             save(path / "status.json", status)
             pages = center.render(**self.args)
             self.assertEqual("Saksı" in pages["Bekleyen Öneriler"], bool(marker and marker != "0"*64))
-
     def test_weekly_distinguishes_unclear_tasks_from_low_confidence_proposals(self):
         path = self.weekly(selected_messages=0)
         packet = json.loads((path / "packet.json").read_bytes())
@@ -223,7 +208,6 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn("karar paketi doğrulanamadı", pages[center.PENDING])
         self.record_packet(path, "0.5.3", audit_total=1, audit_uncertain=2)
         self.assertIn("Denetlenecek iş satırı yok", center.render(**self.args)[center.WEEK])
-
     def test_invalid_packet_bytes_are_not_an_empty_audit(self):
         path = self.weekly()
         for raw in (b"{", b'{"audit": []}'):
@@ -232,14 +216,12 @@ class CenterTests(unittest.TestCase):
             pages = center.render(**self.args)
             self.assertIn("karar paketi doğrulanamadı", pages[center.PENDING])
             self.assertNotIn("Denetlenecek iş satırı yok", pages[center.WEEK])
-
     def test_weekly_chat_unknown_and_partial_coverage(self):
         path = self.weekly()
         status = json.loads((path/"status.json").read_text())
         status["counts"].update(selected_messages=2, chat_status="ok", audit_total=0, audit_uncertain=0)
         save(path/"status.json", status)
-        for scope, expected in [
-                (dict(messages_seen=5), "Seçilen ileti 2/5"),
+        for scope, expected in [(dict(messages_seen=5), "Seçilen ileti 2/5"),
                 (dict(chat_status="ok"), "Sohbet kapsamı bilinmiyor"),
                 (dict(chat_status="ok", messages_seen=0), "Sohbet kapsamı bilinmiyor"),
                 (dict(chat_status="ok", messages_seen=2, skipped_links=1), "Sohbet kapsamı eksik"),
@@ -250,8 +232,7 @@ class CenterTests(unittest.TestCase):
             self.assertIn("Denetlenecek iş satırı yok", page)
         status["counts"].update(selected_messages=0, chat_status=None)
         save(path/"status.json", status)
-        for scope, expected in [
-                (dict(messages_seen=0), "Sohbet kapsamı bilinmiyor"),
+        for scope, expected in [(dict(messages_seen=0), "Sohbet kapsamı bilinmiyor"),
                 (dict(chat_status="ok", messages_seen=0, skipped_private=2), "Sohbet kapsamı eksik"),
                 (dict(chat_status="ok", messages_seen=2, skipped={"messages_filtered":2}), "Filtrelenen 2"),
                 (dict(chat_status="ok", messages_seen=2, skipped={"messages_assistant_only":2}), "Yalnız asistan")]:
@@ -259,7 +240,6 @@ class CenterTests(unittest.TestCase):
             page = center.render(**self.args)[center.WEEK]
             self.assertIn(expected, page)
             self.assertNotIn("uygun sohbet iletisi yok", page)
-
     def test_notes_only_does_not_imply_empty_chat_window(self):
         path = self.weekly(audit_total=4, audit_uncertain=1)
         save(path/"coverage.json", dict(scope=dict(chat_status="PrivateError", messages_seen=0), usage=[]))
@@ -269,20 +249,16 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Belirsiz iş satırı 1/4", page)
         self.assertNotIn("PrivateError", page)
         self.assertNotIn("ileti yok", page)
-
     def test_disabled_jev_and_partial_usage(self):
         row = dict(status="disabled",eligible=7,scored=0,flagged=0,astra=2,caught=0,missed=0,
                    unmeasured=2, usage={}, requests=0)
         self.assertIn("kapalı", center._jev(row))
         self.assertIn("yakalama ölçülemedi", center._jev(row))
-        row.update(status="partial", requests=2, usage_reports={"input_tokens":1},
-                   usage={"input_tokens":9999})
+        row.update(status="partial", requests=2, usage_reports={"input_tokens":1}, usage={"input_tokens":9999})
         self.assertNotIn("9999", center._jev(row))
         self.assertIn("kısmi", center._jev(row))
-
         row.update(usage_reports=None)
         self.assertNotIn("9999", center._jev(row))
-
     def test_low_confidence_repeat_does_not_hide_prior_pending_candidate(self):
         older = self.weekly("2028-12-24")
         self.record_packet(older, "0.5.4")
@@ -290,14 +266,12 @@ class CenterTests(unittest.TestCase):
         pages = center.render(**self.args)
         self.assertIn("2028-12-24](%s) · Saksı" % (older/"REPORT.md").as_uri(), pages[center.PENDING])
         self.assertEqual(pages[center.PENDING].count("Saksı"), 1)
-
     def test_failed_status_never_reads_report_or_packet(self):
         self.weekly(status="failed")
         merged = self.all_pages()
         self.assertNotIn("Saksı", merged)
         self.assertNotIn("REPORT.md", merged)
         self.assertIn("başarısız", merged)
-
     def test_a_run_nobody_finished_is_not_under_way_for_ever(self):
         self.trial_db()
         self.weekly(status="running")  # It started five hours before now.
@@ -310,7 +284,6 @@ class CenterTests(unittest.TestCase):
         self.assertEqual(center.render(**self.args)[center.HOME].count("sürüyor"), 1)
         self.args["now"] = datetime(2028, 12, 31, 14, tzinfo=timezone.utc)
         self.assertEqual(self.all_pages().count("sürüyor"), 4)
-
     def test_history_only_and_closed_topics_not_pending(self):
         self.weekly()
         (self.private / "history").mkdir()
@@ -326,7 +299,6 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Bahar", pages["Bekleyen Öneriler"])
         self.assertIn("Kökler hazır", pages["Kabul Edilenler"])
         self.assertIn("Alan dar", pages["Reddedilenler"])
-
     def test_group_requires_two_exact_ranges_and_retains_different_actions(self):
         t=dict(path="note",source_hash="x",span="t",role="Hedef",start=1,end=1)
         p=dict(path="memo",source_hash="y",span="p",role="Dayanak",start=2,end=3)
@@ -341,14 +313,10 @@ class CenterTests(unittest.TestCase):
         self.assertEqual(result[1:],["Farklı","Karşı","Eski"])
         # Two ranges of one note are a single source, not independent support.
         self.assertFalse(center._shared_evidence(dict(refs=[t,dict(p,path=t["path"])])))
-
     def test_overlap_reason_recognizes_uppercase_turkish_markers(self):
-        for line, expected in [
-                ("Sulama planı İPTAL EDİLDİ.", "iptal"),
-                ("Eski takvim ARTIK GEÇERSİZ.", "artık / geçersiz"),
-                ("Teslim tarihi DEĞİŞTİ.", "değişti"),
-                ("Bu karar bir İSTİSNA.", "istisna"),
-                ("Sulama planı IPTAL edildi.", "iptal"),
+        for line, expected in [("Sulama planı İPTAL EDİLDİ.", "iptal"),
+                ("Eski takvim ARTIK GEÇERSİZ.", "artık / geçersiz"), ("Teslim tarihi DEĞİŞTİ.", "değişti"),
+                ("Bu karar bir İSTİSNA.", "istisna"), ("Sulama planı IPTAL edildi.", "iptal"),
                 ("Partikül ölçümü yenilendi.", "ortak başlık veya kaynak adı")]:
             with self.subTest(line=line):
                 hits = [("private.md", ("", line, ""))]
@@ -356,14 +324,12 @@ class CenterTests(unittest.TestCase):
                 self.assertTrue(reason.startswith(f"1 eşleşme · {expected} · "), reason)
                 self.assertNotIn(line, reason)
                 self.assertNotIn("private.md", reason)
-
     def test_overlap_reason_keeps_marker_order_and_limit_across_lines(self):
         hits = [("a.md", ("", "Takvim DEĞİŞTİ, önceki karar GEÇERSİZ.", "")),
                 ("b.md", ("", "ARTIK uygulanmayacak, İPTAL edildi.", ""))]
         reason = center._overlap_reason({}, hits, None)
         self.assertTrue(reason.startswith("2 eşleşme · artık / iptal / geçersiz · "), reason)
         self.assertNotIn("değişti", reason)
-
     def test_readonly_comparison_shows_only_fixed_markers(self):
         from unittest.mock import Mock
         item=dict(target="Pano",action="Bak")
@@ -377,7 +343,6 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn("private",reason)
         model.encode.side_effect=RuntimeError()
         self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
-
     def trial_db(self, cards=(), **meta):
         """cards are (state, title, kind) rows. Without an interval the window is a pre-0.5.7 one."""
         self.source("knowledge/Kart.md")
@@ -398,7 +363,6 @@ class CenterTests(unittest.TestCase):
                             target="Vana", action="Bak", reason="PrivateFinding")))
                            for i, (state, title, kind) in enumerate(cards)])
         return start
-
     def guard(self, reasons, path="Gizli.md"):
         """A freshness guard whose verdict for each card is keyed by its title."""
         def check(item, snap):
@@ -407,7 +371,6 @@ class CenterTests(unittest.TestCase):
         check.inspect = lambda key, item, snap: dict(reason=reasons[item["title"]], hits=hits, group="b" * 16)
         check.comparable = lambda found: center._Shown(self.vault, self.trial)([path for path, _ in found])
         return patch.object(center.delivery, "_ruya3_guard", return_value=check)
-
     def test_blocked_cards_never_show_their_title(self):
         blocked = dict(Kasımpatı="source", İncir="refusal", Yıldız="overflow")
         reviewed = dict(Örtüşme="overlap", Şerh="recorded")
@@ -428,7 +391,6 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn("Plan çelişkisi · " + f"{5:016x}", page)
         self.assertIn("**2** güncel araştırma kartı · **3** kaynak kontrolü bekleyen kart · "
                       "**2** karar ve kapsam incelemesi", page)
-
     def test_local_comparison_is_capped_at_twelve_cards(self):
         from unittest.mock import Mock
         titles = [f"Kart {i}" for i in range(14)]
@@ -444,19 +406,16 @@ class CenterTests(unittest.TestCase):
         with self.guard(dict.fromkeys(titles, "overlap"), "Kural.md"):
             center.render(**self.args, encoder=model)
         self.assertEqual(model.encode.call_count, 12)
-
     def test_next_research_time_follows_the_cadence_and_the_continuous_grant(self):
         old = self.now.timestamp() - 8 * 86400 - 3600
         later = "2029-01-02 16.00"
         for meta, granted, expected in [
             ({}, False, "2029-01-01 04.00"),  # No interval in the old format.
-            (dict(interval_hours=48), False, later),
-            (dict(interval_hours=48, continuous=True), False, later),
+            (dict(interval_hours=48), False, later), (dict(interval_hours=48, continuous=True), False, later),
             (dict(start=old, interval_hours=48, continuous=True), True, later),
             (dict(start=old, interval_hours=48, continuous=True), False, "Plan yok"),
             (dict(start=old, interval_hours=48, continuous=False), True, "Plan yok"),
-            (dict(start=old, interval_hours=48, continuous=None), True, "Plan yok"),
-        ]:
+            (dict(start=old, interval_hours=48, continuous=None), True, "Plan yok"),]:
             with self.subTest(meta=meta, granted=granted):
                 (self.trial / "trial.db").unlink(missing_ok=True)
                 self.trial_db(**meta)
@@ -466,7 +425,6 @@ class CenterTests(unittest.TestCase):
                     if meta.get("continuous") and not granted and "start" not in meta:
                         later_args = dict(self.args, now=datetime(2029, 1, 6, 17, tzinfo=timezone.utc))
                         self.assertIn("| Araştırma | Kayıt yok | Plan yok |", center.render(**later_args)[center.HOME])
-
     def test_a_finished_run_does_not_make_stopped_or_expired_cards_current(self):
         start = self.trial_db([("ready", "Fidan", "link")])
         with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
@@ -482,7 +440,6 @@ class CenterTests(unittest.TestCase):
                     self.assertIn("**0** güncel araştırma kartı · **1** kaynak kontrolü bekleyen kart", pending)
                     self.assertIn(f"{0:016x} · yanıt yok", pending)
                     self.assertNotIn("Fidan", pending)
-
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"
         states = ("accepted", "ready", "small", "stale", "rejected", "edited")
@@ -493,11 +450,9 @@ class CenterTests(unittest.TestCase):
                 c.execute("INSERT INTO delivery_log VALUES(?,?,?)", (when, kind,
                           json.dumps(dict(id=f"{num:016x}", choice=choice, note=note))))
         before = db.read_bytes()
-
         def guard(conn, vault, state):
             self.assertRaises(sqlite3.OperationalError, conn.execute, "UPDATE cards SET state='offered'")
             return lambda item, snap: item["title"] == "Leaf1"
-
         with patch.object(center.delivery, "_ruya3_guard", side_effect=guard), \
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
@@ -512,7 +467,6 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Azaldı", pages["Performans"])
         for forbidden in ("Leaf2", "Leaf3", "PrivateFinding"):
             self.assertNotIn(forbidden, "\n".join(pages.values()))
-
     def test_a_decided_card_loses_its_words_when_its_note_turns_private(self):
         notes = {"accepted": "knowledge/Kabul.md", "rejected": "knowledge/Ret.md", "edited": "knowledge/Taslak.md"}
         self.trial_db()
@@ -555,7 +509,6 @@ class CenterTests(unittest.TestCase):
         with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
             c.execute("UPDATE cards SET body=replace(body,'knowledge/Kabul.md','Arşiv/Kabul.md')")
         self.assertNotIn("Kasımpatı0", self.all_pages())
-
     def test_weekly_topics_follow_the_notes_they_came_from(self):
         path = self.weekly()
         self.source("tasks/Saksi.md")
@@ -584,7 +537,6 @@ class CenterTests(unittest.TestCase):
             self.assertNotIn("Vana", merged)
             self.source("tasks/Vana.md")
             self.assertEqual(self.all_pages().count("VanaGerekçesi"), 3)
-
     def closed_week(self):
         """A week closed by the real history: one decision from a note, one from the chat alone."""
         import review
@@ -604,7 +556,6 @@ class CenterTests(unittest.TestCase):
         folder = self.weekly()
         save(folder / "packet.json", packet)
         self.record_packet(folder, "0.6.0")
-
         def close():
             hashed = review.note_key("n1", text)
             decisions = [dict(topic=topic, kind="learning", decision=choice, reason=topic + " gerekçesi",
@@ -612,11 +563,9 @@ class CenterTests(unittest.TestCase):
                          for topic, choice in dict(Saksılar="accept", Vanalar="accept", Fidanlar="defer").items()]
             weekly.close(self.project, state, view["batch"], decisions, note_ids=[hashed], enabled=True, confirmed=True, now=self.now)
         return folder, close
-
     def words(self):
         merged = self.all_pages()
         return [topic for topic in ("Saksılar", "Vanalar", "Fidanlar") if topic in merged]
-
     def test_decided_topics_need_the_packet_that_names_their_notes(self):
         folder, close = self.closed_week()
         everything, chat = ["Saksılar", "Vanalar", "Fidanlar"], ["Vanalar", "Fidanlar"]
@@ -636,7 +585,6 @@ class CenterTests(unittest.TestCase):
             self.assertEqual(self.words(), chat)
         path.write_bytes(packet)
         self.assertEqual(self.words(), everything)
-
     def test_the_command_line_hides_what_the_center_hides(self):
         import notes_auto
         import ruya
@@ -647,7 +595,6 @@ class CenterTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, RUYA_CONFIG=str(settings)))
         self.enterContext(patch.object(notes_auto, "_ENGINE", center._ENGINE))
         self.enterContext(patch.object(ruya, "_adapter", return_value=notes_auto))
-
         def words(command, state=self.private / "history"):
             args = SimpleNamespace(command=command, enable=True, show_local=True, allow_large=False,
                                    project=self.project, state=state)
@@ -675,7 +622,6 @@ class CenterTests(unittest.TestCase):
         # Without the automation there is no vault to ask: the folder holds what the user typed in.
         shutil.copytree(self.private / "history", self.root / "el")
         self.assertEqual(words("history", self.root / "el"), everything)
-
     def test_a_topic_is_hidden_when_its_line_or_its_own_words_become_private(self):
         self.closed_week()
         self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nBaşka bir konu yazıldı.")
@@ -691,12 +637,10 @@ class CenterTests(unittest.TestCase):
         self.assertEqual(self.words(), ["Saksılar", "Vanalar", "Fidanlar"])
         self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nVanalar pazartesi satılacak.")
         self.assertEqual(self.words(), ["Saksılar", "Fidanlar"])
-
     def test_a_decided_card_follows_the_origin_of_its_note(self):
         self.trial_db([("accepted", "Kasımpatı", "link")])
         self.source("300-Projects/Depo/Plan.md")
         self.source("knowledge/Kart.md", "---\nsources: [300-Projects/Depo/Plan.md]\n---\nYaprak.")
-
         def shown():
             return "Kasımpatı" in center.render(**self.args)[center.ACCEPT]
         self.assertTrue(shown())
@@ -709,7 +653,6 @@ class CenterTests(unittest.TestCase):
         self.assertTrue(shown())
         (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["300-Projects/Depo"]}', encoding="utf-8")
         self.assertFalse(shown())
-
     def test_an_answer_without_a_card_shows_no_reason(self):
         self.trial_db([("closed", "Kasımpatı", "link")])
         with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
@@ -719,7 +662,6 @@ class CenterTests(unittest.TestCase):
         page = center.render(**self.args)[center.PERF]
         self.assertIn(f"Kart {0:016x} · Not alındı · Gerekçe0", page)
         self.assertIn(f"Arşiv {7:016x} · Not alındı · " + center.HIDDEN, page)
-
     def test_no_page_is_written_after_a_note_behind_it_became_private(self):
         self.trial_db([("accepted", "Kasımpatı", "link")])
         def revoke(count):
@@ -730,17 +672,14 @@ class CenterTests(unittest.TestCase):
                 result = center.refresh(**self.args)
             self.assertEqual("Kasımpatı" in "".join(notes.values()), turn == 99)
             self.assertEqual((len(notes), result.get("status")), (7, None) if turn == 99 else (1, "stopped"))
-
     def test_center_stops_between_two_edits_when_its_grant_goes(self):
         with self.edits() as notes:
             result = center.refresh(**self.args, permitted=lambda: len(notes) < 2)
         self.assertEqual((len(notes), result["status"], result["written"]), (2, "stopped", 2))
-
     @contextmanager
     def edits(self, after_write=None):
         """An in-memory vault with the CLI's compare-and-swap contract."""
         notes = {}
-
         def cli(vault, command, arg):
             if command == "note-read":
                 body = notes.get(arg)
@@ -759,10 +698,8 @@ class CenterTests(unittest.TestCase):
             if after_write:
                 after_write(len(notes))
             return dict(status="written", source=key, sha256=sha256(notes[key].encode()).hexdigest())
-
         with patch.object(center, "_cli", side_effect=cli):
             yield notes
-
     def test_managed_block_preserves_human_text_and_conflicts(self):
         with self.edits() as notes:
             self.assertEqual(center.refresh(**self.args)["written"], 7)
@@ -782,14 +719,306 @@ class CenterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     center.refresh(**self.args)
                 self.assertEqual(notes[key], altered)
-
     def test_reject_nested_or_linked_reports(self):
         with self.assertRaises(ValueError):
             center.render(**dict(self.args, private=self.vault / "private"))
         path = self.weekly()
         (path / "copy").hardlink_to(path / "REPORT.md")
         self.assertNotIn("REPORT.md", self.all_pages())
+_M_END = "2026-12-31"
+_M_EMPTY = dict(goals=[],events=[],patterns=[])
 
+def _m_note(i, project, day, text):
+    return dict(id=f"row{i}",project=project,date=day,text=text)
 
-if __name__ == "__main__":
-    unittest.main()
+def _m_data():
+    return [_m_note(1, "sera", "2026-11-12","Sera panellerini yerleştir."),
+            _m_note(2, "sera", "2026-12-04","İlk panel yerleştirildi. Ayar bozuldu. Ölçüleri ayrı yaz."),
+            _m_note(3, "sera", "2026-12-22","Yerleştirme ertelendi."),
+            _m_note(4, "batı", "2026-12-12","Batı girişini düzelt. Ayar eksikti.")]
+
+def _m_answer(prompt, schema):
+    assert schema["additionalProperties"] is False
+    rows = json.loads(prompt.splitlines()[-1])
+    def key(text):
+        return next(item["id"] for item in rows if text in item["text"])
+    def goal(i,t):
+        return dict(id=i,note=key(t),target=t)
+    def event(i,t,kind,pattern=""):
+        return dict(goal=i,fact=t,note=key(t),kind=kind,pattern=pattern)
+    return dict(goals=[goal("a","Sera panellerini yerleştir."),goal("b","Batı girişini düzelt.")],
+                events=[event("a","İlk panel yerleştirildi.","progress"), event("a","Ayar bozuldu.","error","r"),
+                        event("a","Ölçüleri ayrı yaz.","lesson"), event("a","Yerleştirme ertelendi.","defer"),
+                        event("b","Ayar eksikti.","problem","r")],
+                patterns=[dict(id="r",relation="İki işte de ayar sorunları var.")])
+
+class Monthly(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(auto.weekly.ozet, "motor", return_value=None))
+    def test_strategy(self):
+        diagnostics = {}
+        source = auto.build(_m_data(),_M_END,_m_answer,diagnostics=diagnostics)
+        report = strategy.build_report(source,as_of=_M_END,enabled=True)
+        self.assertEqual(len(report["trajectory"]),2)
+        self.assertEqual(report["stalled"][0]["days"],27)
+        self.assertEqual(report["stalled"][0]["deferrals"],1)
+        self.assertEqual(len(report["patterns"]),1)
+        self.assertEqual((len(report['lessons']), diagnostics['unverified_lessons']), (0, 1))
+        self.assertIn("notes/row2.md",strategy.render(report))
+        self.assertIn("Öğrenimin arama kanıtı",strategy.render(report))
+    def test_unassigned_is_not_a_second_project(self):
+        info = {}
+        notes = _m_data()
+        notes[-1]["project"] = "r_abc"
+        source = auto.build(notes, _M_END, _m_answer, diagnostics=info)
+        self.assertEqual((info['verified_projects'], info['unassigned_sources'], len(source['goals'])), (1, 1, 2))
+        self.assertFalse(source["patterns"])
+        self.assertFalse(any("pattern" in e for e in source["events"]))
+    def test_verified(self):
+        for known in (True,False):
+            source = auto.build(_m_data(),_dt.date.fromisoformat(_M_END),_m_answer,knowledge_check=lambda fact:known)
+            report = strategy.build_report(source,as_of=_M_END,enabled=True)
+            self.assertEqual(len(report["lessons"]),int(not known))
+            self.assertFalse(report["uncertain"])
+    def test_ineligible_skips_model(self):
+        ask = Mock()
+        missing = [_m_note(1,"sera","2027-01-01","Başka ay"), _m_note(2,"sera",_M_END,"[private] kurgusal"),
+                   _m_note(3,"sera",_M_END,"parola: deneme"), _m_note(4,"sera",_M_END,"remote_allowed: false"),
+                   _m_note(5,"sera",_M_END,"A"*4001)]
+        info = {}
+        self.assertEqual(auto.build(missing,_M_END,ask,diagnostics=info), _M_EMPTY)
+        self.assertEqual((info['filtered'], info['future'], auto.build([], _M_END, ask)), (4, 1, _M_EMPTY))
+        ask.assert_not_called()
+    def test_unknown_sources_and_fabrication(self):
+        def bad(prompt,schema):
+            body = _m_answer(prompt,schema)
+            body["goals"][0]["target"]="Yazılmamış cümle."
+            body["events"][4].update(note="fake")
+            return body
+        info = {}
+        source = auto.build(_m_data(),_M_END,bad,diagnostics=info)
+        self.assertEqual((len(source['goals']), len(source['events']), info['invalid_goals']), (1, 0, 1))
+        self.assertEqual(info["invalid_events"],5)
+        self.assertFalse(source["patterns"])
+    def test_cross_project_and_chronology(self):
+        def bad(prompt,schema):
+            body = _m_answer(prompt,schema)
+            body["events"][0]["goal"]="b"
+            body["goals"][0].update(note=body["events"][3]["note"],target=body["events"][3]["fact"])
+            return body
+        info = {}
+        source = auto.build(_m_data(),_M_END,bad,diagnostics=info)
+        self.assertEqual(info["invalid_events"],3)
+        self.assertFalse(source["patterns"])
+    def test_budget_and_private_aliases(self):
+        snippets = [_m_note(i,"projectAlias",_M_END,"Sebze "*550) for i in range(100)]
+        snippets.append(_m_note(170,"otherAlias",_M_END,"Başka proje."))
+        mock = Mock(return_value=_M_EMPTY)
+        info = {}
+        auto.build(snippets,_M_END,mock,diagnostics=info)
+        prompt = mock.call_args.args[0]
+        self.assertLessEqual(len(prompt),auto.MAX_INPUT)
+        self.assertIn("Başka proje.",prompt)
+        self.assertNotIn("projectAlias",prompt)
+        self.assertNotIn("row170",prompt)
+        self.assertEqual((mock.call_count, info['sent'] + info['over_budget']), (1, len(snippets)))
+        self.assertGreater(info["over_budget"],0)
+    def test_model_failure_visible(self):
+        with self.assertRaises(ValueError):
+            auto.build(_m_data(),_M_END,Mock(return_value={"goals":[]}))
+        with self.assertRaises(RuntimeError):
+            auto.build(_m_data(),_M_END,Mock(side_effect=RuntimeError("unavailable")))
+        with self.assertRaises(ValueError):
+            auto.build(_m_data()+_m_data(),_M_END,Mock())
+    def test_no_command_in_rendered_output(self):
+        def bad(prompt, schema):
+            body = _m_answer(prompt, schema)
+            body["patterns"][0]["relation"] = "powershell -File kurgu.ps1"
+            body["events"][0]["fact"] = "curl /deneme"
+            return body
+        notes = _m_data()
+        notes[1]["text"] += " curl /deneme"
+        info = {}
+        result = auto.build(notes,_M_END,bad,diagnostics=info)
+        self.assertEqual((info['invalid_patterns'], info['invalid_events']), (1, 1))
+        rendered = strategy.render(strategy.build_report(result,as_of=_M_END,enabled=True))
+        self.assertNotIn("curl",rendered)
+        self.assertNotIn("powershell",rendered)
+    def test_turkish_i_case_folding_deduplicates_goals_events_and_patterns(self):
+        notes = [
+            _m_note(0, "p1", "2026-12-02", "İstanbul ofisi kurulacak. İstanbul bileti alındı. istanbul bileti alındı."),
+            _m_note(1, "p1", "2026-12-03", "istanbul ofisi kurulacak."),
+            _m_note(2, "p2", "2026-12-04", "Ankara planı hazırlandı. istanbul bileti alındı."),]
+        def model(prompt, schema):
+            rows = json.loads(prompt.splitlines()[-1])
+            key = lambda t: next(item["id"] for item in rows if t in item["text"])
+            n0, n1, n2 = key("İstanbul ofisi"), key("istanbul ofisi"), key("Ankara planı")
+            return {"goals": [{"id": "g1", "note": n0, "target": "İstanbul ofisi kurulacak"},
+                    {"id": "g2", "note": n1, "target": "istanbul ofisi kurulacak"},
+                    {"id": "g3", "note": n2, "target": "Ankara planı hazırlandı"},],
+                "patterns": [{"id": "r1", "relation": "Aynı adım"}], "events": [
+                    {"goal": "g1", "note": n0, "kind": "progress", "fact": "İstanbul bileti alındı", "pattern": "r1"},
+                    {"goal": "g1", "note": n0, "kind": "progress", "fact": "istanbul bileti alındı", "pattern": ""},
+                    {"goal": "g3", "note": n2, "kind": "progress", "fact": "istanbul bileti alındı", "pattern": "r1"},],
+            }
+        info = {}
+        result = auto.build(notes, _M_END, model, diagnostics=info)
+        self.assertEqual([g["target"] for g in result["goals"]], ["İstanbul ofisi kurulacak", "Ankara planı hazırlandı"])
+        self.assertEqual([e["fact"] for e in result["events"]], ["İstanbul bileti alındı", "istanbul bileti alındı"])
+        self.assertEqual((result['patterns'], info['invalid_goals'], info['invalid_events']), ([], 1, 1))
+        self.assertEqual(info["invalid_patterns"], 1)
+
+def _w_note(key,text):
+    return dict(id=key,project="p777",date="2026-11-03",text=text)
+
+def _w_msg(key,text,session="session_fiction"):
+    return dict(id=key,at="2026-11-06T15:00:00+00:00",text=text,session=session,role="user")
+
+def _w_candidate(kind="rule",refs=("m1","m2")):
+    return dict(topic="Kule rengi",kind=kind,reason="İki ayrı oturumda istendi.",
+                action="Projede sarı boyayı öner.",confidence="high",source_ids=list(refs))
+
+def _w_answer(*items,audit=None):
+    return dict(candidates=list(items),audit=audit or [])
+
+class WeeklyAuto(unittest.TestCase):
+    def setUp(self):
+        self.view=dict(project="private_project",batch="private_batch",accepted=[],pending=[],rejected=[],
+                       messages=[_w_msg("m1","Kule sarı olmalı."),_w_msg("m2","Kuleyi sarıya boyayın.","s_two")])
+        self.enterContext(patch.object(w.weekly.ozet, "motor", return_value=None))
+    def test_review_no_state_or_metadata_disclosure(self):
+        self.view["rejected"]=[dict(topic="unshared_topic",reason="sensitive_reason")]
+        self.view["messages"][0]["private_field"]="private_value"
+        n=_w_note("n1","Depoda boya var.")
+        n["file"]="internal_path"
+        before=deepcopy(self.view)
+        ask=Mock(return_value=_w_answer(_w_candidate()))
+        with patch.object(w.weekly,"close",side_effect=AssertionError("no close")):
+            packet,out=w.build(self.view,[n],ask)
+        self.assertEqual(out["proposals"],[_w_candidate()])
+        self.assertEqual((self.view, w.review.prepare(self.view, packet)[0]['review_id']), (before, out['review_id']))
+        self.assertFalse(out["coverage"]["partial"])
+        self.assertEqual(ask.call_count,1)
+        prompt,schema=ask.call_args.args
+        self.assertFalse(schema["additionalProperties"])
+        for blocked in ("private_project","private_batch","unshared_topic","sensitive_reason",
+                        "private_field","private_value","internal_path","session_fiction","s_two"):
+            self.assertNotIn(blocked,prompt)
+    def test_capped_retry(self):
+        bad=_w_answer(_w_candidate(refs=["m1","invented"]))
+        ask=Mock(side_effect=[bad,_w_answer(_w_candidate())])
+        _,out=w.build(self.view,[],ask)
+        self.assertEqual((out['coverage']['attempts'], out['coverage']['repair']), (2, 'unknown_evidence'))
+        self.assertNotIn("invented",ask.call_args.args[0])
+    def test_never_approve_unseen_or_malformed(self):
+        for bad in (_w_answer(_w_candidate(refs=["m1","none"])),_w_answer(_w_candidate(refs=["m1"])),
+            _w_answer(dict(_w_candidate(),topic="**sarı**")), _w_answer(dict(_w_candidate(),action="email@invalid.test")),
+            dict(_w_answer(),decision="accept"),_w_answer(dict(_w_candidate(),source_ids=[["x"]])),
+            _w_answer(dict(_w_candidate(),action="C:/Data/Deneme")),):
+            ask=Mock(return_value=bad)
+            with self.assertRaisesRegex(ValueError,"weekly_review_failed"):
+                w.build(self.view,[],ask)
+            self.assertEqual(ask.call_count,2)
+    def test_a_decided_topic_is_dropped_and_the_rest_of_the_report_stays(self):
+        notes=[_w_note("n1","- [ ] Kule boyasını iste.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="missing",topic="KULE rengi")
+        for key in ("accepted","pending","rejected"):
+            view=dict(self.view)
+            view[key]=[_w_candidate()]
+            ask=Mock(return_value=_w_answer(dict(_w_candidate("open",["n1"]),topic="KULE rengi"),
+                                         dict(_w_candidate(),topic="Boya günü"),audit=[audit]))
+            with self.subTest(key):
+                _,out=w.build(view,notes,ask)
+                self.assertEqual(ask.call_count,1)
+                self.assertEqual([row["topic"] for row in out["proposals"]+out["open"]],["Boya günü"])
+                self.assertEqual((out["audit"]["parked"],out["audit"]["missing"]),(1,0))
+    def test_no_model_or_closure_without_usable_evidence(self):
+        filtered = [_w_msg("m1", "password=mock_key"), _w_msg("m2", "[private] veri")]
+        assistant = [dict(_w_msg("m1", "Kule bitti."), role="assistant")]
+        for messages, notes, skipped in [
+            (filtered, [_w_note("n", "remote_allowed: false")], dict(messages_filtered=2, notes_filtered=1)),
+            (assistant, [], dict(messages_assistant_only=1)), ([], [], {}),]:
+            ask = Mock(side_effect=AssertionError("no call"))
+            meter = Mock()
+            meter.measure.return_value = "empty"
+            with self.subTest(skipped=skipped), patch.object(w.weekly, "close", side_effect=AssertionError):
+                _, out = w.build(dict(self.view, messages=messages), notes, ask, jev=meter)
+                coverage = out["coverage"]
+                self.assertEqual(coverage["attempts"], 0)
+                self.assertEqual(coverage["messages_used"], 0)
+                self.assertEqual(coverage["skipped"], skipped)
+                self.assertEqual(coverage["partial"], bool(skipped))
+                self.assertEqual((coverage['evidence_dates'], coverage['jev']['status']), ({}, 'empty'))
+                ask.assert_not_called()
+    def test_partial_chat_reports_gap_without_sending_excluded_data(self):
+        self.view["messages"]=[_w_msg("m1","password=mock_key")]
+        notes=[_w_note("n1","Sarı boya kaldı.")]
+        ask=Mock(return_value=_w_answer())
+        _,out=w.build(self.view,notes,ask)
+        self.assertIn("Sohbet kapsamı eksik",ask.call_args.args[0])
+        self.assertNotIn("mock_key",ask.call_args.args[0])
+        self.assertNotIn("messages_filtered",ask.call_args.args[0])
+        self.assertTrue(out["coverage"]["chat_partial"])
+        self.assertEqual(out["coverage"]["notes_used"],1)
+    def test_budget_keeps_a_contiguous_suffix_of_valid_messages(self):
+        self.view["messages"]=[_w_msg("old","Sarı."),_w_msg("middle","Mavi "*500+"olsun."),_w_msg("new","Tamam.")]
+        with patch.object(w,"MAX_PROMPT",max(5000,len(w._instructions())+700)+550):
+            rows,_,_,scope=w._select(self.view,[])
+        self.assertEqual(([m['id'] for m in rows], scope['skipped']), (['new'], {'messages_budget': 2}))
+    def test_input_metadata(self):
+        ask=Mock(return_value=_w_answer())
+        with self.assertRaises(ValueError):
+            w.build(self.view,[_w_note("m1","Deneme")],ask)
+        self.assertFalse(ask.called)
+        rows=[_w_note("n1","- [ ] Fenerleri say\n\t- [ ] Kırık olanı ayır"),_w_note("n2","Fener \x1b say")]
+        self.assertEqual(w._select(self.view,rows)[3]["skipped"],{"notes_filtered":1})
+        notes=[dict(_w_note("n1","deneme"),date="date-unknown")]
+        _,out=w.build(self.view,notes,ask)
+        self.assertEqual(out["coverage"]["skipped"],{"notes_invalid":1})
+    def test_clipped_evidence_cannot_be_cited(self):
+        self.view["messages"]=[_w_msg("m0","gizli_kisim "+"örnek "*800),*self.view["messages"]]
+        ask=Mock(return_value=_w_answer(_w_candidate(refs=["m0","m2"])))
+        with self.assertRaisesRegex(ValueError,"unknown_evidence"):
+            w.build(self.view,[],ask)
+        self.assertNotIn("gizli_kisim",ask.call_args.args[0])
+    def test_prompt_budget(self):
+        self.view["messages"]=[_w_msg(f"m{i}","örnek "*400+"kurgu") for i in range(70)]
+        ask=Mock(return_value=_w_answer())
+        notes=[_w_note(f"n{i}","Not denemesi "*70+"ok") for i in range(100)]
+        _,out=w.build(self.view,notes,ask)
+        coverage=out["coverage"]
+        self.assertLessEqual(len(ask.call_args.args[0]),w.MAX_PROMPT)
+        self.assertTrue(coverage["partial"])
+        self.assertGreater(coverage["messages_used"],0)
+        self.assertGreater(coverage["notes_used"],0)
+        self.assertIn('"m69"',ask.call_args.args[0])
+    def test_open_item_recovery(self):
+        notes=[_w_note("n1","- [ ] Kule boyasını iste.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="missing",topic="Kule rengi")
+        ask=Mock(side_effect=[_w_answer(),_w_answer(_w_candidate("open",["n1"]),audit=[audit])])
+        _,out=w.build(self.view,notes,ask)
+        self.assertEqual(out["coverage"]["repair"],"incomplete_audit")
+        self.assertEqual((out['audit']['missing'], out['open'][0]['source_ids']), (1, ['n1']))
+    def test_closure_uses_configured_day(self):
+        notes=[dict(_w_note("n1","- [ ] Boya al."),date="2026-12-20")]
+        self.view["messages"]=[dict(_w_msg("m1","Boyayı aldım."),at="2026-12-19T22:10:00Z")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1","m1"],disposition="closed",topic="")
+        ask=Mock(return_value=_w_answer(audit=[audit]))
+        _,out=w.build(self.view,notes,ask,tz=timezone(timedelta(hours=3)))
+        self.assertEqual((out['coverage']['evidence_dates']['m1'], ask.call_count), ('2026-12-20', 1))
+        with self.assertRaisesRegex(ValueError,"closure_chronology"):
+            w.build(self.view,notes,ask,tz=timezone.utc)
+    def test_no_silent_closure(self):
+        notes=[_w_note("n1","- [ ] Boya al.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="closed",topic="")
+        with self.assertRaisesRegex(ValueError,"need_second_closing_source"):
+            w.build(self.view,notes,Mock(return_value=_w_answer(audit=[audit])))
+    def test_failed_ask_is_not_retried(self):
+        ask=Mock(side_effect=RuntimeError("offline"))
+        with self.assertRaisesRegex(RuntimeError,"offline"):
+            w.build(self.view,[],ask)
+        self.assertEqual(ask.call_count,1)

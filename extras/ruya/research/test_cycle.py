@@ -4,7 +4,6 @@ import json
 import re
 import unittest
 from unittest.mock import MagicMock, patch
-
 import delivery
 import engine
 import modelio
@@ -15,47 +14,31 @@ import trial
 from corpus import Corpus
 from test_corpus import VaultFixture, ENGINE as RUNTIME
 from test_research import _candidate, _skill, _tool_req, _verdict, _revision, reply
-
-
 PRIVATE = "yalnizyerelcanary"
 COUNTER = "tuzlulukcanary"
 
-
 class StubEmbedding:
     seen = []
-
     def __init__(self, directory, model):
         self.texts = {}
-
     def __enter__(self):
         return self
-
     def __exit__(self, *_):
         pass
-
     def refresh(self, texts):
         self.texts = texts
         self.seen.append("\n".join(texts.values()))
         return {"indexed": len(texts)}
-
     def search(self, query, limit, **kwargs):
         terms = set(query.casefold().split())
-        return sorted(
-            ((ident, len(terms.intersection(text.casefold().split())) / max(1, len(terms)))
-             for ident, text in self.texts.items()),
-            key=lambda row: (-row[1], row[0]),
-        )[:limit]
-
+        return sorted(((ident, len(terms.intersection(text.casefold().split())) / max(1, len(terms)))
+             for ident, text in self.texts.items()), key=lambda row: (-row[1], row[0]),)[:limit]
     def search_batch(self, queries, limit):
         return [self.search(query, limit) for query in queries]
 
-
 def payload(prompt, label):
-    return json.loads(re.search(
-        rf"GÜVENİLMEYEN_VERİ_BAŞLANGIÇ:{label} ---\n(.*?)\n--- GÜVENİLMEYEN_VERİ_BİTİŞ",
-        prompt, re.S,
-    )[1])
-
+    return json.loads(re.search(rf"GÜVENİLMEYEN_VERİ_BAŞLANGIÇ:{label} ---\n(.*?)\n--- GÜVENİLMEYEN_VERİ_BİTİŞ",
+        prompt, re.S,)[1])
 
 class DailyCycle(VaultFixture):
     def setUp(self):
@@ -65,24 +48,18 @@ class DailyCycle(VaultFixture):
         self.note("MaviSera", "# Mavi sera\n\nMavi serada tatlı su ile sabah düşük basınç uygulandı. Bir hafta yeni yanık görülmedi.")
         self.note("KuyuSuyu", f"# Kuyu suyu\n\n{COUNTER} Tuzlu kuyu suyuyla bu yöntem başarısız oldu ve yapraklarda tuz birikti.")
         self.note("Private", PRIVATE, remote_allowed=False)
-        for mock in (
-            patch.object(engine.settings, 'allowed',return_value=True),
+        for mock in (patch.object(engine.settings, 'allowed',return_value=True),
             patch.object(engine.settings, 'path', side_effect=dict(vault=self.vault, state=self.state, trial=self.home).__getitem__),
-            patch.object(delivery, "_ENGINE", RUNTIME),
-            patch.multiple(trial, VAULT=self.vault, STATE=self.state),
-            patch.multiple(engine, HOME=self.home, VAULT=self.vault, STATE=self.state,
-                           db=lambda: trial.db(self.home),
-                           claim=lambda db: trial.claim(db, self.home),
-                           gate=lambda db: trial.gate(db, self.home),
-                           Corpus=lambda *a: Corpus(*a, engine_root=RUNTIME),
-                           EmbeddingIndex=StubEmbedding),
+            patch.object(delivery, "_ENGINE", RUNTIME), patch.multiple(trial, VAULT=self.vault, STATE=self.state),
+            patch.multiple(engine, HOME=self.home, VAULT=self.vault, STATE=self.state, db=lambda: trial.db(self.home),
+                           claim=lambda db: trial.claim(db, self.home), gate=lambda db: trial.gate(db, self.home),
+                           Corpus=lambda *a: Corpus(*a, engine_root=RUNTIME), EmbeddingIndex=StubEmbedding),
             patch.object(ranking, "_get_client", return_value=self.jev()),
             patch.object(modelio, "remaining", return_value=100),
             patch.object(modelio, "_command", return_value=["offline-fixture"]),
             patch.object(modelio.subprocess, "Popen", side_effect=lambda *a, **kw: MagicMock()),
             patch.object(modelio, "_connect", side_effect=self.connect),
-            patch.object(modelio, "_ask", side_effect=self.ask),
-        ):
+            patch.object(modelio, "_ask", side_effect=self.ask),):
             self.enterContext(mock)
         trial.init(self.home)
         (self.home/'remote-identities.json').write_text('{}',encoding='utf-8')
@@ -95,10 +72,8 @@ class DailyCycle(VaultFixture):
         self.jev_calls = []
         self.seed = {}
         self.counter_id = None
-
     def note(self, name, body, **metadata):
         return super().note(f"knowledge/{name}.md", body, record_id=name, **metadata)
-
     def jev(self):
         client = MagicMock()
         client.killed.return_value = False
@@ -109,26 +84,20 @@ class DailyCycle(VaultFixture):
         client._endpoint.side_effect = lambda endpoint: endpoint
         client.packages.side_effect = lambda state, query, cards, **_: [cards]
         client._transport.side_effect = AssertionError("unexpected external transport")
-
         def evaluate(state, query, cards, *, source_guard, **kwargs):
             self.assertTrue(source_guard())
             self.assertNotIn(PRIVATE, query + json.dumps(cards))
             self.jev_calls.append((query, cards))
-            return dict(http_requests=0,
-                        facet_scores={0: {card["id"]: 0.12 for card in cards}})
-
+            return dict(http_requests=0, facet_scores={0: {card["id"]: 0.12 for card in cards}})
         client.evaluate.side_effect = evaluate
         return client
-
     def connect(self, process, cwd):
         thread = "first" if not self.opened else "second"
         self.opened.append(thread)
         return thread, None, None
-
     def unfinished(self, field, thread, *provisional):
         request = _tool_req("search", "Araştırma sürüyor", query=COUNTER)
         return reply(field, provisional, [request]), {}, thread
-
     def ask(self, thread, call, events, turn, prompt, schema):
         self.assertNotIn(PRIVATE, prompt)
         self.model_calls.append((thread, schema, prompt))
@@ -161,14 +130,12 @@ class DailyCycle(VaultFixture):
                 candidates = payload(prompt, "AKRAN_ADAYLARI")["candidates"]
                 self.assertEqual(len(candidates), 2)
                 result = reply("verdicts", requests=[_tool_req(
-                    "search", "Tuzlu su istisnasını bul", query=COUNTER, limit=4
-                ) | {"mode": "text"}])
+                    "search", "Tuzlu su istisnasını bul", query=COUNTER, limit=4) | {"mode": "text"}])
             elif step == 3:
                 hits = payload(prompt, "ARAC_YANITLARI")[0]["data"]["hits"]
                 found = next(row for row in hits if COUNTER in row["text"])
                 result = reply("verdicts", requests=[_tool_req(
-                    "read", "Kuyu suyu kaydını doğrula", doc_id=found["doc_id"], start=1, limit=10
-                )])
+                    "read", "Kuyu suyu kaydını doğrula", doc_id=found["doc_id"], start=1, limit=10)])
             else:
                 citations = payload(prompt, "ARAC_YANITLARI")[0]["data"]["citations"]
                 self.counter_id = next(row["id"] for row in citations if COUNTER in row["text"])
@@ -176,8 +143,7 @@ class DailyCycle(VaultFixture):
                     _verdict("researcher_a:dar", "approve", "İki ayrı sera ve tatlı su kapsamı doğrulandı.",
                              counter_ids=[self.counter_id] if self.scenario == "revised" else []),
                     _verdict("researcher_a:genel", "reject", "Tuzlu kuyu suyu öneriyi geçersiz kılıyor.",
-                             counter_ids=[self.counter_id]),
-                ])
+                             counter_ids=[self.counter_id]),])
         elif schema is research.REVISION_TURN_SCHEMA:
             if self.scenario == "unfinished_revision":
                 return self.unfinished("revisions", thread, _revision("researcher_a:genel", "withdraw", "Geçici görüş"))
@@ -189,41 +155,31 @@ class DailyCycle(VaultFixture):
         else:
             self.fail("unexpected model schema")
         return result, dict(inputTokens=100, outputTokens=20), thread
-
     def proposals(self):
         first, second = self.seed["Kırmızı"], self.seed["Mavi"]
-        return [
-            _candidate("dar", "skill", [first, second], target_id=second, success_ids=[first, second],
-                       target="Tatlı suda sabah düşük basınçlı sera sulaması",
-                       scope="Tatlı su kullanılan seralar",
+        return [_candidate("dar", "skill", [first, second], target_id=second, success_ids=[first, second],
+                       target="Tatlı suda sabah düşük basınçlı sera sulaması", scope="Tatlı su kullanılan seralar",
                        action="Pilot serada sabah düşük basınçla sula.",
                        skill=_skill("Tatlı su kullanılıyor ve yaprak yanığı görülüyorsa",
-                                    ["Suyu ölç.", "Sabah düşük basınçla sula."],
-                                    "Tuzlu kuyu suyu kullanıldığında dur.",
+                                    ["Suyu ölç.", "Sabah düşük basınçla sula."], "Tuzlu kuyu suyu kullanıldığında dur.",
                                     "Bir hafta sonra yeni yanık sayısını ölç.")),
             _candidate("genel", "link", [first, second], target_id=second,
-                       target="Koşulsuz sera sulaması", action="Tüm seralarda aynı yöntemi uygula."),
-        ]
-
+                       target="Koşulsuz sera sulaması", action="Tüm seralarda aynı yöntemi uygula."),]
     def rows(self, statement, args=()):
         with closing(trial.db(self.home)) as db:
             return [tuple(row) for row in db.execute(statement, args)]
-
     def json_for(self, summary, name):
         return json.loads((self.home / summary["run"] / (name + ".json")).read_text("utf-8"))
-
     def assert_empty_queue(self):
         for table in ("cards", "decisions", "delivery_log"):
             self.assertEqual(self.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
         self.assertFalse(delivery.take(self.vault, self.state, self.home, "codex"))
         self.assertEqual(list(self.home.glob("taslak/*/SKILL.md")), [])
-
     def second_week(self):
         with closing(trial.db(self.home)) as db, db:
             begin = trial.get(db, "start") - 8 * 86400
             for key, value in dict(start=begin, end=begin + trial.WEEK, continuous=True).items():
                 trial.put(db, key, value)
-
     def test_a_withdrawn_continuous_grant_ends_research_after_the_first_week(self):
         self.second_week()
         withdrawn = patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous")
@@ -234,7 +190,6 @@ class DailyCycle(VaultFixture):
         self.assertFalse(self.model_calls or self.jev_calls)
         self.assertTrue(engine.remote_active())
         self.assertEqual(engine.cycle()["status"], "ok")
-
     def test_a_grant_withdrawn_during_a_cycle_stops_the_next_model_turn(self):
         self.second_week()
         for grant in ("astra", "research", "continuous"):
@@ -247,12 +202,10 @@ class DailyCycle(VaultFixture):
                     self.assertEqual(engine.cycle()["status"], "blocked")
                 self.assertEqual(len(self.model_calls), 1)
         self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
-
     def test_a_grant_withdrawn_during_the_last_source_check_stops_the_model_turn(self):
         import broker
         on = {"astra", "research", "center"}
         real = broker.Broker.guard
-
         def guard(service):
             if len(checks) == 1:  # The second look, right before the first prompt leaves.
                 on.discard("research")
@@ -263,7 +216,6 @@ class DailyCycle(VaultFixture):
                 patch.object(engine.settings, "allowed", side_effect=on.__contains__):
             self.assertEqual(engine.cycle()["status"], "blocked")
         self.assertEqual((len(checks), self.model_calls), (2, []))
-
     def test_the_embedding_worker_reads_only_what_a_prompt_could_show(self):
         phone, copied = "Bekçinin telefonu 0532 111 22 33 olarak yazıldı.", "Kiralama bedeli iki katına çıkarıldı."
         self.note("Ozel", "---\nvisibility: private\n---\n" + copied, title="x")
@@ -279,17 +231,14 @@ class DailyCycle(VaultFixture):
             self.assertIn(own, read)
             self.assertNotIn("0532", read)
             self.assertNotIn("Kiralama", read)
-
     def score_packet(self, client, config, change, active=lambda: True):
         class Tools:
             def fresh_packet(self, ids):
                 change()  # User action during the last source scan.
                 return [dict(id=ident) for ident in ids]
-
         versions = {key: ranking._digest(dict(id=key)) for key in "ab"}
         return ranking._score_packet(client, self.state, self.home, Tools(), config, active,
                                      "q", [dict(id="c0")], {"c0": "b"}, versions, "a", 5)
-
     def test_the_jev_request_asks_every_grant_of_its_cycle_last(self):
         for gone in ("research", "astra", "research_jev", "DUR"):
             with self.subTest(gone=gone), patch.object(engine.settings, "allowed", side_effect=lambda key: key != gone):
@@ -298,35 +247,28 @@ class DailyCycle(VaultFixture):
         client = self.jev()
         client._transport.side_effect = lambda *a: self.fail("sent")
         client.killed.side_effect = lambda state: asked.append("switch") or False
-
         def active():
             asked.append("grants")
             return asked.count("grants") < 5
-
         def evaluate(state, query, cards, *, source_guard, transport, **kwargs):
             self.assertTrue(source_guard())
             with self.assertRaisesRegex(ValueError, "trial_not_active"):
                 transport("https://api.typesafe.ai/v1/systemone", {}, "key", 3)
             return dict(http_requests=0)
         client.evaluate.side_effect = evaluate
-
         packet, cancelled, _ = self.score_packet(client, {"valid": True}, lambda: asked.append("sources"), active)
         self.assertTrue(cancelled)
-        self.assertEqual(packet["http_requests"], 0)
-        self.assertEqual(asked[-3:], ["grants", "switch", "grants"])
-
+        self.assertEqual((packet['http_requests'], asked[-3:]), (0, ['grants', 'switch', 'grants']))
     def test_research_runs_without_jev_when_only_jev_is_off(self):
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "research_jev"):
             self.assertEqual(engine.cycle()["status"], "ok")
         self.assertEqual(self.jev_calls, [])
-
     def test_jev_settings_are_read_again_right_before_the_request_leaves(self):
         def attempt(change):
             client = self.jev()
             client._transport.side_effect = lambda *a: self.wire.append(a) or {}
             client.inspect_config.side_effect = lambda state: dict(valid=True, context=self.context)
             client.killed.side_effect = lambda state: self.killed
-
             def evaluate(state, query, cards, *, source_guard, transport, **kwargs):
                 if source_guard():
                     transport("https://api.typesafe.ai/v1/systemone", {}, "key", 3)
@@ -342,11 +284,9 @@ class DailyCycle(VaultFixture):
         self.assertEqual(attempt(lambda: None), 1)
         self.assertEqual(attempt(lambda: setattr(self, "context", False)), 0)
         self.assertEqual(attempt(lambda: setattr(self, "killed", True)), 0)
-
     def test_the_continuous_grant_is_not_asked_for_in_the_first_week(self):
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous"):
             self.assertEqual(engine.cycle()["status"], "ok")
-
     def test_audited_skill_delivery_and_same_day_claim(self):
         summary = engine.cycle()
         self.assertEqual((summary.get("status"), summary.get("published")), ("ok", 1), summary)
@@ -364,8 +304,7 @@ class DailyCycle(VaultFixture):
         self.assertEqual(self.opened, ["first", "second"])
         rejected, = audit["rejected"]
         self.assertEqual(rejected["counter_ids"], [self.counter_id])
-        self.assertEqual(rejected["status"], "rejected")
-        self.assertEqual(self.rows("SELECT kind FROM decisions"), [("skill",)])
+        self.assertEqual((rejected['status'], self.rows('SELECT kind FROM decisions')), ('rejected', [('skill',)]))
         (ident, state), = self.rows("SELECT id,state FROM cards")
         self.assertEqual(state, "ready")
         draft = (self.home / "taslak" / ident / "SKILL.md").read_text("utf-8")
@@ -383,7 +322,6 @@ class DailyCycle(VaultFixture):
         self.assertEqual(engine.cycle(), {"status": "not_due"})
         self.assertEqual((len(self.model_calls), len(self.jev_calls)), previous)
         self.assertEqual(self.rows("SELECT status FROM runs"), [("ok",)])
-
     def test_open_cards_are_compared_before_new_cards_are_published(self):
         import semantic_review
         with patch.object(semantic_review, "review_open",
@@ -391,13 +329,11 @@ class DailyCycle(VaultFixture):
             self.assertEqual(engine.cycle()["published"], 1)
         self.assertEqual(triage.call_args.args[1:4], (self.vault, self.state, self.home))
         self.assertIsInstance(triage.call_args.args[4], StubEmbedding)
-
     def test_failed_comparison_does_not_discard_the_finished_research(self):
         import semantic_review
         with patch.object(semantic_review, "_ruya3_guard", side_effect=FileNotFoundError("moved note")):
             summary = engine.cycle()
         self.assertEqual((summary["status"], summary.get("published")), ("ok", 1), summary)
-
     def test_quiet_day(self):
         self.scenario = "quiet"
         summary = engine.cycle()
@@ -405,10 +341,8 @@ class DailyCycle(VaultFixture):
                          ("ok", 0, 0), summary)
         self.assertEqual(self.opened, ["first", "second"])
         self.assertTrue(self.json_for(summary, "research")["independence"]["verified"])
-        self.assertIn("İnceleme bekleyen güncel öneri yok.",
-                      (self.home / "INCELEME.md").read_text("utf-8"))
+        self.assertIn("İnceleme bekleyen güncel öneri yok.", (self.home / "INCELEME.md").read_text("utf-8"))
         self.assert_empty_queue()
-
     def test_kill_after_first_model_reply(self):
         self.scenario = "interrupt"
         summary = engine.cycle()
@@ -417,7 +351,6 @@ class DailyCycle(VaultFixture):
         self.assertTrue(self.json_for(summary, "research")["scope"]["stopped_early"])
         self.assert_empty_queue()
         self.assertEqual(engine.cycle(), {"status": "not_due"})
-
     def test_bad_model_responses(self):
         self.scenario = "malformed"
         summary = engine.cycle()
@@ -425,7 +358,6 @@ class DailyCycle(VaultFixture):
         self.assertTrue(any(item["attempt"] == 3 for item in self.json_for(summary, "research")["errors"]))
         self.assert_empty_queue()
         self.assertEqual(engine.cycle(), {"status": "not_due"})
-
     def test_revision_cannot_inherit_peer_approval(self):
         self.scenario = "revised"
         summary = engine.cycle()
@@ -434,20 +366,16 @@ class DailyCycle(VaultFixture):
         draft, = self.json_for(summary, "research")["drafts"]
         self.assertIn("fresh_peer_approval", draft["sufficiency"]["missing"])
         self.assert_empty_queue()
-
     def test_unfinished_independent_is_blocked(self):
         result = self.assert_unfinished("independent")
         self.assertEqual(self.opened, ["first"])
         self.assertFalse(result["independence"]["verified"])
         self.assertIsNone(result["independence"]["researcher_a_independent_complete_seq"])
-
     def test_unfinished_review_is_blocked(self):
         self.assert_unfinished("review", "peer_review")
         self.assertEqual(self.opened, ["first", "second"])
-
     def test_unfinished_revision_is_blocked(self):
         self.assert_unfinished("revision")
-
     def assert_unfinished(self, stage, expected_phase=None):
         self.scenario = "unfinished_" + stage
         summary = engine.cycle()
@@ -456,15 +384,12 @@ class DailyCycle(VaultFixture):
         (payload,), = self.rows("SELECT data FROM events WHERE event='phase_incomplete'")
         self.assertEqual(json.loads(payload)["phase"], expected_phase or stage)
         return self.json_for(summary, "research")
-
     def test_committed_delivery_recovers_after_page_write_interruption(self):
         write = queue_store.write
-
         def interrupt_page(path, text):
             if path.name == "INCELEME.md":
                 raise OSError("synthetic review page interruption")
             return write(path, text)
-
         with patch.object(queue_store, "write", side_effect=interrupt_page):
             summary = engine.cycle()
         self.assertEqual(summary["status"], "error", summary)
@@ -478,7 +403,6 @@ class DailyCycle(VaultFixture):
         self.assertIn(ident, (self.home / "INCELEME.md").read_text("utf-8"))
         self.assertEqual(self.rows("SELECT count(*) FROM delivery_log WHERE kind='draft'"), [(1,)])
         self.assertIn(ident[:8], delivery.take(self.vault, self.state, self.home, "codex"))
-
     def test_delivery_transaction_rollback_leaves_no_files(self):
         with closing(trial.db(self.home)) as db, db:
             db.execute("""CREATE TRIGGER fixture_abort BEFORE INSERT ON decisions BEGIN
@@ -489,7 +413,3 @@ class DailyCycle(VaultFixture):
         page = self.home / "INCELEME.md"
         if page.exists():
             self.assertNotIn("Tatlı suda sabah", page.read_text("utf-8"))
-
-
-if __name__ == "__main__":
-    unittest.main()

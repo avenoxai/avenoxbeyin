@@ -9,7 +9,8 @@ import chat
 import semantic_review
 import delivery
 import ruya_settings as cfg
-from delivery import take
+from contextlib import ExitStack
+from delivery import take, _ruya3_conflict as conflict
 
 class DeliveryFixture(unittest.TestCase):
     def setUp(self):
@@ -39,7 +40,6 @@ class DeliveryFixture(unittest.TestCase):
               target='Fener kontrolü',action='Önce test et',reason='İki defa çalıştı',important=True,
               skill=dict(when='Işık testi',steps=['Kabloyu denetle'],exception='Yağışta dur',test='Yeniden dene'))
         self.k=self.publish()['ids'][0]
-
     def put(self,k,v):
         with self.c:self.c.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',(k,json.dumps(v)))
     def sync(self,**fields):
@@ -64,19 +64,16 @@ class DeliveryFixture(unittest.TestCase):
     def page(self):
         with self.c:q.display(self.c,self.v,self.h)
         return (self.h/'INCELEME.md').read_text('utf8')
-
     def second_week(self):
         start = time.time() - 8 * 86400
         self.put("start", start)
         self.put("end", start + 7 * 86400)
         self.put("interval_hours", 48)
 
-
 class ReviewTime(DeliveryFixture):
     def test_review_header_and_hold_deadline_use_the_trial_offset(self):
         import trial
         from datetime import datetime, timedelta, timezone
-
         now = datetime(2026, 5, 1, 17, 30, tzinfo=timezone.utc).timestamp()
         self.put("start", now - 60)
         self.put("end", now - 60 + trial.WEEK)
@@ -87,27 +84,23 @@ class ReviewTime(DeliveryFixture):
                 self.assertIn("2026-05-01 23.00", page)
                 self.assertIn("Beklemede · 02.05 01.00", page)
 
-
 class Chat(DeliveryFixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ))
         for name in ("BEYIN_V3_SKIP", "BEYIN_V3_INTERNAL"):
             os.environ.pop(name, None)
-
     def chat(self, client="claude", *, grants=("chat", "research"), file=None, **event):
         payload = dict(hook_event_name="SessionStart", cwd=str(self.v)) | event
         installed = file or self.v / ".agents/skills/ruya/research/chat.py"
         with patch.object(chat, "__file__", str(installed)), patch.object(cfg, "allowed", side_effect=grants.__contains__):
             return chat.context(payload, client)
-
     def test_chat_checks_client_scope_and_consent_before_offering(self):
         self.assertFalse(self.chat("codex", grants=()))
         self.assertFalse(self.chat("codex", cwd=str(self.s)))
         self.assertFalse(self.chat("codex", hook_event_name="Stop"))
         self.assertTrue(self.chat("codex"))
         self.assertFalse(self.chat("codex"))
-
     def test_chat_honors_the_memory_opt_outs_without_spending_the_offer(self):
         self.assertFalse(self.chat(no_memory=True))
         for name in ("BEYIN_V3_SKIP", "BEYIN_V3_INTERNAL"):
@@ -115,20 +108,17 @@ class Chat(DeliveryFixture):
                 self.assertFalse(self.chat())
         self.assertEqual(self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone(), (0,))
         self.assertTrue(self.chat())
-
     def test_chat_needs_both_grants_and_the_installed_copy(self):
         self.assertFalse(self.chat(grants=("chat",)))
         self.assertFalse(self.chat(grants=("research",)))
         self.assertFalse(self.chat(file=self.s / "research/chat.py"))
         self.assertTrue(self.chat())
-
     def test_chat_ends_with_the_continuous_grant_after_the_first_week(self):
         self.second_week()
         self.put("continuous", True)
         self.assertFalse(self.chat())
         self.assertEqual(self.c.execute("SELECT state FROM cards").fetchone()[0], "ready")
         self.assertTrue(self.chat(grants=("chat", "research", "continuous")))
-
 
 class Delivery(DeliveryFixture):
     def test_only_a_chosen_48_hour_window_outlives_the_first_week(self):
@@ -139,7 +129,6 @@ class Delivery(DeliveryFixture):
                 self.put("interval_hours",hours)
                 self.assertFalse(self.call())
                 with self.assertRaisesRegex(ValueError,"inactive"):self.answer("beklet",hours=3)
-
     def test_a_card_from_a_folder_excluded_in_v3_is_not_offered(self):
         import sys
         file=self.s/"index.json"
@@ -160,7 +149,6 @@ class Delivery(DeliveryFixture):
             self.assertEqual(self.inspect(key)["reason"],"source")
             with patch.dict(sys.modules,{"beyin_v3_index":None}):
                 self.assertEqual(self.inspect(key)["reason"],"source")
-
     def note(self,rel,text,**fields):
         path=self.v/rel
         path.parent.mkdir(parents=True,exist_ok=True)
@@ -168,13 +156,11 @@ class Delivery(DeliveryFixture):
         with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
             mem.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(rel,json.dumps(dict(source=rel,**fields))))
         return path
-
     def rest(self):
         """The next session may be offered the same card again."""
         with self.c:
             self.c.execute("DELETE FROM delivery_log")
             self.c.execute("UPDATE cards SET state='ready',shown=NULL")
-
     def test_a_card_is_held_when_the_origin_of_its_note_becomes_private(self):
         origin=self.note('300-Projects/Depo/Plan.md','Kule envanteri.')
         path=self.note('knowledge/s.md','---\nsources: [300-Projects/Depo/Plan.md]\n---\nDeniz feneri denemesi iyi sonuç verdi.')
@@ -199,7 +185,6 @@ class Delivery(DeliveryFixture):
                 self.note('300-Projects/Depo/Plan.md','Kule envanteri.')
         self.rest()
         self.assertIn('Mercek',self.call())
-
     def test_a_card_is_held_when_its_words_turn_out_to_be_private(self):
         self.note('knowledge/ozel.md','---\ntag: gizli\n---\nBambaşka bir konu hakkında kayıt.')
         self.assertIn('Fener',self.call())
@@ -219,7 +204,6 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.inspect()['reason'],'fresh')
         (self.h/'remote-identities.json').write_text('{"hard":["mercek"],"aliases":[]}',encoding='utf8')
         self.assertEqual(self.inspect()['reason'],'source')
-
     def test_a_card_about_a_project_outlives_a_private_note_that_names_it(self):
         name='Fener ve mercek kontrolü'
         self.note(f'300-Projects/{name}/Plan.md','Kule envanteri.')
@@ -235,7 +219,6 @@ class Delivery(DeliveryFixture):
                 named(head)
                 self.assertEqual(self.inspect()['reason'],expected)
                 self.assertIn('Fener kontrolü',self.page())
-
     def test_a_line_that_was_withheld_from_the_start_does_not_hold_the_card(self):
         self.note('knowledge/ozel.md','---\ntag: gizli\n---\nKule bekçisi pazartesi taşınıyor.\n\nYedek mercek dolapta duruyor.')
         path=self.note('knowledge/s.md','Kule bekçisi pazartesi taşınıyor.\n\nDeniz feneri denemesi iyi sonuç verdi.\nYedek mercek kırıldı.')
@@ -248,7 +231,6 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.inspect()['reason'],'fresh')
         self.note('knowledge/ozel.md','---\ntag: gizli\n---\nKule bekçisi pazartesi taşınıyor.\n\nYedek mercek kırıldı. Yedek mercek kırıldı.')
         self.assertEqual(self.inspect()['reason'],'source')
-
     def test_a_direct_caller_needs_the_live_grants_of_this_vault(self):
         self.second_week()
         self.put("continuous", True)
@@ -262,7 +244,6 @@ class Delivery(DeliveryFixture):
                 self.assertEqual((self.call(room=1500),rows()),("",0))
         self.assertTrue(self.call(room=1500))
         self.assertEqual(rows(),1)
-
     def test_the_comparison_worker_reads_no_private_line(self):
         model = Mock()
         model.encode.return_value = [[1., 0.], [0., 1.]]
@@ -279,7 +260,6 @@ class Delivery(DeliveryFixture):
         self.assertEqual(compared(),0)
         self.note('knowledge/defter.md',line)
         self.assertEqual(compared(),1)
-
     def test_grants_are_asked_again_right_before_an_offer_is_recorded(self):
         def rows():return self.c.execute("SELECT count(*) FROM delivery_log WHERE kind IN ('offered','review_notice')").fetchone()[0]
         def grants(answer):
@@ -317,14 +297,12 @@ class Delivery(DeliveryFixture):
             with grants(answer):
                 self.assertEqual(bool(self.call(room=1500, notify_review=True)),answer)
             self.assertEqual(rows(),int(answer))
-
     def test_continuous_delivery_after_the_first_week(self):
         self.second_week()
         self.assertFalse(self.call())
         self.put("continuous",True)
         self.assertTrue(self.call())
         self.answer("beklet",hours=3)
-
     def test_sharing_interval_belongs_to_the_window(self):
         # Trials started before 0.5.7 store no interval and keep one offer a day.
         for hours,ago,due in ((None,23,False),(None,25,True),(48,30,False),(48,49,True)):
@@ -336,7 +314,6 @@ class Delivery(DeliveryFixture):
                     self.c.execute("INSERT INTO delivery_log VALUES(?,'offered','{}')",(time.time()-ago*3600,))
                 if hours:self.put('interval_hours',hours)
                 self.assertEqual(bool(self.call()),due)
-
     def test_review_notice_interval_and_reviewed_cards(self):
         (self.dir/'ledger.md').write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
         def notice(hours,ago):
@@ -357,7 +334,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(greet())
         with self.c:self.c.execute("DELETE FROM delivery_log WHERE kind='review_only'")
         self.assertIn('1 yanıtsız kart',greet())
-
     def test_checked_card_survives_the_cutoff_for_starting_another_check(self):
         self.card.update(target='Yeni deneme', target_id='s', kind='link', important=True)
         other=self.publish()['ids'][0]
@@ -375,7 +351,6 @@ class Delivery(DeliveryFixture):
             self.assertIn(self.k[:8],self.call())
         self.assertEqual(self.c.execute("SELECT state,shown FROM cards WHERE id=?",(other,)).fetchone(),('ready',None))
         self.assertFalse(self.call())
-
     def test_prior_review_does_not_hide_a_new_source_failure(self):
         self.review('recorded')
         self.assertFalse(self.call(room=1500, notify_review=True))
@@ -387,14 +362,12 @@ class Delivery(DeliveryFixture):
         self.assertNotIn(self.card['target'],msg)
         self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
         self.assertFalse(self.call(room=1500, notify_review=True))
-
     def test_new_offer_waits_two_days(self):
         self.put('interval_hours',48)
         self.put('previous_offer',time.time()-47*3600)
         self.assertFalse(self.call())
         self.put('previous_offer',time.time()-48*3600-1)
         self.assertTrue(self.call())
-
     def test_new_receipt_path_is_context_not_a_decision(self):
         import hashlib
         header = dict(kind="receipt", event_id="sample", refs=["notes/fener-kararlari.md"])
@@ -411,7 +384,6 @@ class Delivery(DeliveryFixture):
         self.assertTrue(conflict(path, "---\n\n# Fener\n\nTür eklendi.\n\nBu yöntem artık yasak.\n\n---\n",
                                  text.replace("fener-kararlari", "liste")))
         self.assertTrue(conflict("notes/yeni.md", "Çiçek listesine bir tür eklendi."))
-
     def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         path = "knowledge/v3/outcomes.md"
         top = '---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'
@@ -423,13 +395,10 @@ class Delivery(DeliveryFixture):
         first = "- 2026-02-01: İlk teslim.\n  Source: [[receipts/first]]\n"
         prior = "- 2026-02-02: Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
         new = "- 2026-02-03: Çizim tamamlandı.\n  Source: [[receipts/new]]\n"
-
         def changes(before, after, name=path):
             hashes = delivery._ruya3_digests(delivery._ruya3_parts(before), "snap")
-            self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)",
-                           ("snap", name, b"".join(hashes)))
+            self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)", ("snap", name, b"".join(hashes)))
             return [line for _, line, _ in delivery._ruya3_changed(self.c, "snap", name, after)]
-
         for prefix in (header, full):
             old, rolled = prefix + first + prior, prefix + prior + new
             self.assertEqual(changes(old, rolled), [line.strip() for line in new.splitlines()])
@@ -437,7 +406,6 @@ class Delivery(DeliveryFixture):
             self.assertIn(prior.splitlines()[0], changes(old, rolled.replace('"generated": true','"generated": false')))
             self.assertIn(prior.splitlines()[0], changes(prefix + first + new, rolled))
             self.assertIn(prior.splitlines()[0], changes(old, prefix + prior))
-
         undated = "- Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
         unsourced = "- 2026-02-02: Fener kontrolü kaldırıldı.\n"
         for header, survivor in (
@@ -445,12 +413,10 @@ class Delivery(DeliveryFixture):
                 (top + "# Müşteri arşivi\n\n" + intro + guide, prior),
                 (top + title + "Şifre notları burada.\n\n" + guide, prior),
                 (top + title + intro + "Arşiv elle tutulur.\n\n", prior),
-                (top + title + intro + guide + "Ek satır.\n\n", prior),
-                (top + title + intro + guide, undated),
+                (top + title + intro + guide + "Ek satır.\n\n", prior), (top + title + intro + guide, undated),
                 (top + title + intro + guide, unsourced)):
             changed = changes(header + first + survivor, header + survivor + new)
             self.assertIn(survivor.splitlines()[0], changed, header)
-
     def test_invalid_evidence_keeps_decision_and_notice_private(self):
         path = self.dir/'s.md'
         original = path.read_bytes()
@@ -471,15 +437,13 @@ class Delivery(DeliveryFixture):
             self.answer('uygula')
         path.write_bytes(original)
         self.assertIn(self.k[:8],self.call())
-
     def test_legacy_stale_feedback_neither_applies_nor_reoffers(self):
         with self.c:
             self.c.execute("UPDATE cards SET state='stale'")
         with self.assertRaises(ValueError), self.c:
             q.respond(self.c,self.v,self.h,'close',self.k,'uygula','Önce kontrol')
         with self.c:
-            result=q.respond(self.c,self.v,self.h,'close',self.k,'kosullu','Gerekirse',
-                             aliases=['fener ışık ölçüm'])
+            result=q.respond(self.c,self.v,self.h,'close',self.k,'kosullu','Gerekirse', aliases=['fener ışık ölçüm'])
         self.assertFalse(result['source_modified'])
         self.assertEqual(result['state'],'closed')
         with self.assertRaises(ValueError):
@@ -493,7 +457,6 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.publish()['published'],0)
         self.card.update(target='Denizden gelen ışık', action='Spotu ayarla')
         self.assertEqual(self.publish()['published'],1)
-
     def test_draft_does_not_increment_card_count(self):
         key = '0'*16
         with self.c:
@@ -502,7 +465,6 @@ class Delivery(DeliveryFixture):
             q.archive_feedback(self.c,self.v,self.h,'legacy',key,self.card,'reddet','Yeni cevap')
         self.assertEqual(self.c.execute('SELECT count(*) FROM cards').fetchone()[0],1)
         self.assertEqual(q._prior_feedback(self.c,self.card),key)
-
     def test_greeting_counts_new_cards_once_without_spending_offer(self):
         self.put('previous_offer',time.time()-15)
         def prompt(room=1200):
@@ -523,11 +485,9 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.publish()['published'],1)
         self.assertIn('1 yanıtsız',prompt())
         self.assertFalse(prompt())
-
     def daily(self):
         with self.c:
             return q.publish(self.c,self.v,self.h,'daily',[],self.refs)
-
     def test_daily_refresh_moves_unchanged_evidence_without_new_decision(self):
         self.answer('beklet',hours=3)
         before=self.c.execute("SELECT id,state,due,shown FROM cards").fetchone()
@@ -540,7 +500,6 @@ class Delivery(DeliveryFixture):
         ref=next(r for r in row['refs'] if r['path']=='knowledge/s.md')
         self.assertEqual((ref['start'],ref['source_hash']),(2,q.digest(path.read_bytes())))
         self.assertEqual(self.answer('uygula')['state'],'accepted')
-
     def test_a_quote_with_blank_edges_survives_an_unrelated_edit(self):
         from freshness import anchor
         path=self.dir/'s.md'
@@ -557,12 +516,10 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.inspect(key)['reason'],'source')
         self.assertIsNone(anchor([' ',''],1,2))
         self.assertIsNone(anchor(['# A','','not','','# A','','not',''],2,4))
-
     def unreadable(self):
         """One note as Windows PowerShell 5.1 or an old Turkish editor leaves it."""
         text='Alışveriş listesi, süt ve şeker\r\n'
         return {name:text.encode(name) for name in ('utf-16','cp1254')}
-
     def test_an_undecodable_note_does_not_stop_publication(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):
@@ -573,7 +530,6 @@ class Delivery(DeliveryFixture):
                 self.rest()
                 self.assertIn('Mercek',self.call())
                 self.assertIn('Mercek',self.page())
-
     def test_an_undecodable_note_added_later_does_not_hold_the_offer(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):
@@ -594,7 +550,6 @@ class Delivery(DeliveryFixture):
         self.rest()
         (self.v/'liste.txt').write_bytes(refusal.encode('utf-16-le'))
         self.assertFalse(self.call())
-
     def test_turkish_letters_of_a_windows_1254_refusal_are_still_read(self):
         # In UTF-8 each of these holds the card. A replacement character would hide the refusal or the topic.
         cases=[('Fener kontrolü','Fener işinden vazgeçildi.'),('Fener kontrolü','Fener denemesi bırakıldı.'),
@@ -611,7 +566,6 @@ class Delivery(DeliveryFixture):
                     self.assertIn(self.inspect()['reason'],('refusal','overlap'))
                     self.assertNotIn(target,self.call())
             (self.v/'liste.txt').unlink()
-
     def test_a_sentence_of_an_undecodable_private_note_stays_private(self):
         sentence = "Şirketin yıllık bütçesi çok düşük kalacak"
         self.card.update(target="Yağış ölçümü", reason=sentence)
@@ -626,7 +580,6 @@ class Delivery(DeliveryFixture):
                 self.assertNotIn(sentence, self.page())
         (self.v / "Ozel.md").unlink()
         self.assertEqual(self.publish()["published"], 1)
-
     def test_daily_refresh_passes_an_undecodable_note(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):
@@ -635,7 +588,6 @@ class Delivery(DeliveryFixture):
                 (self.v/'liste.txt').write_bytes(raw)
                 self.assertEqual(self.daily()['review'],dict(refreshed=1,blocked=0))
                 self.assertEqual(self.inspect()['reason'],'fresh')
-
     def test_an_undecodable_source_or_rule_still_holds_the_card(self):
         source=self.dir/'s.md'
         kept=source.read_bytes()
@@ -665,7 +617,6 @@ class Delivery(DeliveryFixture):
                     with self.assertRaises(ValueError):self.publish()
                     with self.assertRaises(ValueError):self.daily()
                     rule.unlink()
-
     def test_daily_keeps_changed_heading_revocation_and_duplicate_ambiguous(self):
         original=self.refs['s']['text']
         for s in ('# İptal\n'+original,original+'\n'+original,original+' Ancak artık geçersiz.',
@@ -673,7 +624,6 @@ class Delivery(DeliveryFixture):
             (self.dir/'s.md').write_text(s,encoding='utf8')
             self.daily()
             with self.assertRaises(ValueError):self.answer('uygula')
-
     def test_daily_does_not_erase_conflicting_new_note_or_policy_change(self):
         (self.dir/'s.md').write_text('\n'+self.refs['s']['text'],encoding='utf8')
         extra=self.dir/'index.md'
@@ -686,19 +636,16 @@ class Delivery(DeliveryFixture):
         (self.v/'.beyin-remote.json').write_text('{}')
         self.daily()
         with self.assertRaises(ValueError):self.answer('uygula')
-
     def test_daily_never_reopens_closed_or_rejected_cards(self):
         self.answer('reddet')
         (self.dir/'t.md').write_text('\n'+self.refs['t']['text'],encoding='utf8')
         self.daily()
         self.assertEqual(self.c.execute('select state from cards').fetchone()[0],'rejected')
         self.assertFalse(self.call())
-
     def test_same_evidence_different_action_survives(self):
         self.answer('reddet')
         self.card.update(action='Kabloyu sök ve fotoğraf çek')
         self.assertEqual(self.publish()['published'],1)
-
     def test_decision_paraphrase_and_changed_proof(self):
         self.card.update(target='Pompanın güç kablosu',action='Güç kablosunu kontrol et')
         key=self.publish()['ids'][0]
@@ -716,16 +663,13 @@ class Delivery(DeliveryFixture):
         self.assertEqual(json.loads(row[1])['related'],key)
         self.assertEqual(self.c.execute("SELECT state FROM cards WHERE id=?",(key,)).fetchone()[0],'rejected')
         self.assertEqual(self.publish()['published'],0)
-
     def test_explicit_alias_never_hides_reversal_or_other_object(self):
         self.card.update(target='Ana panonun kilidi',action='Ana pano kilidini aç')
         key=self.publish()['ids'][0]
-        with self.c:q.respond(self.c,self.v,self.h,'close',key,'reddet','Gereksiz',
-                              aliases=['ana pano kilit'])
+        with self.c:q.respond(self.c,self.v,self.h,'close',key,'reddet','Gereksiz', aliases=['ana pano kilit'])
         for action in ['Ana pano kilidini kapat','Ana pano kilidini açma','Ana pano kablosunu aç']:
             self.card.update(action=action)
             self.assertEqual(self.publish()['published'],1,action)
-
     def test_legacy_oppositions(self):
         for i,(first,second) in enumerate([('al','alma'),('ertele','iptal et'),('aç','kapat')]):
             self.card.update(target=f'Kayıt işlemi {i}',action=first)
@@ -733,7 +677,6 @@ class Delivery(DeliveryFixture):
             with self.c:q.respond(self.c,self.v,self.h,'close',key,'not','Not edildi')
             self.card.update(action=second)
             self.assertEqual(self.publish()['published'],1)
-
     def test_changing_only_calendar_wording_is_not_new_evidence(self):
         self.card.update(target='Kasım dökümü',action='3 Kasım günü stokları kontrol et')
         key=self.publish()['ids'][0]
@@ -742,7 +685,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(self.publish()['ids'])
         self.card.update(action='4 Kasım günü 50 adet kablo say')
         self.assertTrue(self.publish()['ids'])
-
     def test_changed_project_and_wrong_line(self):
         self.answer('reddet')
         path=self.dir/'other-project.md'
@@ -753,7 +695,6 @@ class Delivery(DeliveryFixture):
         self.refs['t'].update(source_hash=q.digest(path.read_bytes()))
         self.card.update(target='Başka konu')
         self.assertFalse(self.publish()['ids'])
-
     def test_new_note_contradicts_action_without_target_label(self):
         self.card.update(target='Sera sabah rutini',action='Düşük basınçlı kuyu suyuyla damlama yap')
         key=self.publish()['ids'][0]
@@ -762,7 +703,6 @@ class Delivery(DeliveryFixture):
         self.daily()
         with self.assertRaises(ValueError),self.c:
             q.respond(self.c,self.v,self.h,'answer',key,'uygula')
-
     def test_overlap_is_review_only_and_bound_to_each_revision(self):
         file=self.dir/'ledger.md'
         file.write_text('Fener kontrolü için biletler artık ayrı sayılıyor. Kıyı turu iptal.',encoding='utf8')
@@ -784,7 +724,6 @@ class Delivery(DeliveryFixture):
         (self.v/'.beyin-preferences.json').unlink()
         (self.dir/'s.md').write_text('Other text.')
         self.assertEqual(self.inspect()['reason'],'source')
-
     def test_blocked_card_text_stays_out_of_the_page(self):
         path=self.dir/'ledger.md'
         for text,reason,shown in (('Fener kontrolü için biletler artık ayrı sayılıyor.','overlap',True),
@@ -798,7 +737,6 @@ class Delivery(DeliveryFixture):
                 self.assertEqual('Fener' in page,shown)
                 self.assertNotIn('İki defa çalıştı',page)
                 self.assertFalse(self.call())
-
     def test_refusal_under_an_existing_heading_and_new_project_rules(self):
         path=self.dir/'kararlar.md'
         path.write_text('# Fener kontrolü reddedildi\n',encoding='utf8')
@@ -809,7 +747,6 @@ class Delivery(DeliveryFixture):
         (self.dir/'Kurallar.md').write_text('Yeni düzen.',encoding='utf8')
         path.write_text('# Fener kontrolü reddedildi\n',encoding='utf8')
         self.assertEqual(self.inspect(key)['reason'],'source')
-
     def test_review_record_needs_an_open_card_a_known_reason_and_a_real_group(self):
         self.card.update(action='Mercekleri sil')
         other=self.publish()['ids'][0]
@@ -821,7 +758,6 @@ class Delivery(DeliveryFixture):
         self.assertIn(self.k+' · '+other,self.page())
         with self.c:self.c.execute("UPDATE cards SET state='closed' WHERE id=?",(other,))
         with self.assertRaisesRegex(ValueError,'not open'):self.review('scope',other)
-
     def test_changed_evidence_reopens_a_scope_review(self):
         path=self.dir/'ledger.md'
         path.write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
@@ -829,7 +765,6 @@ class Delivery(DeliveryFixture):
         path.write_text('Biletler sayıldı.',encoding='utf8')
         self.assertEqual(self.inspect()['reason'],'changed')
         self.assertFalse(self.call())
-
     def test_review_is_not_a_decision_or_an_offer(self):
         self.review('recorded')
         page = self.page()
@@ -838,7 +773,6 @@ class Delivery(DeliveryFixture):
         self.assertIn('Mevcut karar',page)
         self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
         self.assertFalse(self.c.execute("SELECT 1 FROM delivery_log WHERE kind IN ('answer','feedback')").fetchall())
-
     def test_open_paraphrase_does_not_spend_second_offer(self):
         self.card.update(target='Kulübe kilidi',action='Metal kilidi kontrol et')
         self.assertTrue(self.publish()['ids'])
@@ -846,7 +780,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(self.publish()['ids'])
         self.card.update(action='Metal kilidi kapat')
         self.assertTrue(self.publish()['ids'])
-
     def test_open_card_repeat_needs_the_same_objects_and_skill(self):
         self.card.update(kind='link',target='Kulübe kilidi',action='Kule çatı kapı metal kilidi kontrol et')
         self.assertTrue(self.publish()['ids'])
@@ -857,7 +790,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(self.publish()['ids'])
         self.card['skill']=dict(self.card['skill'],steps=['Merceği denetle'])
         self.assertTrue(self.publish()['ids'])
-
     def test_comparison_bounds_keep_uncertain_text_uncertain(self):
         from semantic_review import compare
         item=dict(target='Fener',action='Bak')
@@ -868,9 +800,7 @@ class Delivery(DeliveryFixture):
         self.assertEqual(score([.6,.8]),('distant',1))
         self.assertEqual(score([.9,.4358899]),('uncertain',1))
         self.assertEqual(score([0.,3.]),('uncertain',1))
-        self.assertEqual(score(hits=9),('uncertain',0))
-        self.assertEqual(score(line='Kısa cümle. '*201),('uncertain',0))
-
+        self.assertEqual((score(hits=9), score(line='Kısa cümle. ' * 201)), (('uncertain', 0), ('uncertain', 0)))
     def test_triage_stops_with_the_window_and_skips_fresh_cards(self):
         model = Mock()
         model.encode.return_value = [[1., 0.], [0., 1.]]
@@ -886,12 +816,9 @@ class Delivery(DeliveryFixture):
         self.sync()
         self.assertEqual(triage(False),0)
         model.encode.assert_not_called()
-        self.assertEqual(triage(True,False,False),0)
-        self.assertEqual(model.encode.call_count,1)
+        self.assertEqual((triage(True, False, False), model.encode.call_count), (0, 1))
         # Four cards overlap. One pass compares at most three.
-        self.assertEqual(triage(*[True]*9),3)
-        self.assertEqual(model.encode.call_count,4)
-
+        self.assertEqual((triage(*[True] * 9), model.encode.call_count), (3, 4))
     def test_offline_triage_and_conflict_reminder(self):
         path=self.dir/'calendar.md'
         model = Mock()
@@ -923,7 +850,6 @@ class Delivery(DeliveryFixture):
         self.assertIn('Hatırlatma',cycle())
         self.assertFalse(self.call())
         self.assertEqual(semantic_review.compare(json.loads(raw), info['hits'], Mock(encode=lambda *a,**k:[[1],[float('nan')]])),'uncertain')
-
     def test_long_local_comparison_and_expired_review(self):
         model=Mock()
         model.encode.side_effect=lambda texts,role:[[1.,0.]]+[[0.,1.] for _ in texts[1:]]
@@ -935,7 +861,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(self.call())
         path.write_text('Sadece çizimler güncellendi.',encoding='utf8')
         self.assertIn(self.k[:8],self.call())
-
     def test_offer(self):
         self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())
         self.assertFalse(list(self.v.rglob('SKILL.md')))
@@ -951,7 +876,6 @@ class Delivery(DeliveryFixture):
         with self.c:self.c.execute("UPDATE delivery_log SET at=at-86500")
         self.assertFalse(self.call())
         self.assertEqual(self.c.execute('SELECT state FROM cards').fetchone()[0],'offered')
-
     def test_unrelated_cancel(self):
         (self.dir/'kitap.md').write_text('Başka işin denemesi iptal edildi.',encoding='utf8')
         self.assertTrue(self.call())
@@ -990,7 +914,6 @@ class Delivery(DeliveryFixture):
     def outcome(self,choice):
         with self.c:
             return q.respond(self.c,self.v,self.h,'outcome',self.k[:8],choice,'Deneme kaydı')
-
     def test_outcome_after_edit(self):
         self.answer('uygula')
         target=self.dir/'t.md'
@@ -1001,7 +924,6 @@ class Delivery(DeliveryFixture):
             self.assertFalse(result['source_modified'])
         self.assertEqual(target.read_text('utf8'),'Kaynak güncellendi.')
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM delivery_log WHERE kind='outcome'").fetchone()[0],2)
-
     def test_outcome_requires_matching_answer(self):
         with self.assertRaises(ValueError):self.outcome('faydali')
         self.answer('beklet',hours=1)
@@ -1010,11 +932,9 @@ class Delivery(DeliveryFixture):
         with self.c:self.c.execute("UPDATE cards SET state='accepted' WHERE id=?",(self.k,))
         with self.assertRaises(ValueError):self.outcome('faydali')
         self.assertFalse(self.c.execute("SELECT 1 FROM delivery_log WHERE kind='outcome'").fetchone())
-
     def test_edit_before_answer_still_blocks(self):
         (self.dir/'t.md').write_text('Kaynak değişti.',encoding='utf8')
         with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
-
     def test_repeat(self):
         self.answer('beklet',hours=1)
         self.assertFalse(self.call())
@@ -1041,7 +961,6 @@ class Delivery(DeliveryFixture):
         self.assertFalse(self.call())
     def test_wrong_binding(self):
         self.put('bind',['x','y']);self.assertFalse(self.call())
-
     def test_omitted_source_needs_a_verified_baseline(self):
         path=self.dir/'external.md'
         path.write_bytes(b'previous')
@@ -1057,7 +976,6 @@ class Delivery(DeliveryFixture):
         self.assertIn('knowledge/external.md',stamp(hashes))
         path.write_bytes(b'changed')
         self.assertNotIn('knowledge/external.md',stamp(hashes))
-
     def test_before_publish(self):
         self.answer('reddet')
         self.card.update(kind='link')
@@ -1077,7 +995,6 @@ class Delivery(DeliveryFixture):
         with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
             mem.execute("""UPDATE records SET payload='{"visibility":"private"}'""")
         self.assertFalse(self.call())
-
     def test_silence_and_edit(self):
         self.answer('reddet')
         self.card.update(kind='finding',important=False)
@@ -1088,13 +1005,9 @@ class Delivery(DeliveryFixture):
         with self.c:
             result=q.respond(self.c,self.v,self.h,'answer',ident,'duzenle','Yalnız ilk deneme')
         self.assertEqual(result['state'],'edited')
-
     def test_turkish_dotted_and_dotless_i_note_aliases_detect_conflicts(self):
-        cases = (
-            ('İstanbul.md', 'istanbul takvimi ertelendi.'),
-            ('iletişim.md', 'İletişim kanalı ertelendi.'),
-            ('Sınav-Planı.md', 'SINAV-PLANI ERTELENDİ.'),
-        )
+        cases = (('İstanbul.md', 'istanbul takvimi ertelendi.'), ('iletişim.md', 'İletişim kanalı ertelendi.'),
+            ('Sınav-Planı.md', 'SINAV-PLANI ERTELENDİ.'),)
         for idx, (filename, update) in enumerate(cases):
             with self.subTest(filename=filename):
                 self.rest()
@@ -1112,5 +1025,63 @@ class Delivery(DeliveryFixture):
                     self.answer('uygula')
                 daily.unlink()
                 src.unlink()
-
-if __name__=='__main__':unittest.main()
+class Changes(unittest.TestCase):
+    def test_new_or_changed_entries(self):
+        original = "Fener kontrolü önceki konular arasında.\n\nBaşka bir karar.\n"
+        cases = [("index.md", original + "Kitap incelemesi güncellendi.\n", True),
+            ("index.md", "Fener kontrolü artık yasak.", False),
+            ("index.md", "# İptal\n" + original, False),
+            ("index.md", original + "Fener artık yasak.\n", False),
+            ("index.md", "Fener kontrolü önceki konular arasında.\nİptal edildi.\n", False),
+            ("index.md", original + "Bu da eskisini geçersiz kılmaz. Fener yasak.\n", False),
+            ("index.md", original + "Okuma isteği bu testi geçersiz kılmaz. Fener açık.\n", True),
+            ("index.md", original + "| Fener | iptal edildi |\n", False),
+            ("new.md", "Fener bugün aydınlık.\n\nKayıt kontrolü sürüyor.", True),
+            ("new.md", "## İptal edilenler\n\n```sh\n# kur\n```\n\nFener eski usulde.\n", False),
+        ]
+        for path, text, expected in cases:
+            with self.subTest(text=text), ExitStack() as stack:
+                fixture = DeliveryFixture()
+                stack.callback(fixture.doCleanups)
+                fixture.setUp()
+                fixture.answer("reddet")
+                (fixture.v / "index.md").write_text(original, encoding="utf8")
+                fixture.card.update(kind="link")
+                self.assertEqual(fixture.publish()["published"], 1)
+                (fixture.v / path).write_text(text, encoding="utf8")
+                self.assertEqual(bool(fixture.call()), expected)
+    def test_a_condition_above_a_code_block_changes_the_evidence_below_it(self):
+        from freshness import anchor
+        lines=['---','# yorum','title: Sera','---','# Sera','','```sh','# kur','```','','Vana kapalı kalsın.']
+        self.assertEqual(anchor(lines,11,11),anchor(['---','title: Sera','# baska','---',*lines[4:]],11,11))
+        self.assertNotEqual(anchor(lines,11,11),anchor([*lines[:5],'Yalnız kışın geçerli.',*lines[5:]],12,12))
+    def test_secondary_term_in_page_name(self):
+        item=dict(names=['atlas-proje'],target='Fener kontrolü',terms=['atlas','fener','kontrol'])
+        page='Atlas-rehberi.md'
+        for line,expect in [('Bağımsız bir istisna gözden kaçabilir.',False),
+                            ('Fener için istisna var.',True),('Atlas için istisna geçerli.',True),
+                            ('Artık yasak.',True),('Bu dizindeki tüm eski kararlar iptal.',True)]:
+            self.assertEqual(conflict(item,page,[('# Atlas',line,'')],True),expect)
+    def test_timed_cancel_has_its_own_subject(self):
+        item=dict(names=['atlas-tasarim'],target='Fener kontrolü',terms=['atlas','fener','kontrol'])
+        page='Atlas-rapor.md'
+        for line,expect in [('Fener çalıştı. Eski 11:30 randevusu iptal edildi.',False),
+                            ('Fener çalıştı. Önceki 16.45 planı geçersiz.',False), ('Fener çalıştı. Artık yasak.',True),
+                            ('Fener kontrolü için 12:30 planı iptal edildi.',True),
+                            ('Saat 14.20 itibarıyla bu dizindeki tüm eski kararlar iptal.',True)]:
+            self.assertEqual(conflict(item,page,[('# Atlas',line,'')],True),expect)
+        item['target']='Güncel fener kontrolü'
+        self.assertFalse(conflict(item,page,[('# Güncel çalışma','Önceki 16.45 planı geçersiz.','')],True))
+        item['target']='Randevu takvimi'
+        self.assertTrue(conflict(item,page,[('# Atlas','Önceki 16.45 planı geçersiz.','')],True))
+        item['target']='Fener kontrolü'
+        self.assertTrue(conflict(item,page,[('# Fener','Önceki 16.45 planı geçersiz.','')],True))
+    def test_separate_log_entries_and_change_marker(self):
+        entry = "0 yayın. 09.15 (Client 12abcdef) Takip sistemi eski girdileri artık yeni saymıyor."
+        for name in ("Yayın takvimi","Artık dosya"):
+            item=dict(names=[],target=name,terms=['yayin','takvimi'] if name.startswith('Y') else ['artik','dosya'])
+            def blocked(text):return conflict(item,'log.md',[('# Test',text,'')],False)
+            self.assertFalse(blocked(entry))
+            self.assertTrue(blocked(name+" artık işlenmiyor."))
+            self.assertTrue(blocked(name+". Artık yasak."))
+            self.assertTrue(blocked(name+". 09.15 (Client 12abcdef) İptal edildi."))
