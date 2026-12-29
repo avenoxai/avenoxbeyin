@@ -590,6 +590,16 @@ class SharedOptionTest(InstalledVault):
     def accepted(self, *args):
         return self.output('project-scope', *args)
 
+    def test_prune_does_not_silently_discard_a_folder_or_project_filter(self):
+        for flag, value in (("--folder", FOLDER), ("--project", PROJECT)):
+            with self.subTest(flag=flag):
+                self.scopes(False)
+                before = self.filesystem()
+                done = self.cli("prune", flag, value, "--json")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn(flag, json.loads(done.stderr)["message"])
+                self.assertEqual(self.filesystem(), before)
+
     def test_only_add_accepts_a_sharing_choice(self):
         self.assertIn('add only:', self.cli('--help', run=run_python).stdout)
         for shared in (False, True, None):
