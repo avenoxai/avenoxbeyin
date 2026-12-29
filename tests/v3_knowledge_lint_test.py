@@ -75,6 +75,14 @@ class MarkdownOpenerTest(LintVault):
         self.assertEqual([(item['raw'], item['is_embed']) for item in linter.extract_markdown_links(text)],
                          [('[link](one.png)', False), ('![image](two.png)', True), ('[last](three.md)', False)])
 
+    def test_etiketteki_kacisli_kose_parantez_baglantiyi_bitirmez(self):
+        lines = [r'[Plan \[v2\]](Plan.md)', r'![Şema \[eski\]](Eksik.png)',
+                 r'[Sağ \] işareti](Yok.md)', r'[Açık\](taslak.md)', r'[Yol\\](Plan.md)']
+        report = self.lint({'Dizin.md': '\n'.join(lines), 'Plan.md': '# Plan\n'})
+        self.assertEqual([(row['line'], row['raw'], row['type']) for row in report['broken_links']],
+                         [(2, lines[1], 'embed'), (3, lines[2], 'markdown')])
+        self.assertEqual((report['total_links_count'], report['orphans']), (4, []))
+
     def test_long_indentation_does_not_truncate_the_reported_link(self):
         result = self.lint({'sample.md': ' ' * 4000 + '[label](absent.md)\n'})
         self.assertEqual(result['broken_links'][0]['raw'], '[label](absent.md)')
