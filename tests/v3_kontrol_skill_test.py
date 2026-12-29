@@ -11,9 +11,9 @@ import unittest
 import zipfile
 
 from v3_hook_reconcile_test import decoded_command
-from v3_in_process import beyin_here, install_here
+from v3_in_process import beyin_here, install_here, run_here
 from v3_package_helpers import (HANG_GUARD, ROOT, ScratchDirectory, build_package, isolated_env,
-                                patient_install, released_skills, run_python, snapshot)
+                                patient_install, released_skills, snapshot)
 
 SKILL = ROOT / 'template/.agents/skills/beyin-kontrol/SKILL.md'
 ROOTS = ('.agents', '.claude', '.kiro')
@@ -93,8 +93,8 @@ class SkillInstallTest(unittest.TestCase):
             names = [name for name in archive.namelist() if name != 'manifest.json']
             archive.extractall(extracted)
         self.assertEqual([name for name in names if not RELEASED_ALLOWLIST.fullmatch(name)], [])
-        result = self.ok(run_python(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
-                                    self.vault, self.env))
+        result = self.ok(run_here(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                                  self.vault, self.env))
         self.assertIn('beyin-kontrol', result['skills']['synced'])
         self.assertNotIn('kept_user_skills', result['skills'])
         files = self.manifest()['files']
@@ -308,10 +308,10 @@ class SkillInstallTest(unittest.TestCase):
 
     def test_update_restore_changed_repairs_damaged_or_non_object_kiro_hook(self):
         self.install()
-        for index, damaged in enumerate((b'{corrupted', b'[]', b'\xff\xfe')):
+        package = build_package(self.base / "kiro-repair.zip", "3.99.0", self.env)
+        for damaged in (b'{corrupted', b'[]', b'\xff\xfe'):
             with self.subTest(damaged=damaged):
                 self.hook.write_bytes(damaged)
-                package = build_package(self.base / f"kiro-repair-{index}.zip", f"3.99.{index}", self.env)
                 planned = self.beyin("update", "--package", package, "--plan", "--restore-changed")
                 self.assertIn(".kiro/hooks/beyin-v3.json", planned["trust_review_files"])
                 updated = self.beyin("update", "--package", package, "--restore-changed")

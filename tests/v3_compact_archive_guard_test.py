@@ -1,13 +1,19 @@
 """Compaction must respect privacy, concurrent edits and the work budget for archive recovery."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import posixpath
+import re
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest import mock
+from urllib.parse import unquote
+
+from v3_package_helpers import snapshot
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -516,6 +522,548 @@ class CarryPathPolicyTest(Base):
                     self.assertIn(b'OPEN_B', self.threads.read_bytes())
                 else:
                     self.assertEqual(self.threads.read_bytes(), THREADS.encode())
+
+
+class CompactKararlarEolTest(unittest.TestCase):
+    def test_decision_append_uses_the_ledgers_own_line_endings(self):
+        vault = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        target = vault / 'companion'
+        target.mkdir()
+        ledger = target / 'Kararlar.md'
+        for eol, source in (('\r\n', '\n'), ('\n', '\r\n')):
+            with self.subTest(eol=eol):
+                head = '---\n{"kind":"note","visibility":"internal","remote_allowed":false}\n---\n# Kararlar\n'
+                before = head.replace('\n', eol).encode()
+                ledger.write_bytes(before)
+                added = compact_module._record_decisions(
+                    target, vault, [('## 2026-12-25', '- **Karar:** deneme')],
+                    'companion/Arşiv/Last-Session-2026-12.md', source,
+                    source_relative='companion/Last-Session.md')
+                raw = ledger.read_bytes()
+                self.assertEqual(added, 1)
+                self.assertTrue(raw.startswith(before))
+                self.assertIn(b'deneme', raw)
+                self.assertGreater(raw.count(eol.encode()), 4)
+                self.assertNotRegex(raw.replace(eol.encode(), b''), rb'[\r\n]')
+
+
+ITEM_FILLER = 'Yapılan işin ayrıntısı burada anlatılıyor. ' * 12
+
+
+class ItemCodeTest(Base):
+    def setUp(self):
+        super().setUp()
+        companion_module.save_limits(self.state, {'Last-Session.md': 1000, 'Threads.md': 1000})
+
+    def compact_text(self, name, text):
+        path = self.directory / name
+        self.write(path, text)
+        return self.compact()['files'][name], path.read_bytes().decode()
+
+    def thread_text(self, code):
+        return ('# Threads\n\n## Active Threads\n\n### Site\n- 2026-09-20: taşındı\n- 2026-08-01: kurulum ' + ITEM_FILLER + '\n'
+                + code + '\n### Tez\n- 2026-09-18: bölüm teslimi\n- **Sonraki adım:** danışmana yaz\n\n### Fatura\n'
+                '- 2026-09-19: ödeme yarın\n- 2026-08-02: ' + ITEM_FILLER + '\n')
+
+    def test_topics_below_a_closed_block_keep_their_newest_update(self):
+        for code in ('- ```sh\n  npm i\n  ```\n', '1. ~~~\n   npm i\n   ~~~\n', '- a\n  - ```sh\n    npm i\n    ```\n',
+                     '-\t```sh\n\tnpm i\n\t```\n', '- ```sh\n  npm i\n'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(code=code, newline=newline):
+                    result, live = self.compact_text('Threads.md', self.thread_text(code).replace('\n', newline))
+                    self.assertEqual(result['status'], 'compacted')
+                    for current in ('### Tez', 'bölüm teslimi', 'danışmana yaz', '### Fatura', 'ödeme yarın', 'taşındı'):
+                        self.assertIn(current, live)
+                    self.assertNotIn('kurulum', live)
+
+    def test_an_entry_whose_block_never_closes_stays_with_the_topics_it_hides(self):
+        _, live = self.compact_text('Threads.md', self.thread_text('```sh\nnpm i\n'))
+        for current in ('### Tez', 'danışmana yaz', 'ödeme yarın'):
+            self.assertIn(current, live)
+
+    def test_a_block_after_one_that_never_closes_keeps_its_own_end(self):
+        text = '# Threads\n\n### Kurulum\n- ```sh\n  npm i\n\nÇıktı:\n```\nhata\n```\n\n### Tez\n- yaz\n'
+        for shown in ('hata', '- hata', '# hata'):
+            for first in ('  npm i\n', 'npm i\n```\n'):
+                with self.subTest(shown=shown, first=first):
+                    case = text.replace('  npm i\n', first).replace('hata', shown)
+                    self.assertEqual([case[at:].splitlines()[0] for at in companion_module.headings(case, 3)],
+                                     ['### Kurulum', '### Tez'])
+
+    def test_open_work_of_a_card_below_a_block_is_carried(self):
+        cards_text = [f'## 2026-09-{day} 10:00 · iş · a000000{day % 10}\n{body}\n{ITEM_FILLER}\n\n' for day, body in (
+            (24, 'son'), (23, '- ```sh\n  npm i\n  ```'), (22, '**Açık:** kira faturası ödenecek'))]
+        _, live = self.compact_text('Last-Session.md', '# Son oturum\n\n' + ''.join(cards_text))
+        self.assertNotIn('kira', live)
+        self.assertIn('kira faturası ödenecek', (self.directory / 'Threads.md').read_text(encoding='utf-8'))
+
+    def test_a_heading_about_work_that_must_be_closed_is_open_work(self):
+        for heading in ('Kapanması gereken işler', 'Kapanmayanlar', 'Kapanmamış konular', 'Kapanacak işler',
+                        'Kapanması bekleyen işler', 'Kapanmadı'):
+            with self.subTest(heading):
+                section = f'## {heading}\n\n### Vergi\n- 31 Aralık beyanı\n\n'
+                text = self.thread_text('').replace('### Tez', section + '### Tez')
+                self.assertIn('31 Aralık beyanı', companion_module.excerpt('Threads.md', text))
+                _, live = self.compact_text('Threads.md', text)
+                self.assertIn('31 Aralık beyanı', live)
+
+
+CARRY_HEADING = "### Last-Session'dan taşınan açık işler"
+SEPARATORS = ('\u2028', '\u2029', '\x0c', '\x0b', '\x85', '\x1c', '\x1d', '\x1e', '\r')
+USER_TOPIC = '### USERTOPIC ödeme takibi\n**Durum:** fatura bekleniyor.\n\n'
+
+
+def carry_card(day, key, *lines, label=None):
+    return (f'## 2026-09-{day:02d} 10:00 · iş {key} · {label or key}\n' + ''.join(line + '\n' for line in lines)
+            + FILLER * 6 + '\n\n')
+
+
+class CarryLineSeparatorTest(Base):
+    def carry(self, day, items):
+        self.write(self.last, '# Son oturum\n\n' + items)
+        report = self.compact(NOW.replace(day=day))['files'][self.last.name]
+        return report.get('open_items_carried', 0)
+
+    def carry_again(self):
+        new = carry_card(26, 'c0000003', '**Sonuç:** tamam.') + carry_card(25, 'd0000004', '**Açık:** Taslağı editöre gönder.')
+        self.assertEqual(self.carry(27, new), 1)
+        return self.threads.read_bytes().decode()
+
+    def assert_opening_intact(self, text):
+        opening = companion_module.excerpt('Threads.md', text)
+        self.assertIn('USERTOPIC', opening, 'an active topic left the section the opening shows')
+        self.assertIn('Taslağı editöre gönder.', opening)
+        self.assertEqual([line for line in text.split('\n') if line.startswith('## Closed')], ['## Closed Threads'])
+        self.assertEqual(text.count(CARRY_HEADING), 1)
+
+    def test_separators_in_items_and_labels_do_not_end_active_topics(self):
+        for sep, in_label in [(c, False) for c in SEPARATORS] + [('\u2028', True)]:
+            with self.subTest(separator=repr(sep), label=in_label):
+                self.write(self.threads, THREADS)
+                suffix = sep + '## Closed Threads'
+                item = '**Açık:** Sayfadaki adımları uygula' + ('' if in_label else suffix)
+                label = 'b0000002' + (suffix if in_label else '')
+                items = carry_card(24, 'a0000001', 'tamam.') + carry_card(23, 'b0000002', item, label=label)
+                self.assertEqual(self.carry(25, items), 1)
+                if sep == '\u2028' and not in_label:
+                    self.assertFalse(self.carry(25, items))
+                    self.assertEqual(self.threads.read_bytes().decode().count('Sayfadaki adımları uygula'), 1)
+                text = self.threads.read_bytes().decode()
+                _, closed = companion_module.thread_section(text)
+                self.write(self.threads, text[:closed] + USER_TOPIC + text[closed:])
+                text = self.carry_again()
+                self.assertNotIn(sep, text)
+                if not in_label:
+                    self.assertIn('Sayfadaki adımları uygula ## Closed Threads', text)
+                self.assert_opening_intact(text)
+
+    def test_existing_pseudo_heading_in_threads_is_not_promoted_by_a_later_carry(self):
+        sep = '\u2028'
+        self.write(self.threads, '# Threads\n\n## Active Threads\n### Örnek konu\n**Durum:** sürüyor.\n\n'
+                   + CARRY_HEADING + '\n'
+                   + f'- Açık: Eski madde{sep}## Closed Threads (kart: eski)\n'
+                   + f'- Not: örnek{sep}{CARRY_HEADING}\n\n'
+                   + USER_TOPIC + '## Closed Threads\n')
+        text = self.carry_again()
+        self.assertIn(f'- Açık: Eski madde{sep}## Closed Threads (kart: eski)\n', text, 'the old line stays whole')
+        self.assertIn(f'- Not: örnek{sep}{CARRY_HEADING}\n', text)
+        self.assert_opening_intact(text.replace(f'{sep}{CARRY_HEADING}', ''))
+        opening = companion_module.excerpt('Threads.md', text)
+        self.assertIn('USERTOPIC', opening)
+        self.assertLess(opening.index('Taslağı editöre gönder.'), opening.index('USERTOPIC'),
+                        'the new item joins the carried topic, not a pseudo-heading')
+
+
+LINK_NOW = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
+LINK_RE = re.compile(r'\]\((<[^>]+>|[^\s)]+)\)')
+RECORD_RE = re.compile(r'<!-- beyin-compact-v1: \{[^\n]*"kind": "move"')
+
+
+def handoff(newline):
+    lines = ['# Handoff', '', '## 2026-10-01 09:00', 'OLD_PAYLOAD_UNIQUE',
+             'Kaynak: [plan](../Projeler/Sentetik/Plan.md), [boşluklu](<../Projeler/Sentetik/Boş Not.md>), '
+             '[yüzde](../Projeler/Sentetik%20Klasor/Not.md), [yerel](./Local.md)', '',
+             '![yerel](<./Boş Not.md?x=1#Başlık> "Bir başlık") ve [çıplak](Local.md)', '',
+             '[ref]: ../Projeler/Sentetik/Plan.md', '',
+             'Dokunulmaz: [web](https://example.com/a.md) [[Wiki Not]] [bölüm](#baslik) `[kod](../kod.md)`', '',
+             '```', '[çit](../cit.md)', '```', '',
+             'Sentetik eski açıklama. ' * 180, '',
+             '## 2026-10-26 09:00', 'NEW_PAYLOAD_UNIQUE']
+    return newline.join(lines) + newline
+
+
+class ArchiveLinkTest(ArchiveFixture):
+    """The #1289 report: a real compaction, LF and CRLF."""
+
+    def setUp(self):
+        super().setUp()
+        for rel in ('Projeler/Sentetik/Plan.md', 'Projeler/Sentetik/Boş Not.md', 'Projeler/Sentetik Klasor/Not.md',
+                    '850-Companion/Local.md', '850-Companion/Boş Not.md'):
+            (self.vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.vault / rel).write_text('x', encoding='utf-8', newline='\n')
+
+    def run_case(self, newline):
+        live = self.target / 'Last-Session.md'
+        live.write_bytes(handoff(newline).encode('utf-8'))
+        source_targets = [t for t in LINK_RE.findall(handoff(newline)) if t.lstrip('<').startswith(('../Projeler', './'))]
+        self.assertEqual(len(source_targets), 4)
+        for target in source_targets:
+            self.assertTrue((self.target / unquote(target.strip('<>'))).is_file(), target)
+        self.assertEqual(compact_module.compact(self.vault, self.state, now=LINK_NOW)['status'], 'compacted')
+        archive = self.target / 'Arşiv' / 'Last-Session-2026-10.md'
+        raw = archive.read_bytes().decode('utf-8')
+        self.assertIn('OLD_PAYLOAD_UNIQUE', raw)
+        moved = [t for t in LINK_RE.findall(raw) if 'Projeler' in t or t.endswith('./Local.md')]
+        self.assertEqual(len(moved), len(source_targets), moved)
+        for target, original in zip(moved, source_targets):
+            resolved = (archive.parent / unquote(target.strip('<>'))).resolve()
+            self.assertEqual(resolved, (self.target / unquote(original.strip('<>'))).resolve())
+            self.assertTrue(resolved.is_file(), target)
+        self.assertIn('![yerel](<.././Boş Not.md?x=1#Başlık> "Bir başlık") ve [çıplak](Local.md)', raw)
+        for kept in (newline + '[ref]: ../Projeler/Sentetik/Plan.md' + newline, '](https://example.com/a.md)',
+                     '[[Wiki Not]]', '](#baslik)', '`[kod](../kod.md)`', newline + '[çit](../cit.md)' + newline):
+            self.assertIn(kept, raw)
+        if newline == '\r\n':
+            self.assertNotIn('\n', raw.replace('\r\n', ''))
+        moves, _ = compact_module._archive_history(self.target, 'Last-Session.md', self.vault)
+        self.assertTrue(any('OLD_PAYLOAD_UNIQUE' in payload for payload, _ in moves.values()),
+                        'move record did not verify')
+        return live, archive
+
+    def test_crlf(self):
+        self.run_case('\r\n')
+
+    def test_leading_bom_does_not_hide_a_code_fence_from_the_link_scan(self):
+        code = '~~~md\n\n[example](../code.md)\n\n~~~\n\n'
+        paragraph = '[plain](../plain.md)\n'
+        source = '\ufeff' + code + paragraph
+        self.assertEqual(compact_module.relink_for_archive(code + paragraph, source, '850-Companion'),
+                         code + '[plain](../../plain.md)\n')
+
+    def test_retry_after_crash_reuses_the_rewritten_record(self):
+        live, archive = self.run_case('\n')
+        live.write_bytes((handoff('\n') + '> ```\n').encode('utf-8'))
+        self.assertEqual(compact_module.compact(self.vault, self.state, now=LINK_NOW)['status'], 'compacted')
+        self.assertEqual(len(RECORD_RE.findall(archive.read_text(encoding='utf-8'))), 1)
+        self.assertNotIn('OLD_PAYLOAD_UNIQUE', live.read_text(encoding='utf-8'))
+
+    def test_retry_reuses_record_from_before_dot_links_were_rewritten(self):
+        live, archive = self.run_case('\n')
+        source = compact_module._source(self.target, live.name, self.vault)
+        moves, _ = compact_module._archive_history(self.target, live.name, self.vault)
+        [(identity, (payload, _))] = moves.items()
+        legacy = payload.replace('.././', './')
+        raw = archive.read_bytes().decode('utf-8')
+        old_archive = raw.replace(compact_module._record('move', source, identity, payload, '\n'),
+                                  compact_module._record('move', source, identity, legacy, '\n'), 1)
+        self.assertNotEqual(old_archive, raw)
+        archive.write_bytes(old_archive.encode('utf-8'))
+        live.write_bytes(handoff('\n').encode('utf-8'))
+        self.assertEqual(compact_module.compact(self.vault, self.state, now=LINK_NOW)['status'], 'compacted')
+        self.assertEqual(archive.read_bytes(), old_archive.encode('utf-8'))
+        self.assertNotIn('OLD_PAYLOAD_UNIQUE', live.read_text(encoding='utf-8'))
+
+
+class RelinkClassTest(unittest.TestCase):
+    def test_protected_examples_remain_verbatim_even_if_only_one_line_moves(self):
+        samples = (
+            '`@`', '`çok\n@\nsatır`', '<!-- @ -->', '<!--\n\n@\n\n-->', 'Not <!--\n@\n-->',
+            '<div>\n@\n</div>', '<span title="\n@\n">', '<https://example.org/@>', 'www.example.org/@',
+            '| a | @ |\n| - | - |', '[^1]: @', '^[dipnot @]', '[ref]: ../x.md\n"@"', '[foo]@',
+            '[[Not|@]]', '$@$', '\\@', '[outer @](../x.md "title")', '[a](../x.md "başlık\n@ sürüyor")',
+            '    @', '\t@', '-     @', '```\n@\n```', '~~~ md\n@\n```\n@\n~~~', '````\n```\n@\n```\n````',
+            '```js\n\n@\n\n```', '```a`b\n@', '```\n@\n```\n\nAyraç.\n\n@', '> ```\n> @\n> ```',
+            '- madde\n\n  ```\n  @\n  ```', '  ```\n@\n  ```', '$$\n\n@\n\n$$', '%%@%%', '%%\n\n@\n\n%%',
+            '<div>\n```\n</div>\n@', '- madde\n  ```\n  @\nAyraç\n```\n\n@\n\n```',
+            '<div>\n```\n</div>\n\n```\n\n@\n\n```', '<!--\n\n```\n\n-->\n\n```\n\n@\n\n```',
+            '%%\n\n```\n\n%%\n\n```\n\n@\n\n```', 'Satır\r```\n\n@\n\n```',
+            '---\nlink: "@"\n---', '```\n@\n\n@', '<!-- açık\n\n@', '%%\n\n@',
+        )
+        for sample in samples:
+            for end, link in (('\n', '[x](../T/ö.md)'), ('\r\n', '[x](./T/ö.md)')):
+                source = (sample + '\n').replace('@', link).replace('\n', end)
+                for moved in (source, ''.join(line for line in source.splitlines(True) if link in line)):
+                    with self.subTest(sample=sample, end=end, excerpt=moved != source):
+                        self.assertEqual(compact_module.relink_for_archive(moved, source, '850-Companion'), moved)
+
+    def test_only_explicit_links_inside_the_vault_move_up_one_level(self):
+        samples = ('Metin @ ve !@ son.', '@ ve **@**.', '- [ ] @\n- [x] @', '1. @\n10.  @\n   - @\n  @',
+                   '## Başlık @', '*@* ve _@_ ve ~~@~~')
+        for folder, end in (('850-Companion', '\n'), ('İş/Companion', '\r\n')):
+            for dest in ('./Ö/🙂.md', '../İş/ş.md#Başlık', '../a.png', '../T%20x.md', '../p.md?x=1', '../../a.md',
+                         '../../../a.md', 'https://example.com/../a', 'T/../a.md', '/a.md', '#../a', 'mailto:../a@x.y',
+                         'obsidian://open?x=../a', '../%2E%2E/%2E%2E/a', '..%2Fx', '../a&amp;.md', '..\\a'):
+                for sample in samples:
+                    link = f'[ç]({dest})'
+                    source = (sample + '\n').replace('@', link).replace('\n', end)
+                    inside = not posixpath.normpath(folder + '/' + unquote(dest)).startswith('..')
+                    move = inside and dest.startswith(('./', '../')) and '&' not in dest
+                    expected = source.replace('](', '](../') if move else source
+                    with self.subTest(dest=dest, sample=sample, folder=folder):
+                        self.assertEqual(compact_module.relink_for_archive(source, source, folder), expected)
+
+    def test_false_opening_of_one_kind_does_not_hide_a_real_one(self):
+        cases = (
+            'Kod: `<!--`\n\n<pre>\n`-->`\n\n[plan](../Projeler/Plan.md)\n',
+            'Fiyat `$$` kodu\n<!--\n`$$`\n\n[plan](../Projeler/Plan.md)\n\n-->\n',
+            'Fiyat `$$` kodu\n\n<pre>\n`$$`\n\n[plan](../Projeler/Plan.md)\n',
+            '`$$`\n\n<script>\n`$$`\n\n[plan](../Projeler/Plan.md)\n',
+            'Yorum için `%%` yaz.\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+            '---\nt: "50%%"\n---\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+            'Metin.\n\n    %%\n\n%%\n\n[plan](../Projeler/Plan.md)\n\n%%\n',
+        )
+        for source in cases:
+            for text in (source, source.replace('\n', '\r\n')):
+                self.assertEqual(compact_module.relink_for_archive(text, text, '850-Companion'), text, repr(text))
+
+    def test_rewrites_only_the_outer_link_destination(self):
+        source = '[bare](bare.md "örnek [x](./local.md)") [dot](./real.md "örnek [y](../parent.md)")\n'
+        expected = source.replace('](./real.md ', '](.././real.md ')
+        self.assertEqual(compact_module.relink_for_archive(source, source, '850-Companion'), expected)
+
+    def test_a_lazy_quote_continuation_is_not_a_plain_paragraph(self):
+        for newline in ('\n', '\r\n'):
+            for start in ('> Quote', '- > Quote', '1. > Quote'):
+                source = newline.join((start, '[quoted](./example.md)', '', '[plain](./here.md)', ''))
+                expected = source.replace('](./here.md)', '](.././here.md)')
+                self.assertEqual(compact_module.relink_for_archive(source, source, '850-Companion'), expected)
+
+    def test_dot_targets_keep_the_existing_vault_boundary(self):
+        source = '[x](./../../outside.md) [y](<./%2e%2e/%2e%2e/out.md>) [z](./a%5Cb.md) [ok](./here.md)\n'
+        expected = source.replace('](./here.md)', '](.././here.md)')
+        self.assertEqual(compact_module.relink_for_archive(source, source, '850-Companion'), expected)
+
+    def test_large_adversarial_input_stays_fast(self):
+        size = 1 << 17
+        for unit in ('[', '[a](', '](../', '[a](../', '<!--', '`', '- ', '$$', '%%', '> ```\n', '```\n',
+                     '[a](../b)\n', '[a](./b)\n', '[a](./', '\n', ' ', '1. 1. ', '![', '[a](' + ' ' * (size - 6) + 'x\n'):
+            text = (unit * (size // len(unit) + 1))[:size]
+            text += '\n[a](../b)\n'
+            started = time.process_time()
+            compact_module.relink_for_archive(text, text, '850-Companion')
+            self.assertLess(time.process_time() - started, 5.0, repr(unit[:20]))
+
+
+OCTOBER = datetime(2026, 10, 20, 12, tzinfo=timezone.utc)
+NOVEMBER = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+REUSE_BODY = '# Threads\n\n## Active Threads\n### Synthetic topic\n' + 'Unresolved synthetic detail.\n' * 320
+
+
+class ArchiveReuseTest(ArchiveFixture):
+    def setUp(self):
+        super().setUp()
+        self.live = self.target / 'Threads.md'
+        self.live.write_bytes(REUSE_BODY.encode('utf-8'))
+        self.archives = self.target / 'Arşiv'
+        self.october = self.archives / 'Threads-2026-10.md'
+        self.november = self.archives / 'Threads-2026-11.md'
+
+    def compact(self, now=OCTOBER, **kwargs):
+        result = compact_module.compact(self.vault, self.state, now=now, **kwargs)
+        self.assertEqual(result['status'], 'needs_rewrite' if not kwargs.get('dry_run') else 'dry_run')
+        return result['files']['Threads.md']
+
+    def test_unchanged_snapshot_is_reused_across_months_without_a_new_archive(self):
+        for newline, bom in (('\n', ''), ('\r\n', ''), ('\n', '\ufeff'), ('\r\n', '\ufeff')):
+            with self.subTest(newline=repr(newline), bom=bool(bom)):
+                for old in self.archives.glob('*.md'):
+                    old.unlink()
+                raw = (bom + REUSE_BODY.replace('\n', newline)).encode('utf-8')
+                self.live.write_bytes(raw)
+                first = self.compact()
+                self.assertEqual(first['backup'], 'written')
+                stored = self.october.read_bytes()
+                for _ in range(2):
+                    repeated = self.compact(NOVEMBER)
+                    self.assertEqual(repeated['backup'], 'exists')
+                    self.assertEqual(repeated['archive'], '850-Companion/Arşiv/Threads-2026-10.md')
+                self.assertEqual(self.october.read_bytes(), stored)
+                self.assertEqual(self.live.read_bytes(), raw)
+                self.assertFalse(self.november.exists())
+
+    def test_archive_month_follows_the_local_day_across_new_year(self):
+        class Istanbul(datetime):
+            def astimezone(self, tz=None):
+                return super().astimezone(tz or timezone(timedelta(hours=3)))
+
+        report = self.compact(now=Istanbul(2026, 12, 31, 22, tzinfo=timezone.utc))
+        self.assertEqual(report['archive'], '850-Companion/Arşiv/Threads-2027-01.md')
+        archived = (self.vault / report['archive']).read_text(encoding='utf-8')
+        self.assertIn('# Threads.md arşivi: 2027-01', archived)
+        self.assertIn('## 2026-12-31 22:00 UTC, Threads.md, ', archived)
+        locations = {}
+        compact_module._archive_history(self.target, 'Threads.md', self.vault, backup=REUSE_BODY, locations=locations,
+                                        now=datetime(2026, 12, 31, 22, 30, tzinfo=timezone.utc))
+        self.assertEqual(list(locations.values()), ['850-Companion/Arşiv/Threads-2027-01.md'])
+
+    def test_renamed_archive_folder_is_used_instead_of_a_second_one(self):
+        for name in ('Arsiv', 'Archive'):
+            with self.subTest(name=name):
+                self.live.write_bytes(REUSE_BODY.encode('utf-8'))
+                self.assertEqual(self.compact()['backup'], 'written')
+                renamed = self.target / name
+                self.archives.rename(renamed)
+                stored = (renamed / self.october.name).read_bytes()
+                expected = f'850-Companion/{name}/Threads-2026-10.md'
+                self.assertEqual(self.compact(NOVEMBER, dry_run=True)['archive'],
+                                 f'850-Companion/{name}/Threads-2026-11.md')
+                repeated = self.compact(NOVEMBER)
+                self.assertEqual((repeated['backup'], repeated['archive']), ('exists', expected))
+                self.assertEqual((renamed / self.october.name).read_bytes(), stored)
+                self.live.write_bytes((REUSE_BODY + 'One more line.\n').encode('utf-8'))
+                changed = self.compact(NOVEMBER)
+                self.assertEqual(changed['backup_archive'], f'850-Companion/{name}/Threads-2026-11.md')
+                self.assertIn('"visibility": "private"', (renamed / self.november.name).read_text(encoding='utf-8'))
+                self.assertIn(REUSE_BODY + 'One more line.\n',
+                              compact_module._archive_history(self.target, 'Threads.md', self.vault)[1].values())
+                self.assertFalse(self.archives.exists())
+                for path in renamed.iterdir():
+                    path.unlink()
+                renamed.rmdir()
+
+    def test_archive_folder_choice_never_guesses(self):
+        for names, expected in (([], 'Arşiv'), (['Arsiv', 'Archive'], 'Arşiv'), (['Arşiv', 'Arsiv'], 'Arşiv'),
+                                (['archive'], 'archive'), (['ARSIV'], 'ARSIV'), (['Arsiv'], 'Arsiv')):
+            with self.subTest(names=names):
+                for name in names:
+                    (self.target / name).mkdir()
+                self.assertEqual(compact_module.archive_directory(self.target), expected)
+                for name in names:
+                    (self.target / name).rmdir()
+        (self.target / 'Arsiv').touch()
+        self.assertEqual(compact_module.archive_directory(self.target), 'Arşiv')
+
+    def test_the_turkish_name_wins_in_any_case_and_unicode_form(self):
+        (self.target / 'Archive').mkdir()
+        for name in (unicodedata.normalize('NFD', 'Arşiv'), 'arşiv', 'ARŞİV'):
+            with self.subTest(ascii(name)):
+                (self.target / name).mkdir()
+                chosen = self.target / compact_module.archive_directory(self.target)
+                self.assertTrue(chosen.exists() and chosen.samefile(self.target / name), ascii(chosen.name))
+                with mock.patch.object(compact_module.os.path, 'lexists', return_value=False):
+                    self.assertEqual(ascii(compact_module.archive_directory(self.target)), ascii(name))
+                (self.target / name).rmdir()
+
+    def test_a_linked_archive_folder_is_not_followed(self):
+        outside = self.vault.parent / 'outside'
+        outside.mkdir()
+        try:
+            (self.target / 'Arsiv').symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.assertEqual(compact_module.archive_directory(self.target), 'Arşiv')
+
+    def test_changed_text_of_equal_length_gets_a_new_snapshot(self):
+        self.compact()
+        original = self.october.read_bytes()
+        changed = REUSE_BODY.replace('Unresolved', 'New detail', 1)
+        self.assertEqual(len(changed), len(REUSE_BODY))
+        self.live.write_bytes(changed.encode('utf-8'))
+        self.assertEqual(self.compact(NOVEMBER)['backup'], 'written')
+        self.assertIn(changed, compact_module._archive_history(self.target, 'Threads.md', self.vault)[1].values())
+        self.assertEqual(self.october.read_bytes(), original)
+        stored = self.november.read_bytes()
+        self.assertEqual(self.compact(NOVEMBER)['backup'], 'exists')
+        self.assertEqual(self.november.read_bytes(), stored)
+
+    def test_current_month_archive_is_unchanged_when_an_older_backup_is_reused(self):
+        self.compact()
+        existing = b'# Unrelated synthetic moved history\n'
+        self.november.write_bytes(existing)
+        report = self.compact(NOVEMBER)
+        self.assertEqual(report['backup'], 'exists')
+        self.assertEqual(report['archive'], '850-Companion/Arşiv/Threads-2026-10.md')
+        self.assertEqual(self.november.read_bytes(), existing)
+
+    def test_edit_during_prior_archive_scan_is_a_conflict_not_a_reused_backup(self):
+        self.compact()
+        stored = self.october.read_bytes()
+        original = compact_module._archive_history
+
+        def scan_then_edit(*args, **options):
+            found = original(*args, **options)
+            with self.live.open('ab') as handle:
+                handle.write(b'CONCURRENT_EDIT\n')
+            return found
+
+        with mock.patch.object(compact_module, '_archive_history', scan_then_edit):
+            result = compact_module.compact(self.vault, self.state, now=NOVEMBER)
+        report = result['files']['Threads.md']
+        self.assertEqual(result['status'], 'conflict')
+        self.assertEqual(report['status'], 'conflict')
+        self.assertNotIn('backup', report)
+        edited = self.live.read_bytes()
+        self.assertTrue(edited.endswith(b'CONCURRENT_EDIT\n'))
+        self.assertEqual(self.october.read_bytes(), stored)
+        self.assertFalse(self.november.exists())
+        retry = self.compact(NOVEMBER)
+        self.assertEqual(retry['backup'], 'written')
+        self.assertIn(edited.decode('utf-8'),
+                      compact_module._archive_history(self.target, 'Threads.md', self.vault)[1].values())
+
+    def test_missing_corrupt_or_changed_prior_archive_never_suppresses_a_backup(self):
+        self.compact()
+        saved = self.october.read_bytes()
+        for broken in (None, b'\xff', saved.replace(b'Unresolved', b'New detail', 1)):
+            with self.subTest(broken=None if broken is None else len(broken)):
+                self.november.unlink(missing_ok=True)
+                if broken is None:
+                    self.october.unlink()
+                else:
+                    self.october.write_bytes(broken)
+                report = self.compact(NOVEMBER)
+                self.assertEqual(report['backup'], 'written')
+                self.assertIn(REUSE_BODY.encode('utf-8'), self.november.read_bytes())
+
+    def test_symlinked_prior_archive_is_not_reused(self):
+        self.compact()
+        external = self.vault.parent / 'external.md'
+        saved = self.october.read_bytes()
+        external.write_bytes(saved)
+        self.october.unlink()
+        try:
+            self.october.symlink_to(external)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        self.assertEqual(self.compact(NOVEMBER)['backup'], 'written')
+        self.assertEqual(external.read_bytes(), saved)
+        self.assertIn(REUSE_BODY.encode('utf-8'), self.november.read_bytes())
+
+    def test_lookback_and_byte_budget_fall_back_to_a_complete_new_backup(self):
+        self.compact()
+        previous = self.october.read_bytes()
+        with mock.patch.object(compact_module, 'BACKUP_LOOKBACK_BYTES', len(previous) - 1):
+            self.assertEqual(self.compact(NOVEMBER)['backup'], 'written')
+        self.november.unlink()
+        outside_window = datetime(2027, 11, 20, tzinfo=timezone.utc)
+        self.assertEqual(self.compact(outside_window)['backup'], 'written')
+        self.assertIn(REUSE_BODY.encode('utf-8'), (self.archives / 'Threads-2027-11.md').read_bytes())
+
+    def test_dry_run_across_months_does_not_change_live_or_archive_files(self):
+        self.compact()
+        before = snapshot(self.vault)
+        self.assertEqual(self.compact(NOVEMBER, dry_run=True)['backup'], 'planned')
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_recovery_after_line_ending_conversion_and_tampering(self):
+        for old, new in (('\r\n', '\n'), ('\n', '\r\n')):
+            with self.subTest(original=old):
+                source = '850-Companion/Threads.md'
+                text = '## Moved' + old + 'Original text' + old
+                base = REUSE_BODY.replace('\n', old)
+                edited = base + 'Added detail.' + old
+                move = compact_module._record('move', source, 'one', text, old)
+                full = compact_module._record('full', source, compact_module._hash(base), base, old)
+                kind, delta = compact_module._backup_record(edited, source, full, old)
+                self.assertEqual(kind, 'delta')
+                converted = old.join((move, full, delta)).replace(old, new)
+                moves, versions, _, _ = compact_module._records(converted, source)
+                self.assertEqual(moves, {'one': text})
+                for version in (base, edited):
+                    self.assertEqual(versions[compact_module._hash(version)], version)
+                for missing in ('Original text', compact_module.RECORD_END):
+                    damaged = move.replace(old, new).replace(missing, '')
+                    self.assertFalse(compact_module._records(damaged, source)[0])
 
 
 if __name__ == '__main__':
