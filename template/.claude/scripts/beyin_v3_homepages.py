@@ -575,6 +575,8 @@ def reconcile(engine, *, on_write=None):
     indexed = _indexed_ids(engine)
     superseded = engine.store._superseded_ids()
     selections = _selections(engine)
+    # A later page can update a field already displayed on another page in this scan.
+    settled = {}
     for page in pages:
         selected = selections.get(page, {})
         unselected = False
@@ -636,6 +638,15 @@ def reconcile(engine, *, on_write=None):
                     # Anchor the whole note. Its body may repeat the header as an example.
                     write(current, current['content'], rewrite_header(current['content'], body, metadata) + body)
                     value = proposed
+                    for earlier, header, old_cell, prior in settled.pop((source, binding['record_id'], field), ()):
+                        try:
+                            latest = live_note(earlier)
+                            if parse(latest['content'])[0] != header:
+                                raise NoteConflict('homepage configuration changed; rerun sync')
+                            write(latest, old_cell, _cell(dict(prior, base=value), value))
+                            result['updated'] += 1
+                        except (ValueError, OSError, NoteConflict) as exc:
+                            result['warnings'].append(dict(homepage=earlier, **cell_of, reason=str(exc)))
                 updated = _cell(dict(binding, base=value), value)
                 if updated != original[0]:
                     latest = live_note(page)
@@ -644,6 +655,8 @@ def reconcile(engine, *, on_write=None):
                         raise NoteConflict('homepage configuration changed; rerun sync')
                     write(latest, original[0], updated)
                     result['updated'] += 1
+                if len(pages) > 1:
+                    settled.setdefault((source, binding['record_id'], field), []).append((page, home, updated, binding))
             if unselected:
                 result['warnings'].append(dict(homepage=page, reason=UNSELECTED))
         except (ValueError, KeyError, TypeError, OSError, NoteConflict) as exc:
