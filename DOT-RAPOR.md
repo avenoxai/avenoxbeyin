@@ -81,3 +81,23 @@ Tüm kabul edilenlerin birleşik ağaç testi: 57/57 başarılı (10.966s). Git 
 **#3755:** Programlama dili adlarındaki ayrımı fark ettiğin için teşekkürler. Önceki kararların yanlışlıkla yeniden gündeme gelmemesi için bu değişikliği ayrı ele alalım.
 
 Toplam önceki turlarla 90 karar, 43 kabul (30 önceki main, 13 yeni dal), 47 bırak. Yeni dalın tamamı Echo incelemesi ve zorunlu CI öncesi main'e alınmamalı.
+
+
+## 29 Aralık 09:00 UTC durum kontrolü
+
+Main: 5a902a43ba6fdacb535c43d43cbd47492d139bac. Yeni açık PR'lardan 6'sı çekirdek veya çekirdek testleri, izinli yeni ekler PR'ı yok. Daha önceki 17 kapsam içi PR'ın güncel GitHub durumuna bakıldı, head değişikliği yok. 13 önceki kabulden ikisi birleşmeden kapandı. Aşağıdaki iki karar önceki kabulün ve katkıcı yanıtının yerini alır:
+
+| PR | Yeni karar | Katkıcı head | Neden |
+| --- | --- | --- | --- |
+| #3778 | bırak | 2f2e299376f4a4cf8f6d322ee9c8dd85ba46658b | Numaralı proje adı için örtüşme ipucu eksik kalıyor, ancak ipucu karar veya asıl sonucu etkilemiyor. Gerçek kullanıcı etkisi yeterli değil. |
+| #3776 | bırak | 5c84b8932530b30eec39891f7aafaf34d955ded3 | İstem bütçesinin özel bir sınırında beklenen sıra değişiyor; doğru rapor devam ediyor ve ek döngü bu dar durum için kabul edilmedi. |
+
+Kalan 11 kabul açık ve GitHub'da henüz birleşmemiş: #3746, #3760, #3780, #3777, #3766, #3759, #3756, #3754, #3747, #3745, #3775. #3771 ile #3765 önceki bırak kararına uygun biçimde birleşmeden kapandı; #3767 ve #3755 açık. Önceki 57 test eski birleşik ağaç için geçerli; bu kontrolde yeni test çalıştırılmadı.
+
+İki reddedilen katkının kod geçmişi bu dalda bulunduğundan dot/ekler-4'ü bütün olarak main'e birleştirmeyin. Kalan açık katkılar Echo tarafından kendi PR'ları üzerinden ayrı değerlendirilebilir. Bir sonraki yeni uygun katkı güncel main'den temiz dot/ekler-5 dalında ele alınır. Bu dal arşiv olarak korunuyor; yeni kod yok.
+
+**#3778:** Numaralı proje adlarına gösterdiğin özen için teşekkürler. İpucu davranışının gerçek kullanım etkisi sınırlı olduğu için şimdilik mevcut kodu koruyalım.
+
+**#3776:** İstem bütçesindeki sıra sorununu ayrıntılı test ettiğin için sağ ol. Gerçek kullanımda daha geniş bir etki görürsek tekrar değerlendirelim.
+
+Toplam 90 karar, 41 kabul (30 önceki main, 11 açık ve bu arşiv dalında), 49 bırak.
