@@ -775,6 +775,8 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
            rules=None, source=None, dry_run=False, include_archived=False):
     """Dispatcher for beyin.py workspace actions."""
     vault_root = Path(vault_root)
+    if source and action in ("list", "inspect", "archive", "unarchive"):
+        raise ValueError(f"workspace {action} does not take --source")
     if action == "list":
         workspaces = list_workspaces(vault_root, include_archived=include_archived, kind=kind)
         return {"status": "ok", "action": "list", "workspaces": workspaces, "count": len(workspaces)}
@@ -787,6 +789,8 @@ def manage(vault_root, action, workspace_id=None, name=None, kind=None, descript
         raise ValueError(f"workspace {action} requires workspace ID" + (" and --source" if needs_source else ""))
 
     sources = [source] if isinstance(source, str) else source  # an older beyin.py gives one folder
+    if sources and any(not isinstance(folder, str) or not folder.strip() for folder in sources):
+        raise ValueError("Each --source needs a folder name")
     if needs_source:
         if len(sources) != 1:
             raise ValueError(f"workspace {action} takes one --source; run it once for each folder")

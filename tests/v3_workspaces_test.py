@@ -183,6 +183,23 @@ class WorkspacesTest(WorkspaceCase):
         with self.assertRaisesRegex(ValueError, 'source folder not found in vault'):
             workspaces.create_workspace(self.vault, 'missing', sources=['nowhere'])
 
+    def test_empty_sources_are_rejected_before_creating_writer_files(self):
+        # A legacy mapping can exist before the first workspace command.
+        for action in ("connect", "disconnect", "create", "provision"):
+            target = "lab" if action in ("connect", "disconnect") else "new"
+            for n, sources in enumerate((["--source", ""], ["--source", "papers", "--source", "  "])):
+                with self.subTest(action=action, sources=sources):
+                    self.vault = self.base / f"{action}-{n}"
+                    scopes = self.put(".beyin-projects.json", '{"folders":{"papers":"lab"}}')
+                    self.put("papers/log.md", "# Log")
+                    original = scopes.read_bytes()
+                    result = self.command("workspace", action, target, *sources, code=1)
+                    self.assertFalse((self.vault / ".beyin-note-write").exists())
+                    self.assertIn("--source", result["message"])
+                    self.assertEqual(scopes.read_bytes(), original)
+                    self.assertFalse((self.vault / workspaces.WORKSPACES_FILE).exists())
+                    self.assertFalse((self.vault / "projects").exists())
+
     def test_create_checks_all_sources_before_registering_any(self):
         self.put("papers/log.md", "# Papers")
         args = ("workspace", "create", "lab", "--source", "drafts", "--source", "papers")
@@ -203,6 +220,26 @@ class WorkspacesTest(WorkspaceCase):
                 result = self.command("workspace", action, "lab", "--source", "drafts", "--source", last, code=1)
                 self.assertIn("--source", result["message"])
                 self.assertEqual(self.scopes.read_bytes(), before)
+
+    def test_a_source_cannot_silently_target_the_entire_workspace(self):
+        self.put("papers/log.md", "# Log")
+        self.put("drafts/log.md", "# Draft")
+        self.command("workspace", "create", "lab", "--source", "papers")
+        for action in ("archive", "unarchive"):
+            with self.subTest(action=action):
+                if action == "unarchive":
+                    self.command("workspace", "archive", "lab")
+                original = self.registry.read_bytes(), self.scopes.read_bytes()
+                result = self.command("workspace", action, "lab", "--source", "drafts", code=1)
+                self.assertIn("--source", result["message"])
+                self.assertEqual((self.registry.read_bytes(), self.scopes.read_bytes()), original)
+
+    def test_source_filter_is_not_ignored_by_workspace_views(self):
+        self.command("workspace", "create", "lab")
+        for args in (("list",), ("inspect", "lab")):
+            with self.subTest(args=args):
+                result = self.command("workspace", *args, "--source", "papers", code=1)
+                self.assertIn("--source", result["message"])
 
     def test_lifecycle_keeps_user_files_and_rollback_compatible_scopes(self):
         def ws(*args):
