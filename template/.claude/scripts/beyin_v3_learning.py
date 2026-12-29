@@ -84,8 +84,10 @@ def receipt_learning(summary):
                 lessons.append(original)
     if lessons:
         return 'declared', tuple(lessons)
-    if not kinds and (split := _INLINE_LABEL.sub('\n', summary)) != summary:
-        return receipt_learning(split)  # A split label starts a line, so this happens once.
+    if (split := _INLINE_LABEL.sub('\n', summary)) != summary:
+        kind, lessons = receipt_learning(split)  # A split label starts a line, so this happens once.
+        if lessons or not kinds:
+            return kind, lessons
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 
