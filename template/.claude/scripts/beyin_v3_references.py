@@ -3,8 +3,9 @@ import os
 from pathlib import Path
 import re
 import stat
-import unicodedata
 from urllib.parse import unquote
+
+from beyin_v3 import _scope_key
 
 # A masked comment can occur within a Markdown label, but must not splice a link or target.
 # No class runs over the next candidate's opener ('[' in a label, '<' in <...>): a line of them stays linear.
@@ -64,18 +65,13 @@ def instruction_files(vault):
     return list(unique.values())
 
 
-def _key(text):
-    """Obsidian ignores case; macOS may store names in NFD."""
-    return unicodedata.normalize('NFC', text).casefold()
-
-
 def _note_index(vault):
     """Index all suffixes for Obsidian's case-insensitive partial links."""
     keys, root = set(), len(vault.parts)
     for path in _walk(vault, skip_hidden=True):
         full = path.parts[root:]
         for start in range(len(full)):
-            tail = _key('/'.join(full[start:]))
+            tail = _scope_key('/'.join(full[start:]))
             keys.add(tail)
             if tail.endswith('.md'):
                 keys.add(tail[:-3])
@@ -136,7 +132,7 @@ def _dead(vault, source, target, index):
         if _inside(vault, path):
             inside = True
             relative = os.path.relpath(os.path.normpath(path), vault)
-            if _exists(path) or _key(Path(relative).as_posix()) in index:
+            if _exists(path) or _scope_key(Path(relative).as_posix()) in index:
                 return False
     return inside
 

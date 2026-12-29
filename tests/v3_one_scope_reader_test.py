@@ -29,7 +29,16 @@ class OneScopeReader(unittest.TestCase):
             scopes = beyin_v3.read_project_scopes(self.base)
         self.assertEqual(warning.call_count, 1)  # the entry outside the vault, once
         self.assertEqual(beyin_v3.record_scope({'source': 'işler/not.md'.replace('i', 'İ', 1)}, scopes), 'iş')
+        self.assertEqual(beyin_v3.record_scope({'source': 'işler/not.md'}, scopes), 'iş')
         self.assertIsNone(beyin_v3.record_scope({'source': 'başka/not.md'}, scopes))
+        # Lowercase 'işler' in config also matches the existing 'İşler' folder, while dotless 'ı' stays distinct.
+        (self.base / 'kız').mkdir()
+        (self.base / '.beyin-projects.json').write_text(
+            json.dumps({'folders': {'işler': 'iş', 'kiz': 'kiz'}}), encoding='utf-8')
+        with patch.object(projects, '_scope_warning'):
+            folded = beyin_v3.read_project_scopes(self.base)
+        self.assertEqual(beyin_v3.record_scope({'source': 'İşler/not.md'}, folded), 'iş')
+        self.assertIsNone(beyin_v3.record_scope({'source': 'kız/not.md'}, folded))
 
     def test_the_path_rules_live_once_where_every_release_has_them(self):
         # An update writes beyin_v3.py first: the old Jev and projects modules beside it, and the new ones

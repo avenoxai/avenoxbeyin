@@ -84,10 +84,6 @@ _URL_USERINFO = _pattern(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
 _DOTTED_RUN = _pattern(r"[\w.-]+")
 
 
-def _dotted_text(text):
-    return unicodedata.normalize("NFC", text).casefold().replace("i\u0307", "i")
-
-
 def _query_dotted_names(query):
     text = str(query or "")
     if "." not in text:
@@ -95,7 +91,7 @@ def _query_dotted_names(query):
     if "://" in text and "@" in text:
         text = _URL_USERINFO.sub(r"\1", text)
     out = []
-    for match in _DOTTED_RUN.finditer(_dotted_text(text)):
+    for match in _DOTTED_RUN.finditer(_path_key(text)):
         raw = match.group().strip(".")
         if "." not in raw or ".." in raw or len(raw) > 128 or not any(ch.isalpha() for ch in raw):
             continue
@@ -129,7 +125,7 @@ def _compile_dotted_patterns(dotted_names):
 
 def _dotted_match_score(record, start, end, patterns):
     """A partial match earns one point, a whole name one more."""
-    text = _dotted_text("\n".join((record["source"], *_name_candidates(record), record["text"][start:end])))
+    text = _path_key("\n".join((record["source"], *_name_candidates(record), record["text"][start:end])))
     return sum(1 + bool(exact.search(text)) for exact, partial in patterns if partial.search(text))
 
 
@@ -214,7 +210,7 @@ _TOPIC_LABEL = r"|^(?:[^\w\n]|[\d_])*konu[ \t\r*_]*(?:[:|]|$)"
 
 def second_stems(query, terms, ignored):
     """Pair each alternate stem with a spelling test. Respect Turkish marks when both sides use them."""
-    marked = _MARKS.search(_dotted_text(str(query)))
+    marked = _MARKS.search(_path_key(str(query)))
 
     def spelled(root):
         folded_root = _fold(root)
@@ -233,7 +229,7 @@ def second_stems(query, terms, ignored):
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(folded_root)
 
         def test(text):
-            text = _dotted_text(text)
+            text = _path_key(text)
             if marked and _MARKS.search(text):
                 return exact.search(text.translate(_UNMARKED)) is not None
             return folded.search(_fold(text)) is not None
@@ -295,7 +291,7 @@ def settings(state_dir):
         if not isinstance(paths, list) or not 0 < len(paths) <= MAX_EXCLUDES:
             continue
         if all(isinstance(p, str) and p.strip() and len(p) <= 256 for p in paths):
-            result[key] = tuple(p.replace("\\", "/") for p in paths)
+            result[key] = tuple(unicodedata.normalize("NFC", p.replace("\\", "/")) for p in paths)
     result["exclude"] += result.pop("strict_exclude", ())  # behind the two defaults, for a caller that asks which are the user's
     return result
 
@@ -484,12 +480,14 @@ def warm(store):
 def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=None, strict_keep=()):
     if superseded is None:
         superseded = store._superseded_ids()
-    prefixes = tuple(_path_key(prefix) for prefix in exclude)
+    # Işık/ is ışık/ to a Turkish reader and işık/ to casefold(): a folder is left out in either reading.
+    prefixes = tuple(_path_key(form) for prefix in exclude for form in (prefix, prefix.replace("I", "ı")))
     allowed_statuses = _allowed_statuses(statuses)
     result = []
     for record in eligible:
-        source = str(record.get("source", ""))
-        key = _path_key(source)
+        source = unicodedata.normalize("NFC", str(record.get("source", "")))
+        readings = _path_key(source), _path_key(source.replace("I", "ı"))
+        key = next((key for key in readings if key.startswith(prefixes)), readings[0])
         excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
                     or blank_person_form(record))
         if (record["id"] in superseded or not _status_allowed(record, allowed_statuses) or
@@ -499,7 +497,6 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
-_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 _REQUEST_WORDS = frozenset("""
     notu notum notunu notumu notuna notuma notunda notumda notundan notumdan dosyasına dosyasında dosyasından
     tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
@@ -511,7 +508,12 @@ _REQUEST_WORDS = frozenset("""
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
-                         'ın in un ün nın nin nun nün la le yla yle'.split())
+                         'ın in un ün nın nin nun nün la le yla yle '
+                         'deki daki teki taki ndeki ndaki'.split())
+
+
+# "İzmir'deki notu aç" asks for İzmir, "Ali'nin Yeri notunu aç" for the whole name.
+_NOTE_NAME = re.compile(r"(?:(?:bana|şu|lütfen|peki)\s+)*(\S.*?)(?:['’](?:" + "|".join(_CASE_SUFFIX) + r"))?(?:\.md)?\s+(?:notum?(?:n?[ua]|n?dan?)?|dosyas[ıi](?:n(?:[ıia]|dan?))?)((?:\s+\w+)*)", re.I)
 
 
 def note_name(query):

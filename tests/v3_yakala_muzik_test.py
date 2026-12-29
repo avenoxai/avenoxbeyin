@@ -7,6 +7,7 @@ import shutil
 import socket
 import struct
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -547,9 +548,10 @@ class MusicMediaBoundaryTest(MusicFiles):
         self.assertEqual(argv[argv.index('--use-extractors') + 1], 'Youtube')
 
     def test_real_subprocess_stdout_flood_is_bounded_and_killed(self):
-        folder = Path(self.tmp.name)
         command = [sys.executable, '-I', '-c', 'import os; os.write(1, b"x" * 1048576)']
-        self.assertRaises((ValueError, TimeoutError), yakala._agent_music_run, command, folder, 3, 1024)
+        # Windows can hold the working folder of a killed process for a moment.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            self.assertRaises((ValueError, TimeoutError), yakala._agent_music_run, command, Path(folder), 3, 1024)
 
 class MusicNetworkBoundaryTest(unittest.TestCase):
     def test_slow_http_headers_are_cut_off_at_absolute_deadline(self):

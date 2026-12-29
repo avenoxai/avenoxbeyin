@@ -126,6 +126,27 @@ class YakalaCardReadWriteTest(YakalaCase):
             explicit = yakala.process(self.vault, [second.stem], state=self.state)
         self.assertEqual(explicit['kartlar'][0]['durum'], 'cikarildi')
 
+    def test_retry_skips_a_web_clipper_card_whose_page_was_fetched_while_waiting(self):
+        first, second = self.two_text_cards()
+        third = self.vault / yakala.capture(self.vault, text='ucuncu kart', why='deneme', state=self.state)['path']
+        missing = yakala._PAGE_MISSING + yakala._PAGE_RETRY
+        for path in (second, third):
+            self.edit(path, durum='cikarildi', yontem='web-clipper', uyari=missing)
+
+        def fetch_second():
+            meta, body = yakala.read_card(second)
+            meta.update(durum='cikarildi', yontem='http')
+            meta.pop('uyari', None)
+            yakala.write_card(second, meta, body)
+
+        result = self.run_queue(fetch_second, retry=True)
+        self.assertEqual([row['id'] for row in result['kartlar']], [first.stem, third.stem])
+        self.assertEqual(yakala.read_card(second)[0]['yontem'], 'http')
+        self.assertIsNone(yakala.read_card(second)[0].get('uyari'))
+        with patch.object(yakala, 'tools', return_value={}):
+            explicit = yakala.process(self.vault, [second.stem], state=self.state)
+        self.assertEqual(explicit['kartlar'][0]['id'], second.stem)
+
     def test_queue_survives_a_nesting_ladder_at_every_stack_depth(self):
         # Whether a nested value parses must not depend on how deep the caller is: one field in
         # this range used to parse while reading and overflow while the rewrite encoded it.

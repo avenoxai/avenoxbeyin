@@ -319,8 +319,10 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                         if 'project_id' in cols else set())
             found = (projections.current_receipt(db, vault, state, sessions)
                      if sessions and hasattr(projections, 'current_receipt') else None)
-            if found:
-                summary = _one_line(found[1]['summary'], 600)
+            if found:  # screened before the cut, like the tasks below
+                from beyin_v3 import MemoryStore
+                screen = MemoryStore(state, vault, read_only=True, busy_timeout=0.5).task_screen()
+                summary = _one_line(screen({'kind': 'task', 'title': found[1]['summary']}).get('title'), 600)
         current, other_due = [], 0
         wanted = _name_key((project_name or '').strip())
         if tasks and 'records' in tables:

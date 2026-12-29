@@ -42,7 +42,7 @@ if _folder is not None:
 
 import argparse
 import base64
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import errno
 import functools
 import hashlib
@@ -103,6 +103,7 @@ WRITE_LOG_ENV = {
     "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
+AGENT_WRITES = ("note-read", "note-edit", "note-create", "task-create", "task-update", "receipt", "checkpoint")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
 HOOK_CLIENTS = tuple(name for name in RECEIPT_HARNESSES if name not in ("dsh", "openbot"))
 # Commands that add caller-supplied content to the vault: run from a folder outside it while secret_filter
@@ -215,6 +216,17 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:
         pass  # reminder bookkeeping never costs the write that already succeeded
+
+
+# What the guides show and hooks print where a session ID belongs, and what agents write when they have none.
+SESSION_PLACEHOLDERS = {"", "session", "sessionid", "receiptsession", "unknown", "none", "null", "id", "oturum", "oturumid",
+                        "oturumkimligi", "kimlik", "hamkimlik", "deger", "anahtar"}
+
+
+def placeholder_session(value):
+    """Whether --session holds a stand-in such as SESSION or <oturum kimliği>: agents that send it share no session."""
+    plain = unicodedata.normalize("NFKD", value.casefold().replace("ı", "i"))
+    return re.sub(r"[^a-z0-9]", "", plain) in SESSION_PLACEHOLDERS
 
 
 def raw_env_session(harness=None):
@@ -2621,6 +2633,19 @@ def readable_json(value, **layout):
                            if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp", "Zs") or "\u0300" <= ch <= "\u036f"})
 
 
+def screened(result, vault, state):
+    """An answer as it may be shown: with the secret filter on, without the secrets the notes still hold."""
+    if not os.path.lexists(vault / ".beyin-preferences.json"):  # nothing chosen: off, also for a reader without that module
+        return result
+    _ensure_scripts_path()
+    from beyin_v3_preferences import read as read_preferences
+    with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
+        if not read_preferences(vault)["secret_filter"]:
+            return result
+    from beyin_v3_secrets import redact
+    return redact(result, state, preserve_status=True)[0]
+
+
 def writes_utf8(stream):
     import codecs
     try:
@@ -2703,6 +2728,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 args.usage_error("argument --days: not allowed with argument --since/--until")
             if args.since is not None and args.until is not None and recap_bounds_inverted(args.since, args.until):
                 args.usage_error("argument --since: must not be after --until")
+        # As if none was given. The two write log commands only look a session up, so they answer for what they were asked.
+        if (getattr(args, "session", None) and placeholder_session(args.session)
+                and args.command not in ("session-undo", "session-writes")):
+            args.session = None
     except (ArgumentParsingError, NoteUsageError) as exc:
         note = isinstance(exc, NoteUsageError)
         error = {'status': 'usage_error', 'error': 'NoteUsageError'} if note else {'error': 'SystemExit'}
@@ -2758,6 +2787,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         # Before any index, engine or queue is opened; after the bytecode switch, since it imports modules.
         # The local web page is the owner's own door, like Yakala: it passes outside_check=False.
         inputs, policy = refuse_outside_secret(args, receipt_flags, vault, state) if outside_check else ({}, None)
+
+        if args.command not in ("note-read", "preferences"):
+            screened([], vault, state)  # a filter that cannot run says so before the work, not after it
 
         def read_input(option="--file", kind="json"):
             """An input of this command: what the check above has read, or read now."""
@@ -4310,6 +4342,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 result["request_file"] = REQUEST_REMOVED
             except OSError:
                 pass  # held open or a read-only folder: the write itself succeeded
+        # The text of note-read goes back into note-edit, which compares it exactly. A saved setting holds no note text.
+        if args.command not in ("note-read", "preferences"):
+            result = screened(result, vault, state)
         if return_result:
             return result, exit_code
         if (args.command == "recap" and "daily_summary" in result or args.command == "journey") and args.human and not args.json:
@@ -4317,7 +4352,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             report.write_human_output(report.format_human(result), stream=sys.stdout)
         else:
             for_prompt = args.command == "context" and args.compact_json
-            layout = {"separators": (",", ":")} if for_prompt or getattr(args, "list_mode", False) else {"indent": 2}
+            # An agent reads these through a pipe, five to ten times in a longer job.
+            piped = args.command in AGENT_WRITES and not sys.stdout.isatty()
+            layout = {"separators": (",", ":")} if for_prompt or piped or getattr(args, "list_mode", False) else {"indent": 2}
             if for_prompt:
                 utf8_output()
                 result = compact_answer(engine, result)
@@ -4366,7 +4403,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command != "doctor" and state is not None and state_write_refused(exc, state):  # doctor only reads
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
-        elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
+        elif ((isinstance(exc, ImportError) or str(exc) == "secret filter input must be text")  # said by an older filter
+              and state is not None and os.path.lexists(state / "update-journal.json")):
             for key, value in RECOVERY_REQUIRED.items():
                 error.setdefault(key, value)  # a note command keeps its status: error contract
             error["hint"] = RECOVERY_REQUIRED_HINT

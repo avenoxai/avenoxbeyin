@@ -411,10 +411,8 @@ def _project_rule_triggers(store, query):
 
 
 def _query_mentions(key, query):
-    # casefold() keeps İ as i + U+0307 and ı apart from i: "izmir", "İZMİR" and "İzmir" name one project.
     # Text pasted from a chat answer may hold U+2010 or U+2011 for the hyphen of "Atlas-Web".
-    key, query = (text.replace('i\u0307', 'i').replace('ı', 'i').replace('\u2010', '-').replace('\u2011', '-')
-                  for text in (key, query))
+    key, query = (text.replace('ı', 'i').replace('\u2010', '-').replace('\u2011', '-') for text in (key, query))
     return len(key) >= 3 and re.search(r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])', query)
 
 

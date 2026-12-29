@@ -723,9 +723,13 @@ def note_text(raw):
 
 
 def _markdown_files(folder, onerror=None):
-    """The visible notes below folder, sorted; no link is followed and no kasa-class folder is entered."""
+    """The visible notes below folder, sorted; no link is followed, no archive or kasa-class folder and no `dosyalar/`
+    of Yakala entered."""
+    import beyin_v3_sync
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)  # as in cap_scan
     for directory, folders, files in os.walk(folder, onerror=onerror):
-        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name))
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name)
+                            and not _archive(name) and not captured(os.path.join(directory, name)))
         for name in sorted(files):
             path = Path(directory) / name
             if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink():
@@ -780,7 +784,7 @@ def _inbox_folder(name, configured):
 
 def _capture_time(path):
     """When a note was captured: its own `created` date, which survives a clone or a restore, else the
-    file mtime. None for a processed yakala card or an index note, which no longer wait.
+    file mtime. None for a processed yakala card, a record of its agent or an index note, which do not wait.
 
     A read error propagates to the folder report: whether the card still waits is then unknown.
     """
@@ -788,7 +792,8 @@ def _capture_time(path):
         return None
     modified = path.stat().st_mtime
     values = _front_values(read_head(path), ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
-    if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':
+    if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') in (
+            'indeks', 'yakala-ajan-gunlugu', 'yakala-ajan-sonucu'):
         return None
     if values.get('tur') == 'yakala' and values.get('durum') == 'islendi':
         return None

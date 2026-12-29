@@ -26,3 +26,53 @@ class AgentTurkishSearchTest(YakalaCase):
         self.assertEqual({row['path']: row['source_trust'] for row in found['matches']},
                          {'bir.md': 'vault-data', 'iki.md': 'untrusted', 'dort.md': 'untrusted'})
         self.assertLessEqual(parse.call_count, 4)
+
+    def test_secret_filter_masks_read_note_and_search_notes_and_fails_closed(self):
+        import json
+        gh_pat = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+        custom = 'OZEL_KANARYA_ANAHTARI_9988'
+        (self.vault / 'not.md').write_text(
+            f'# Not\n\nNormal konu.\nGitHub: {gh_pat}\nOzel: {custom}\n', encoding='utf-8')
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text(custom + '\n', encoding='utf-8')
+        yakala.configure_agent(self.vault, self.state, 'claude')
+        saved = yakala.capture(self.vault, text='Kart metni', why='Incele', state=self.state)
+        with patch.object(yakala, '_agent_spawn_worker'):
+            queued = yakala.enqueue_agent(self.vault, self.state, saved['id'], 'Incele')
+        job = yakala._agent_load_job(self.vault, self.state, queued['job_id'])
+        yakala._agent_save_job(self.vault, self.state, job, state='running')
+        yakala._agent_prepare_runtime(self.vault, self.state, job)
+
+        # Negative control: default secret_filter=False keeps note text readable untouched.
+        raw_read = yakala._agent_dispatch_tool(self.vault, self.state, job['id'], 'read_note', {'path': 'not.md'})
+        self.assertIn(gh_pat, raw_read['text'])
+        self.assertEqual([m['path'] for m in yakala._agent_note_search(self.vault, custom, self.state)['matches']],
+                         ['not.md'])
+
+        # Enabled secret_filter masks read_note and search_notes snippets and blocks searching by secret value.
+        (self.vault / '.beyin-preferences.json').write_text(json.dumps({'secret_filter': True}), encoding='utf-8')
+        masked_read = yakala._agent_dispatch_tool(self.vault, self.state, job['id'], 'read_note', {'path': 'not.md'})
+        self.assertNotIn(gh_pat, masked_read['text'])
+        self.assertNotIn(custom, masked_read['text'])
+        self.assertIn('[REDACTED]', masked_read['text'])
+        self.assertEqual(yakala._agent_note_search(self.vault, gh_pat, self.state)['matches'], [])
+        self.assertEqual(yakala._agent_note_search(self.vault, custom, self.state)['matches'], [])
+        found = yakala._agent_note_search(self.vault, 'Normal konu', self.state)['matches']
+        self.assertEqual([m['path'] for m in found], ['not.md'])
+        self.assertNotIn(gh_pat, found[0]['snippet'])
+        self.assertNotIn(custom, found[0]['snippet'])
+        self.assertIn('[REDACTED]', found[0]['snippet'])
+
+        # Unreadable preferences fail closed and still mask secrets.
+        (self.vault / '.beyin-preferences.json').write_text('{broken', encoding='utf-8')
+        closed_read = yakala._agent_dispatch_tool(self.vault, self.state, job['id'], 'read_note', {'path': 'not.md'})
+        self.assertNotIn(gh_pat, closed_read['text'])
+        self.assertNotIn(custom, closed_read['text'])
+
+        # Damaged secret-patterns.txt fails closed rather than leaking raw text.
+        (self.vault / '.beyin-preferences.json').write_text(json.dumps({'secret_filter': True}), encoding='utf-8')
+        (self.state / 'secret-patterns.txt').write_bytes(b'\xff\xfeinvalid')
+        with self.assertRaises(ValueError):
+            yakala._agent_dispatch_tool(self.vault, self.state, job['id'], 'read_note', {'path': 'not.md'})
+        with self.assertRaises(ValueError):
+            yakala._agent_note_search(self.vault, 'Normal konu', self.state)

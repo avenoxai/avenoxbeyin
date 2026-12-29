@@ -313,6 +313,27 @@ hook.run_installed()"""), encoding='utf-8')
             self.assertIn(brought, text)
             self.assertIn('/Threads.md]\n', text)
 
+    def test_where_were_we_dedupes_opening_when_companion_is_off(self):
+        import beyin_v3_companion as companion
+        (self.vault / '.beyin-parts.json').write_text(
+            json.dumps({'parts': {'seed/companion': 'off'}}), encoding='utf-8')
+        self.assertIsNone(companion.directory(self.vault))
+        self.write_receipt('receipt-one', ZEBRA)
+        ask = 'Nerede kalm\u0131\u015ft\u0131k?'
+        for setting in (None, 'on'):
+            session = self.session_under(setting)
+            opening = self.event('SessionStart', session, source='startup')
+            self.assertIn('zebra-one', opening)
+            self.assertEqual(self.turn(ask, session), '')
+            self.event('PreCompact', session)
+            self.assertIn('zebra-one', self.turn(ask, session))
+            self.assertEqual(self.turn(ask, session), '')
+        # Negative control: a newer receipt still brings the updated opening.
+        self.write_receipt('receipt-two', 'Receipt marker zebra-two: the timetable is printed.')
+        updated = self.turn(ask, session)
+        self.assertIn('zebra-two', updated)
+        self.assertEqual(self.turn(ask, session), '')
+
     def test_receipt_that_did_not_fit_is_not_counted_as_delivered(self):
         self.dedupe('on')
         self.cli('preferences', '--context-chars', '1000')

@@ -178,7 +178,7 @@ Varsayılan eşik, depodaki `bench/search_eval.py` ile ölçülerek seçildi: ik
 python3 beyin.py preferences --secret-filter on
 ```
 
-Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anahtar ve parolalar yazılmadan önce `[REDACTED]` olur. Önceden yazılmış notları temizlemez ve her sırrı yakalamaz; kazara yazmayı azaltır.
+Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anahtar ve parolalar yazılmadan önce `[REDACTED]` olur. Eskiden yazılmış sır notta durur, ama Beyin onu gösterirken maskeler: komut çıktısında, oturuma eklenen bağlamda, web sayfasında ve Yakala ajanının okuduğu notta. Yollar, dosya adları ve kimlikler olduğu gibi kalır. `note-read` maskelemez, çünkü ajan notu o metinle düzenler. Süzgeç her sırrı yakalamaz, kazara yazmayı ve göstermeyi azaltır.
 
 | Komut | Süzgeç açıkken |
 |---|---|
@@ -588,5 +588,6 @@ Bozuk dosya sessizce ezilmez. Geçersiz bir değer verirsen komut hiçbir şey k
 - **`.beyin-preferences.json`:** otomatik kasa bağlamı durur ve nedeni söylenir; `doctor` onarım adımını `damaged_files` altında gösterir. Dosyayı düzelt ya da `preferences --profile normal` çalıştır: eskisi `.beyin-preferences.json.invalid-<zaman>` adıyla saklanır. Eski sır süzgeci seçimi okunamazsa açık yazılır. Düzelene kadar not ve receipt yazılabilir, sır süzgeci açık sayılır.
 - **Kasadaki öbür dosyalar:** ilgisiz bir ayarı değiştirmeyi engellemezler, `settings_notices` ya da `exclusion_notice` altında adları yazılır; bozuk `.beyin-parts.json` dosyasını yalnız `doctor` gösterir (`damaged_files`). O ayarın kendisini değiştirmek için dosyayı düzelt ya da sil.
 - **`parallel-sessions.json`, `context-dedupe.json`, `project-context.json`, `hermes-platforms.json`:** ayarı yeniden vermek onarır; bozuk dosya `.invalid-<zaman>` adıyla saklanır. Hermes'te eski listeler geri gelmez.
+- **`secret-patterns.txt`:** süzgeç açıkken okunamazsa komutlar ve otomatik kasa bağlamı durur, hata dosyanın yerini söyler. `note-read` çalışır; `preferences --secret-filter off` da çıkış yoludur.
 - **`release-preferences.json`:** sürüm bildirimi kapalı sayılır ve düzeltene kadar **hiçbir tercih değiştirilemez**. Silersen bildirim açık hale döner; kapalı kalsın istiyorsan ardından `--update-notifications off` çalıştır.
 - **Öbür runtime ayar dosyaları:** ayar kapalı ya da varsayılan sayılır, ilgili seçenek reddedilir. Düzelt ya da sil. `index.json` için [yukarı bak](#indeks-dışı-klasörler).

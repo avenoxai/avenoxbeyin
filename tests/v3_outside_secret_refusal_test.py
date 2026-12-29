@@ -727,6 +727,21 @@ class DecisionTest(unittest.TestCase):
             # A metadata pair is read the way it lands in front matter.
             self.assertEqual(secrets.secret_field({'metadata': {'password': 'hunter2hunter2'}}, state, ''),
                              'metadata.password')
+            # A secret key holding a nested mapping inherits the key name unless the child names one too.
+            self.assertEqual(secrets.secret_field({'metadata': {'api_key': {'prod': 'SyntheticSecretKey12345'}}}, state, ''),
+                             'metadata.api_key.prod')
+            self.assertEqual(secrets.secret_field({'metadata': {'api_key': {'env': {'prod': 'SyntheticSecretKey12345'}}}}, state, ''),
+                             'metadata.api_key.env.prod')
+            self.assertIsNone(secrets.secret_field({'metadata': {'api_key': {'note': 'bir not'}}}, state, ''))
+            self.assertIsNone(secrets.secret_field({'metadata': {'api_key': {'token': '1.500.000'}}}, state, ''))
+            # What people write about a key is no key: its date, owner, length, model and place.
+            for about in ({'son_degisim': '2026-12-29'}, {'sorumlu': 'mehmet.kaya'}, {'cikti': 20480000},
+                          {'sonraki': '2027-03-01T09:00:00'}, {'model': 'gpt-6.2-sol'}, {'yeri': '1Password kasası'},
+                          {'gecmis': ['2025-01-01', '2026-01-01']}):
+                for name in ('parola', 'token', 'api_key', 'wifi_sifresi'):
+                    self.assertIsNone(secrets.secret_field({'facts': {name: about}}, state, ''), (name, about))
+            self.assertEqual(secrets.secret_field({'facts': {'api_key': {'prod': ['SyntheticSecretKey12345']}}}, state, ''),
+                             'facts.api_key.prod[0]')
             # A literal from secret-patterns.txt counts like a built-in pattern.
             Path(state, 'secret-patterns.txt').write_text('kurum-ici-deger-77\n', encoding='utf-8')
             self.assertEqual(secrets.secret_field(['x', 'not kurum-ici-deger-77'], state, 'refs'), 'refs[1]')

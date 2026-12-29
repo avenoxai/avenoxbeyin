@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from types import SimpleNamespace
 
 # No local fallback: a weaker copy of the kasa-word list would silently widen what the
 # report may print. The runtime modules always ship next to this file.
@@ -301,8 +302,13 @@ def _capture_url(meta: dict) -> str | None:
     return canonical(str(meta.get('url') or '').strip()).partition('?')[0] or None
 
 
-def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
-    explicit_title = str(meta.get('title') or '').strip()
+def _screen(vault, state):
+    return MemoryStore.task_screen(SimpleNamespace(vault_root=vault, state_dir=state or vault))
+
+
+def _candidate(path: Path, rel_path: str, meta: dict, body: str, screen=list) -> dict:
+    # Before the text falls apart into terms: a piece of a key is no longer recognized.
+    explicit_title, body = screen([str(meta.get('title') or '').strip(), body])
     if not explicit_title:
         explicit_title = _heading_title(body.splitlines(), level=1)
     title = explicit_title or path.stem
@@ -381,6 +387,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
     vault = Path(vault).resolve()
     candidates = []
     is_index_excluded = _index_excluded_predicate(state, vault)
+    screen = _screen(vault, state)
 
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error):
         root_path = Path(root_str)
@@ -402,7 +409,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
             checked = _auditable(full_path, rel_path)
             if checked is None:
                 continue
-            candidates.append(_candidate(full_path, rel_path, *checked))
+            candidates.append(_candidate(full_path, rel_path, *checked, screen))
 
     return candidates
 
@@ -630,7 +637,7 @@ def audit_memory(
             checked = _auditable(given, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
-            target_candidate = _candidate(target_path, target_rel, *checked)
+            target_candidate = _candidate(target_path, target_rel, *checked, _screen(vault, state))
 
     # A note another trusted note supersedes is history for every read route. The core resolver
     # matches record ids, vault paths with or without .md, [[links]] and unique file names.

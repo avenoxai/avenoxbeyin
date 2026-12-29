@@ -324,6 +324,7 @@ Katkıcılar için motor çağrıları:
 | Receipt hatırlatma dosyaları | 30 gün; `[kaydetme]` işareti kalıcı |
 | Düzeltme ipuçları | 7 gün |
 | Oturum hedefleri (`session-goals-*.sqlite3`) | 30 gün; yalnız yeni hedef yazılırken temizlenir |
+| Checkpoint'in yazdığı kart ve konu adımlarının özetleri (`checkpoint-saved.json`) | en yeni 300; metin tutmaz |
 | Antigravity konuşma işaretleri ve bekleyen bildirimleri | 1 gün; bir günden uzun boş kalan konuşma açılışını bir kez daha alır |
 | Süresi dolmuş Jev puanları (`.cache/jev/`) | 1 gün (yalnız macOS ve Linux'ta silinir) |
 | Yarım kalmış geçici dosyalar | 1 gün |

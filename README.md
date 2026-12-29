@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.44.2** Ajanın yanlış alan adıyla gönderdiği metin artık sessizce kaybolmuyor. 3.44 ile küçük bir not düzeltmesi hızlı ve izin penceresiz. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.44.2.md) · [Önceki sürüm](docs/v3/releases/3.44.1.md).
+> **V3.45.0** Uzun işin sonunda ajan artık üçte bir daha az şey okuyor, sır süzgeci açıkken notlardaki anahtar ve parolalar ajana gitmiyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.45.0.md) · [Önceki sürüm](docs/v3/releases/3.44.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

@@ -9,11 +9,10 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import time
-from types import SimpleNamespace
 import unicodedata
 
 from beyin_v3_hygiene import (
-    CODE_DIRS, flat_front_value, fold, inbox_report,
+    CODE_DIRS, _archive, flat_front_value, fold, inbox_report,
     iso_date_text, read_head, read_inbox_settings, sensitive_excluded, sensitive_source,
 )
 
@@ -251,7 +250,8 @@ def _notes_below(vault, state, onerror, *, tasks):
         for root, dirs, files in os.walk(folder, onerror=onerror):
             readable = []
             for name in dirs:
-                if name.startswith('.') or name in CODE_DIRS or sensitive_excluded(name) or dir_key(name) in excluded:
+                if (name.startswith('.') or name in CODE_DIRS or sensitive_excluded(name)
+                        or _archive(name) or dir_key(name) in excluded):
                     continue
                 try:
                     if stat.S_ISDIR((Path(root) / name).lstat().st_mode) and not _path_redirected(Path(root) / name):
@@ -315,13 +315,11 @@ def _closed_by_body(lines, closed):
 
 def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:
     """Synced files change mtime. A task without a frontmatter date is undated."""
-    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, MemoryStore, _status_word
+    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
     from beyin_v3_lint import is_moc
     from beyin_v3_sync import parse
     not_open = CLOSED_TASK_STATUSES | RETIRED_STATUSES  # as in recap
     vault = Path(vault).resolve()
-    # Only the two folders of the store are read; this report also runs without an index.
-    screen = MemoryStore.task_screen(SimpleNamespace(vault_root=vault, state_dir=state or vault))
     open_tasks = []
     errors = set()  # File names in exception messages may be private.
 
@@ -358,11 +356,6 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             continue
         values = _front_values(text, ('title', 'baslik'), fold_values=False)
         title = values.get('title') or values.get('baslik') or _heading_title(body.splitlines()) or file_path.stem
-        try:  # a key in the title is masked as in context
-            title = screen({'kind': 'task', 'title': title}).get('title') or file_path.stem
-        except (OSError, ValueError) as exc:
-            scan_error(exc)
-            title = file_path.stem
         open_tasks.append((stamp, dict(path=relative, title=title, status=status)))
 
     report = _stale_report(open_tasks, now, stale_days, 'tasks')

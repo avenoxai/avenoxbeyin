@@ -1080,10 +1080,15 @@ _NUMBERED_COPY = _pattern(r'(.+?)(?: (?:[2-9]|[1-9][0-9])| \((?:[1-9]|[1-9][0-9]
                           r'|-(?-i:DESKTOP|LAPTOP)-(?-i:[0-9A-Z]{7,8})(?:-[1-9][0-9]?)?)\.md', re.IGNORECASE)
 
 
+def _original_of(name, siblings):
+    """The note a copy was made of, from {folded name: name}: in its own letters, else with any Turkish i ("Kır", "Kir")."""
+    keys = (*(unicodedata.normalize(form, name + '.md').casefold() for form in ('NFC', 'NFD')), dir_key(name + '.md'))
+    return next((siblings[key] for key in keys if key in siblings), None)
+
+
 def numbered_copy_of(name, siblings):
-    """Look up a possible original by casefolded sibling name."""
     match = _NUMBERED_COPY.fullmatch(name)
-    return siblings.get((match[1] + '.md').casefold()) if match else None
+    return _original_of(match[1], siblings) if match else None
 
 
 # Two reads a tick apart protect against same-size edits on coarse or remote clocks.
@@ -1284,8 +1289,11 @@ class SyncEngine:
                   and (field != 'facts' or isinstance(protected[field], dict))]
         if fields:
             _find_siblings()
+            import beyin_v3_secrets
             from beyin_v3_secrets import recovery_phrase_spans
             by_itself = {}
+            # An older one beside this file (interrupted update) reads every field under its own name.
+            name_below = getattr(beyin_v3_secrets, '_name_below', lambda name, above, value: name)
 
             def _redact_scalar(value, key, prose):
                 if not isinstance(value, str):  # `modem_sifre: 12345678`; under `token` a number is a count
@@ -1309,7 +1317,7 @@ class SyncEngine:
             def _walk(value, key, prose):
                 nonlocal total_redacted
                 if isinstance(value, dict):
-                    return {name: _walk(item, name, prose) for name, item in value.items()}
+                    return {name: _walk(item, name_below(name, key, item), prose) for name, item in value.items()}
                 if isinstance(value, list):
                     return [_walk(item, key, prose) for item in value]
                 if prose is None:  # replay the mask without the field name
@@ -1664,7 +1672,7 @@ class SyncEngine:
                                  'reason': NAME_NOT_UTF8})
             if excluded or root_excluded:
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions, root_excluded)
-            siblings = {name.casefold(): name for name in files}
+            siblings = {key(name): name for key in (dir_key, str.casefold) for name in files}
             relative_directory = None
             plain_folder = files and cache is not None and not cache.full and not any(
                 _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
@@ -1679,9 +1687,8 @@ class SyncEngine:
                                               'file sync conflict copy; merge both versions into the original, '
                                               'then move the copy out of the vault', Path(directory) / name)
                     # The copy can be older than the private mark: also ask the note whose name it carries.
-                    stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name)]
-                    keys = {unicodedata.normalize(form, stem + '.md').casefold() for stem in stems for form in ('NFC', 'NFD')}
-                    if any(self._name_hidden(Path(directory), siblings[key]) for key in keys & siblings.keys()):
+                    stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name, re.IGNORECASE)]
+                    if any((note := _original_of(stem, siblings)) and self._name_hidden(Path(directory), note) for stem in stems):
                         warning['hidden'] = True
                     warnings.append(warning)
                     continue
@@ -1761,7 +1768,7 @@ class SyncEngine:
             unreadable.update(sources)
             private = {source for source in sources if self._private_source(source)}
             # `Terapi 1.md`, a copy of the private `Terapi.md` without its mark, still carries its name.
-            stem = lambda source: source.rpartition('/')[2].removesuffix('.md').casefold()
+            stem = lambda source: dir_key(source.rpartition('/')[2].removesuffix('.md'))
             private_names = tuple(map(stem, private))
             private.update(source for source in sources if stem(source).startswith(private_names))
             open_copies = [source for source in sources if source not in private]

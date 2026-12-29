@@ -420,6 +420,22 @@ class InboxReportTest(HygieneCase):
         row = self.inbox('000-Inbox')
         self.assertEqual((row['notes'], row['oldest_days'], row['attention']), (1, 0, False))
 
+    def test_skips_files_captured_by_yakala(self):
+        import beyin_v3_yakala as yakala
+        source_dir = self.root / 'yakala-src'
+        source_dir.mkdir()
+        old_md = source_dir / 'ek-not.md'
+        old_md.write_text('# Eski ek\n', encoding='utf-8')
+        old_time = self.now - 20 * 86400
+        os.utime(old_md, (old_time, old_time))
+        captured = yakala.capture(self.vault, files=[str(old_md)], state=self.state)
+        inbox_name = Path(captured['path']).parts[0]
+        row = self.inbox(inbox_name)
+        self.assertEqual((row['notes'], row['oldest_days']), (1, 0) if inbox_name != '📥 000-Inbox' else (3, 12))
+        yakala.finish(self.vault, captured['id'], state=self.state)
+        row = self.inbox(inbox_name)
+        self.assertEqual((row['notes'], row['oldest_days']), (0, None) if inbox_name != '📥 000-Inbox' else (2, 12))
+
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = self.cli('doctor')
         self.assertEqual(default['inbox'], {'enabled': False})

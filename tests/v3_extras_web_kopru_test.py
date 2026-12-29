@@ -439,6 +439,49 @@ class PrivacyGateTest(WebKopruCase):
                               "[[renk]] düz satır"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
+    def test_turkish_dotted_and_dotless_i_index_links_match_private_and_public_notes(self):
+        hidden = {
+            "Klinik/İlaçlar.md": "---\nvisibility: private\n---\nx\n",
+            "knowledge/concepts/ilaç-notu.md": "---\nvisibility: private\n---\nx\n",
+            "Klinik/Sınav.md": "---\nvisibility: private\n---\nx\n",
+            "İnsan-Kaynakları/maaş.md": "---\nremote_allowed: false\n---\nx\n",
+        }
+        for rel, text in hidden.items():
+            self.write(rel, text)
+        self.write("knowledge/concepts/İklim.md", "Acik.\n")
+        self.write("knowledge/concepts/ısınma.md", "Acik.\n")
+        kept_rows = (
+            "- [[iklim]] ACIK_IKLIM",
+            "- [[ISINMA]] ACIK_ISINMA",
+            "- [İklim] ACIK_REF",
+            "[iklim]: concepts/İklim.md",
+        )
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini",
+            *kept_rows,
+            "- [[ilaçlar]]: KANARYA_LOWER",
+            "- [[İlaç-notu]]: KANARYA_UPPER",
+            "- [[SINAV]]: KANARYA_DOTLESS",
+            "- [[insan-kaynakları/maaş]]: KANARYA_FOLDER",
+            "- [İlaçlar] KANARYA_REF_LABEL",
+            "[ilaçlar]: ../Klinik/İlaçlar.md",
+        )))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(kept_rows), set(text.splitlines()))
+        self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
+
+    def test_an_index_row_belongs_to_the_note_spelled_like_its_link_before_the_dotless_twin(self):
+        self.write("Klinik/kır.md", "---\nvisibility: private\n---\nx\n")
+        self.write("knowledge/concepts/kir.md", "Acik.\n")
+        shown = ("- [[kir]] açık", "- [[Kir]] açık", "- [kir] açık")
+        self.write("knowledge/index.md", "\n".join((
+            "# Bilgi dizini", *shown, "- [[kır]] KANARYA", "- [[klinik/KIR]] KANARYA", "- [kır] KANARYA",
+            "[kır]: ../Klinik/kır.md", "[kir]: concepts/kir.md")))
+        info, text = self.ozet()
+        self.assertNotIn("KANARYA", text)
+        self.assertLessEqual(set(shown), set(text.splitlines()))
+
     def test_a_heading_that_only_mentions_a_private_note_hides_nothing_but_itself(self):
         self.write("knowledge/concepts/tahlil.md", "---\nvisibility: private\n---\nx\n")
         self.write("knowledge/concepts/renk.md", "Mor.\n")
