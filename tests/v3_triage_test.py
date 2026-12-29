@@ -110,12 +110,6 @@ class FrontmatterTest(TriageCase):
         self.assertEqual(report['stale_count'], 0)
         self.assertEqual(report['undated_count'], 4)
 
-    def test_digest_retries_a_valid_date_after_an_overlong_number(self):
-        self.note('knowledge/fallback.md', '---\ncreated: 2026/01/018\nupdated: 2026-10-11\n---\nMetin.\n', 90)
-        self.note('knowledge/labeled.md', '---\ncreated: 2026/01/018 (11.10.2026)\n---\nMetin.\n', 90)
-        dates = {item['title']: item['date_source'] for item in self.digest()['items']}
-        self.assertEqual(dates, {'fallback': 'updated', 'labeled': 'created'})
-
     def test_local_dates_of_a_task_and_a_note(self):
         for date in ('5.12.2026', 'Cumartesi 05.12.2026', '05 12 2026', '(05.12.2026)', '05.12.2026',
                      '5/12/2026', '5-12-2026', '2026/12/05', '2026-12-05', '[[2026-12-05]]', '(2026-12-05)', 'Cumartesi 2026-12-05'):

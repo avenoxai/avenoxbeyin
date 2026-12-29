@@ -65,13 +65,10 @@ def _parse_timestamp(val: str) -> float | None:
                 return None
             moment = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment).timestamp()
-        # A date may have a label or wiki link around it, but cannot be part of a longer number.
-        day = re.search(r'(?<!\d)(?:\d{1,2}([-/. ])\d{1,2}\1\d{4}|\d{4}([-/])\d{2}\2\d{2})(?!\d)', text)
-        if not day:
-            return None
-        normalized = iso_date_text(text) if day.start() == 0 else None
-        match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
-                         normalized or iso_date_text(day[0].replace(' ', '.')) or '')
+        # A date may have a label or wiki link around it, but is no part of a longer number.
+        day = re.search(r'(?<!\d)(?:\d{1,2}[-/. ]\d{1,2}[-/. ]\d{4}|\d{4}[-/]\d{2}[-/]\d{2})(?!\d)', text)
+        match = re.match(r'(\d{4})-(\d{2})-(\d{2})(?!\d)(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?',
+                         iso_date_text(text) or day and iso_date_text(day[0].replace(' ', '.')) or '')
         return datetime(*(int(part) for part in match.groups() if part),
                         tzinfo=timezone.utc if match[4] else None).timestamp() if match else None
     except (ValueError, OverflowError, OSError):
@@ -473,14 +470,13 @@ def _heading_word(label):
     return 'active' if word.startswith('aktif') or word in ('acik', 'open') else word
 
 
-def _active_sections(lines, *, summary=False):
+_CLOSED_SECTIONS = ('closed', 'kapan', 'kapal', 'onceki', 'arsiv')
+
+
+def _active_sections(lines):
     """Keep topic dates inside their section. Indented headings belong to a list item."""
     from beyin_v3_passage import _heading
-    # The legacy summary accepts custom section names only without a named active section.
-    lines = list(lines)
-    named = any(line.startswith('##') and (h := _heading(line)) and h[0] == 2
-                and _heading_word(h[1]) == 'active' for line in lines)
-    active, section = not (summary and named), []
+    active, section = True, []
     for line in lines:
         heading = _heading(line) if line.startswith('#') else None
         if heading and heading[1] and heading[0] <= 2:
@@ -488,13 +484,7 @@ def _active_sections(lines, *, summary=False):
             section = []
             level, label = heading
             word = _heading_word(label)
-            # A file title can introduce loose topics before the first named section.
-            if level == 1 and word in ('threads', 'konular') and not summary:
-                active = True
-            elif named or (level == 2 and not summary):
-                active = word == 'active'
-            else:
-                active = not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
+            active = word == 'active' if level == 2 else not word.startswith(_CLOSED_SECTIONS)
         elif active:
             section.append((line, heading))
     yield section
@@ -606,7 +596,18 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
 def _active_thread_count(lines):
     """Prefer active ## sections. Without one, count everything outside the closed sections."""
-    active_text = '\n'.join(line for section in _active_sections(lines, summary=True) for line, _ in section)
+    words = [_heading_word(line.strip().lstrip('#')) if re.match(r'\s*##\s+\S|# +\S', line) else None for line in lines]
+    named = any(word == 'active' and not line.startswith('# ') for line, word in zip(lines, words))
+    active, inside = [], not named
+    for line, word in zip(lines, words):
+        closed = word is not None and word.startswith(_CLOSED_SECTIONS)
+        if line.startswith('# ') and not closed and word != 'active':
+            continue  # a file title or `# Notes` changes nothing
+        if word is not None:
+            inside = word == 'active' if named else not closed
+        elif inside:
+            active.append(line)
+    active_text = '\n'.join(active)
     titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
         return len(titles)
