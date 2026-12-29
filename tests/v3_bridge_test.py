@@ -13,8 +13,8 @@ import sys
 import unittest
 import zipfile
 from unittest.mock import patch
-from v3_in_process import as_text, run_here
-from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, install, snapshot,
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import (HANG_GUARD, ScratchDirectory, clean_environ, inherited_env, snapshot,
                                  without_hook_clock)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -862,7 +862,7 @@ class BridgeTest(BridgeFixture):
                 self.assertEqual(bridge.bridge_owner('claude', selected, home=self.home)['state'], 'absent')
 
     def test_direct_bridge_uses_installed_cli_state_for_foreign_pins(self):
-        runtime = install(self.vault, self.state, self.env)
+        runtime = install_here(self.vault, self.state, self.env, cwd=self.vault, repeated=False)
         self.assertEqual(runtime.returncode, 0, runtime.stderr)
         pin = self.vault / '.beyin-runtime.json'
         settings = bridge.global_hook_path('claude', home=self.home)
@@ -1347,7 +1347,7 @@ class BridgeTest(BridgeFixture):
 
     def test_antigravity_vault_adapter_labels_the_first_workspace_never_the_hook_folder(self):
         # A real install: the vault's own .agents/hooks.json shares the bridge's project rule (origin()).
-        installed = install(self.vault, self.state, self.env)
+        installed = install_here(self.vault, self.state, self.env, cwd=self.vault, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         local = json.loads((self.vault / '.agents/hooks.json').read_text(encoding='utf-8'))['beyin-v3']
         config = self.invoke(extra=['--print-config'], harness='antigravity',
@@ -1411,8 +1411,7 @@ class BridgeTest(BridgeFixture):
     def test_installed_zip_config_executes_from_external_project_without_global_writes(self):
         package = self.root / 'candidate.zip'
         def run(*args):
-            result = subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True,
-                                    encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
+            result = as_text(run_here(args[0], args[1:], self.project, self.env))
             self.assertEqual(result.returncode, 0, result.stderr)
             return result
         run(ROOT / 'scripts/build_v3_release.py', '--version', '3.1.1', '--output', package)
@@ -1922,7 +1921,7 @@ class BridgeTest(BridgeFixture):
             self.assertEqual(isolated['hook_arguments'](command), paths)
 
     def test_bridge_print_config_cli_and_human_mode(self):
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env, cwd=self.vault, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         for args, client, key, event in ((['--human'], 'claude', 'hooks', 'SessionStart'),
                                          ([], 'antigravity', 'beyin-v3-bridge', 'PreInvocation')):

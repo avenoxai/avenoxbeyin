@@ -18,8 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir, closing, suppress
 import io
 from datetime import datetime
+from v3_in_process import install_here, run_here
 from v3_package_helpers import (HANG_GUARD, ROOT, INSTALLER, ScratchDirectory, clean_environ,
-                                isolated_env, isolated_path, patient_hook, run_installer, without_hook_client,
+                                isolated_env, isolated_path, patient_hook, without_hook_client,
                                 without_hook_clock, run_python)
 from v3_hook_reconcile_test import decoded_command
 
@@ -103,7 +104,7 @@ class HookInstallerTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_bytes()), data)
         data['beyin-v3']['Stop'][0]['command'] = 'custom-command'
         path.write_text(json.dumps(data), encoding='utf-8')
-        refused = run_installer(self.vault, self.state, self.env, cwd=self.vault, text=True)
+        refused = install_here(self.vault, self.state, self.env, cwd=self.vault, text=True, repeated=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(path.read_bytes()), data)
 
@@ -166,8 +167,8 @@ class HookInstallerTest(unittest.TestCase):
         return self.invoke(payload, harness, extra=extra)
 
     def install(self, uninstall=False):
-        result = run_installer(self.vault, self.state, self.env, *(['--uninstall'] if uninstall else []),
-                               cwd=self.vault, text=True)
+        result = install_here(self.vault, self.state, self.env, *(['--uninstall'] if uninstall else []),
+                              cwd=self.vault, text=True, repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -555,7 +556,7 @@ class HookInstallerTest(unittest.TestCase):
 
         def cli(command):
             args = ['--vault', self.vault, '--state', self.state, command]
-            done = run_python(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
+            done = run_here(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
             done.check_returncode()
             return json.loads(done.stdout)
 
@@ -1871,7 +1872,7 @@ print(any(m in sys.modules for m in ('beyin_v3', 'beyin_v3_preferences', 'beyin_
 
     def doctor_report(self):
         args = ['--vault', self.vault, '--state', self.state, 'doctor']
-        result = run_python(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
+        result = run_here(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
         result.check_returncode()
         return json.loads(result.stdout)
 
