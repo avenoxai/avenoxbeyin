@@ -385,6 +385,14 @@ class YakalaUnitTest(YakalaCase):
             with self.subTest(separator=separator):
                 self.assertEqual(yakala.vtt_text(separator.join(cues)), '**0:01** kaç lira 1500 oldu')
 
+    def test_vtt_text_skips_style_region_and_multiline_note_blocks(self):
+        raw = ('WEBVTT\n\n'
+               'STYLE\n::cue {\n  color: white;\n  background: black;\n}\n\n'
+               'REGION\nid:r1\nlines:3\n\n'
+               'NOTE\nBu bir çok satırlı yorumdur.\nMetne girmemeli.\n\n'
+               '00:00:01.000 --> 00:00:04.000\nSTYLE ve REGION konuşma içinde geçebilir.\n')
+        self.assertEqual(yakala.vtt_text(raw), '**0:01** STYLE ve REGION konuşma içinde geçebilir.')
+
     def test_repair_mojibake(self):
         for word in ('pahalı şey', 'Köln', 'café', 'façade', 'señor', 'São Paulo'):
             for codec in ('cp1252', 'mac_roman'):
