@@ -133,6 +133,9 @@ def extract_docx(raw):
                     # One line per row; an empty cell keeps its column so values stay aligned.
                     rows = []
                     for row in inside(block, 'tr'):
+                        # A tracked row deletion can leave ordinary text in its cells.
+                        if row.find(W + 'trPr/' + W + 'del') is not None:
+                            continue
                         # A row can start further right: w:gridBefore columns come before its first cell.
                         cells, spanned = [], columns(row, W + 'trPr/' + W + 'gridBefore')
                         for cell in inside(row, 'tc'):
