@@ -509,7 +509,8 @@ _REQUEST_WORDS = frozenset("""
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü ni nı nu nü a e ya ye na ne da de ta te nda nde dan den tan ten ndan nden '
-                         'ın in un ün nın nin nun nün la le yla yle'.split())
+                         'ın in un ün nın nin nun nün la le yla yle '
+                         'deki daki teki taki ndeki ndaki'.split())
 
 
 def note_name(query):
@@ -517,7 +518,13 @@ def note_name(query):
     # GETİR and KISACA, GETIR and BIR: every i counts as the same letter.
     asked, known = (set(words.replace('İ', 'i').replace('ı', 'i').lower().split())
                     for words in (found[2] if found else '', ' '.join(_REQUEST_WORDS)))
-    return found[1] if found and asked <= known else None
+    if not (found and asked <= known):
+        return None
+    name = found[1]
+    base, mark, suffix = name.replace('’', "'").partition("'")
+    if mark and len(base) >= 2 and suffix.replace('İ', 'i').lower() in _CASE_SUFFIX:
+        return base
+    return name
 
 
 def _requested_name(query):
