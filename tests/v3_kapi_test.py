@@ -168,7 +168,7 @@ class ResolverTest(Base):
 
     def test_a_checkout_of_its_own_inside_the_project_is_not_linked(self):
         # A submodule or a clone inside the project is another project: it inherits nothing.
-        vendor = git_init(self.app / 'vendor' / 'lib')
+        vendor = self.copy_git(self.app / 'vendor' / 'lib')
         (vendor / 'src').mkdir()
         worktree = self.app / 'wt'
         worktree.mkdir()
@@ -193,7 +193,7 @@ class ResolverTest(Base):
         self.assertEqual(kapi.read_links(self.state), links)
         own = self.entry(sibling, 'kendi')
         self.assertEqual(kapi.match(sibling / 'src', [*links, own]), (own, 'linked'))
-        self.assertIsNone(kapi.match(git_init(sibling / 'vendor'), links)[0])
+        self.assertIsNone(kapi.match(self.copy_git(sibling / 'vendor'), links)[0])
 
     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
         self.link(self.app)
@@ -476,13 +476,13 @@ class LinkTest(InstalledBase):
                 self.vault = repo / 'Beyin'
                 self.vault.mkdir(parents=True)
                 self.state = self.root / (repo.name + '-state')
-                git_init(repo)
+                shutil.copytree(self._git_template / '.git', repo / '.git')
                 (repo / 'src').mkdir()
                 self.assert_refused(repo / 'src', 'refused')
                 self.assertFalse((self.state / kapi.REGISTRY).exists())
 
     def test_a_dotfiles_checkout_in_home_never_widens_the_link(self):
-        git_init(self.home)
+        shutil.copytree(self._git_template / '.git', self.home / '.git')
         job = self.home / 'iş'
         job.mkdir()
         self.assertEqual(self.link(job)['root'], str(job))
@@ -516,7 +516,7 @@ class LinkTest(InstalledBase):
         self.assertEqual(kapi.read_links(self.state), [])
 
     def test_two_folders_with_one_name_become_two_projects(self):  # KR1 #12
-        twin = git_init(self.root / 'müşteri b' / 'Örnek app')
+        twin = self.copy_git(self.root / 'müşteri b' / 'Örnek app')
         self.link(self.app)
         self.assertEqual(self.link(twin)['project'], 'Örnek app 2')
         # Turkish dotted and dotless i fold together, so İZMİR and izmir are one name.
@@ -528,7 +528,7 @@ class LinkTest(InstalledBase):
 
     def test_refusing_a_repository_inside_a_linked_folder_does_not_claim_it_is_served(self):
         parent = self.root / 'müşteri'
-        repo = git_init(parent / 'site')
+        repo = self.copy_git(parent / 'site')
         self.link(parent)
         text = self.assert_refused(repo, 'nested')
         self.assertIn('ayrı bir git deposu', text)
@@ -576,7 +576,7 @@ class LinkTest(InstalledBase):
                 if unlinked:
                     kapi.unlink(self.state, self.app)
                 self.app.rename(self.root / f'eski-{unlinked}')
-                git_init(self.app)
+                self.copy_git(self.app)
                 self.assertEqual(self.link(self.app)['status'], 'linked')
                 self.assertEqual('daha önce başka bir klasöre bağlıydı' in self.shown[-1], not unlinked)
                 link, = kapi.read_links(self.state)
@@ -600,7 +600,7 @@ class LinkTest(InstalledBase):
         # Finder stores ğ as g and a combining mark; the mark was dropped and the project got another name.
         for typed in ('Ödeme Çizgisi', 'İğne Şube', 'ığüşöç'):
             finder = unicodedata.normalize('NFD', typed)
-            folder = git_init(self.root / 'finder' / finder)
+            folder = self.copy_git(self.root / 'finder' / finder)
             with self.subTest(typed=typed):
                 self.assertEqual(ascii(self.link(folder)['project']), ascii(typed))
                 self.assertIn('proje adı: ' + typed + '\n', self.shown[-1])

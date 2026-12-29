@@ -501,7 +501,7 @@ def _holds_word(items, words):
     return False
 
 
-class SecretNeedsTest(unittest.TestCase):
+class SecretNeedsTest(SecretCase):
     def test_every_match_of_a_skipped_rule_holds_its_word(self):
         rules = {rule for rule in (*secrets.BUILTIN_PATTERNS, *secrets._PROVIDER_TOKEN_PATTERNS) if rule in secrets._NEEDS}
         self.assertGreater(len(rules), 80)
@@ -519,66 +519,38 @@ class SecretNeedsTest(unittest.TestCase):
             self.assertEqual({other.casefold() for other in same}, {letter})
 
     def test_a_plain_note_is_not_searched_for_labels_and_tokens(self):
-        with tempfile.TemporaryDirectory() as state, patch.object(
-                secrets, '_secret_spans', wraps=secrets._secret_spans) as searched:
+        with patch.object(secrets, '_secret_spans', wraps=secrets._secret_spans) as searched:
             text = 'Bugün %40 indirim konuşuldu, karar yarına kaldı.'
-            self.assertEqual(secrets.redact(text, state), (text, 0))
+            self.assertEqual(secrets.redact(text, self.state), (text, 0))
             self.assertLess(searched.call_count, 20)
             self.assertNotIn(secrets._BELOW_LABEL, [call.args[0] for call in searched.call_args_list])
 
 
-class SecretLiteralOverlapTest(unittest.TestCase):
-    def test_shorter_prefix_literal_does_not_leak_longer_literal_suffix(self):
-        with tempfile.TemporaryDirectory() as state:
-            (Path(state) / "secret-patterns.txt").write_text(
-                "acme_token\nacme_token_prod_998877\n",
-                encoding="utf-8",
-            )
-            out, count = secrets.redact("key is acme_token_prod_998877 and acme_token", state)
-            self.assertEqual(out, "key is [REDACTED] and [REDACTED]")
-            self.assertEqual(count, 2)
-            self.assertNotIn("998877", out)
-
-    def test_overlapping_custom_literals_merge_without_leaking_tail(self):
-        with tempfile.TemporaryDirectory() as state:
-            (Path(state) / "secret-patterns.txt").write_text(
-                "secret_1234\n1234_prod_99\n",
-                encoding="utf-8",
-            )
-            out, count = secrets.redact("value=secret_1234_prod_99 end", state)
-            self.assertEqual(out, "value=[REDACTED] end")
-            self.assertEqual(count, 1)
-            self.assertNotIn("prod_99", out)
+class SecretLiteralOverlapTest(SecretCase):
+    def test_overlapping_and_repeated_custom_literals(self):
+        for listed, text, expected, min_count in (
+            ("acme_token\nacme_token_prod_998877\n", "key is acme_token_prod_998877 and acme_token",
+             "key is [REDACTED] and [REDACTED]", 2),
+            ("secret_1234\n1234_prod_99\n", "value=secret_1234_prod_99 end", "value=[REDACTED] end", 1),
+            ("k6Sxk6Sx\nMYjk6Sx", "MYjk6Sxk6Sxk6Sx.", "[REDACTED].", 1),
+            ("Gülşen\n[REDACTED] Yılmaz", "Gülşen Yılmaz geldi", "[REDACTED] geldi", 1),
+            ("acme_token\nacme_token_prod_998877\n",
+             "Toplantı notlarını güncelledik; şifresini değiştirdik ve yeni anahtarları kasaya aldık.",
+             "Toplantı notlarını güncelledik; şifresini değiştirdik ve yeni anahtarları kasaya aldık.", 0),
+        ):
+            with self.subTest(text=text):
+                self.state.mkdir(parents=True, exist_ok=True)
+                (self.state / "secret-patterns.txt").write_text(listed, encoding="utf-8")
+                out, count = secrets.redact(text, self.state)
+                self.assertEqual((out, count), (expected, min_count))
 
     def test_overlapping_literals_with_invisible_chars_and_adjacent_builtin_secret(self):
-        with tempfile.TemporaryDirectory() as state:
-            (Path(state) / "secret-patterns.txt").write_text(
-                "acme_token\nacme_token_prod_998877\n",
-                encoding="utf-8",
-            )
-            text = "val acme\u200b_token_prod_998877&nbsp;api_key=Zq7Xw9Kt2Lm4Np8R"
-            out, count = secrets.redact(text, state)
-            self.assertNotIn("998877", out)
-            self.assertNotIn("Zq7Xw9Kt2Lm4Np8R", out)
-            self.assertGreaterEqual(count, 2)
-
-    def test_a_value_that_repeats_itself_and_a_line_copied_from_an_answer_stay_masked(self):
-        for listed, text, shown in (("k6Sxk6Sx\nMYjk6Sx", "MYjk6Sxk6Sxk6Sx.", "[REDACTED]."),
-                                    ("Gülşen\n[REDACTED] Yılmaz", "Gülşen Yılmaz geldi", "[REDACTED] geldi")):
-            with self.subTest(text=text), tempfile.TemporaryDirectory() as state:
-                (Path(state) / "secret-patterns.txt").write_text(listed, encoding="utf-8")
-                self.assertEqual(secrets.redact(text, state)[0], shown)
-
-    def test_plain_turkish_prose_untouched_with_custom_literals(self):
-        with tempfile.TemporaryDirectory() as state:
-            (Path(state) / "secret-patterns.txt").write_text(
-                "acme_token\nacme_token_prod_998877\n",
-                encoding="utf-8",
-            )
-            prose = "Toplantı notlarını güncelledik; şifresini değiştirdik ve yeni anahtarları kasaya aldık."
-            out, count = secrets.redact(prose, state)
-            self.assertEqual(out, prose)
-            self.assertEqual(count, 0)
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "secret-patterns.txt").write_text("acme_token\nacme_token_prod_998877\n", encoding="utf-8")
+        out, count = secrets.redact("val acme\u200b_token_prod_998877&nbsp;api_key=Zq7Xw9Kt2Lm4Np8R", self.state)
+        self.assertNotIn("998877", out)
+        self.assertNotIn("Zq7Xw9Kt2Lm4Np8R", out)
+        self.assertGreaterEqual(count, 2)
 
 
 GHP = 'ghp_' + 'Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4i'
@@ -735,8 +707,7 @@ STAYS_TEXT = (
     'password&equals;&lowbar;&lowbar;&lowbar;&lowbar;', 'API_KEY&colon; &lowbar;&lowbar;&lowbar;&lowbar;',
     'Merhaba kasa-ornek notu, \\u00e7ok temiz.', 'Path C:\\users\\ornek\\not.md',
     'Invalid surrogate \\ud800 stays intact.', 'Short token: kisa stays text.', '100%25 ok, discount 20% done',
-    'https://example.com/hello%20world', r'bytes = b"\x00\x01\x02"',
-    'dosya yolu C:\\Users\\user\\kasa-ornek\\not.md',
+    'https://example.com/hello%20world', r'bytes = b"\x00\x01\x02"', 'dosya yolu C:\\Users\\user\\kasa-ornek\\not.md',
     NORM_ENCODED,  # base64 is not decoded, except after a Basic scheme with a colon in it
     'Basic anVzdHVzZXJuYW1l', 'Basic anVz\u200bdHVzZXJuYW1l', 'Basic information about the project.',
 )
@@ -1210,8 +1181,7 @@ QUOTED_COMMANDS = (
     '$env:DB_PASSWORD = "\\""Xy7k{pw}"; npm start',
     # A backslash doubled by an outer string literal does not close the value either.
     "password = 'Xy7k\\',{pw}'", "const password = 'Xy7k\\');{pw}';", "$password = 'Xy7k\\'];{pw}';",
-    "password = 'Xy7kL9am\\',{pw}'",
-    "const cfg = JSON.parse('{\"password\":\"Xy7k\\\\\",{pw}\",\"user\":\"bob\"}');",
+    "password = 'Xy7kL9am\\',{pw}'", "const cfg = JSON.parse('{\"password\":\"Xy7k\\\\\",{pw}\",\"user\":\"bob\"}');",
     "cfg = json.loads('{\"password\": \"Xy7kL9am\\\\\",{pw}\"}')", "run('export DB_PASSWORD=\"Xy7k\\\\\";{pw}\"')",
     # A value that opens with \r, \R or \N, not a line break after its label.
     'export API_KEY=\\rT9x{pw}', 'DB_PASSWORD=\\Rk{pw}7', 'set "DB_PASSWORD=\\N<3{pw}" && echo ok',

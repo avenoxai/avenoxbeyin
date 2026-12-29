@@ -386,26 +386,17 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertEqual(self.records(audience='internal'), [])
 
     def test_note_create_normalizes_valid_casing_and_rejects_invalid_or_conflicting(self):
-        res1 = self.engine.note_create('notes/created-cap.md', 'Zirkon CREATED_CAP_CANARY.', {'Visibility': 'Private'})
-        self.assertEqual(res1['status'], 'succeeded')
-        res2 = self.engine.note_create('notes/created-alias.md', 'Zirkon CREATED_ALIAS_CANARY.', {'private': True})
-        self.assertEqual(res2['status'], 'succeeded')
-        res3 = self.engine.note_create('notes/created-tag.md', 'Zirkon CREATED_TAG_CANARY.', {'tags': ['private']})
-        self.assertEqual(res3['status'], 'succeeded')
-
+        for rel, meta in (('notes/created-cap.md', {'Visibility': 'Private'}),
+                          ('notes/created-alias.md', {'private': True}),
+                          ('notes/created-tag.md', {'tags': ['private']})):
+            self.assertEqual(self.engine.note_create(rel, 'Zirkon ' + rel, meta)['status'], 'succeeded')
         self.assertEqual(self.records(audience='internal'), [])
         priv = {r['source']: r for r in self.records(audience='private')}
         self.assertEqual(set(priv), {'notes/created-cap.md', 'notes/created-alias.md', 'notes/created-tag.md'})
         for rec in priv.values():
             self.assertEqual(rec['visibility'], 'private')
-
-        for bad_meta in (
-            {'visibility': 'secret'},
-            {'Visibility': 'secret'},
-            {'visibility': None},
-            {'visibility': ['private']},
-            {'visibility': 'internal', 'Visibility': 'private'},
-        ):
+        for bad_meta in ({'visibility': 'secret'}, {'Visibility': 'secret'}, {'visibility': None},
+                         {'visibility': ['private']}, {'visibility': 'internal', 'Visibility': 'private'}):
             with self.subTest(bad_meta=bad_meta):
                 with self.assertRaisesRegex(ValueError, 'invalid visibility'):
                     self.engine.note_create('notes/rejected.md', 'Body.', bad_meta)
@@ -415,33 +406,23 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.write_note('notes/personal.md', '---\nprivate: true\n---\nZirkon original body.\n')
         self.engine.sync()
         sha = self.engine.note_read('notes/personal.md')['sha256']
-        res = self.engine.note_edit({
-            'source': 'notes/personal.md',
-            'expected_sha256': sha,
-            'edits': [{'old': 'original body', 'new': 'updated body'}],
-        })
-        self.assertEqual(res['status'], 'written')
-        self.assertEqual(self.records(audience='internal'), [])
+        res = self.engine.note_edit({'source': 'notes/personal.md', 'expected_sha256': sha,
+                                     'edits': [{'old': 'original body', 'new': 'updated body'}]})
+        self.assertEqual((res['status'], self.records(audience='internal')), ('written', []))
         priv = self.records(audience='private')
         self.assertEqual(len(priv), 1)
         self.assertIn('updated body', priv[0]['text'])
 
     def test_projections_bridge_jev_and_readers_stay_consistent_including_stale_rows(self):
         self.write_note('notes/open.md', 'Zirkon open control.\n')
-        self.write_note('notes/cap.md', '---\nVisibility: private\n---\nZirkon CAP_CROSS_CANARY.\n')
-        self.write_note('notes/alias.md', '---\nprivate: true\n---\nZirkon ALIAS_CROSS_CANARY.\n')
-        self.write_note('notes/tag.md', '---\ntags: [gizli]\n---\nZirkon TAG_CROSS_CANARY.\n')
-        self.write_note('notes/bad.md', '---\nVisibility: secret\n---\nZirkon BAD_CROSS_CANARY.\n')
+        for rel, front in (('notes/cap.md', 'Visibility: private'), ('notes/alias.md', 'private: true'),
+                           ('notes/tag.md', 'tags: [gizli]'), ('notes/bad.md', 'Visibility: secret')):
+            self.write_note(rel, f'---\n{front}\n---\nZirkon {rel} CANARY.\n')
         self.engine.sync()
-
+        rels = ['notes/cap.md', 'notes/alias.md', 'notes/tag.md', 'notes/bad.md']
         with self.engine.store._connect() as db:
-            hidden = beyin_v3_projections._hidden_ref_sources(
-                db, ['notes/open.md', 'notes/cap.md', 'notes/alias.md', 'notes/tag.md', 'notes/bad.md']
-            )
-        self.assertEqual(hidden, {'notes/cap.md', 'notes/alias.md', 'notes/tag.md', 'notes/bad.md'})
-
-        # Direct markdown readers (triage, audit, lint) also withhold all variants.
-        for rel in ('notes/cap.md', 'notes/alias.md', 'notes/tag.md', 'notes/bad.md'):
+            self.assertEqual(beyin_v3_projections._hidden_ref_sources(db, ['notes/open.md', *rels]), set(rels))
+        for rel in rels:
             path = self.vault / rel
             with self.subTest(reader='triage', rel=rel):
                 self.assertFalse(beyin_v3_triage._scan_allowed(path, self.vault, frozenset()))
@@ -449,30 +430,23 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                 self.assertIsNone(beyin_v3_audit._auditable(path, rel))
             with self.subTest(reader='lint', rel=rel):
                 self.assertIsNone(beyin_v3_lint._note_metadata(self.vault, path))
-
-        # Stale pre-upgrade SQLite rows (indexed before fix with visibility='internal' + Visibility='private'/alias)
-        # must still be blocked by bridge, jev, projections, and store._eligible before sync runs!
-        stale_rows = [
+        for row in (
             {'id': 'stale-cap', 'source': 'notes/open.md', 'text': 'Zirkon STALE_CAP', 'Visibility': 'private', 'visibility': 'internal'},
             {'id': 'stale-alias', 'source': 'notes/open.md', 'text': 'Zirkon STALE_ALIAS', 'private': True, 'visibility': 'internal'},
             {'id': 'stale-tag', 'source': 'notes/open.md', 'text': 'Zirkon STALE_TAG', 'tags': ['private'], 'visibility': 'internal'},
-        ]
-        for row in stale_rows:
+        ):
             with self.subTest(stale_id=row['id']):
                 self.assertFalse(beyin_v3_bridge._visible(row))
                 self.assertFalse(beyin_v3_jev.remote_allowed(row))
-
-        # Inject a stale pre-upgrade row directly into SQLite and verify _hidden_ref_sources + retrieve block it.
         open_sha = beyin_v3_sync._hash((self.vault / 'notes/open.md').read_bytes())
         stale_payload = json.dumps({
-            'id': 'stale-db-row', 'kind': 'note', 'source': 'notes/open.md',
-            'source_sha256': open_sha, 'revision': 1, 'text': 'Zirkon STALE_DB_CANARY',
-            'Visibility': 'private', 'visibility': 'internal', 'facts': {}, 'supersedes': [],
+            'id': 'stale-db-row', 'kind': 'note', 'source': 'notes/open.md', 'source_sha256': open_sha,
+            'revision': 1, 'text': 'Zirkon STALE_DB_CANARY', 'Visibility': 'private', 'visibility': 'internal',
+            'facts': {}, 'supersedes': [],
         })
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             db.execute("INSERT OR REPLACE INTO records VALUES ('stale-db-row', ?)", (stale_payload,))
             db.execute("INSERT OR REPLACE INTO markdown_sources VALUES ('stale-db-row', 'notes/stale-virtual.md')")
-            # Test _hidden_ref_sources on the stale row too.
             db.execute("INSERT OR REPLACE INTO records VALUES ('stale-ref', ?)", (stale_payload,))
             db.execute("INSERT OR REPLACE INTO markdown_sources VALUES ('stale-ref', 'notes/stale-ref.md')")
             db.commit()

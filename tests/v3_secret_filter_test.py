@@ -803,32 +803,24 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (form.format('[REDACTED]', '[REDACTED]') + url, 2))
 
     def test_curl_user_after_a_quoted_secret_is_masked(self):
-        sample_a = 'Synth3ticVal11aa'
-        sample_b = 'Synth3ticVal22bb'
-        sample_b_cf = 'Synth3tic\u200bVal22bb'
-        cred = 'admin:' + sample_b
-        cred_cf = 'admin:' + sample_b_cf
-        cases = (
-            (f'curl -H "X-Api-Key: {sample_a}" -u {cred} https://api.example.com', 2),
-            (f'curl -H "X-Api-Key: {sample_a}" --user "{cred}" https://api.example.com', 2),
-            (f'curl "https://api.example.com/?api_key={sample_a}" -u {cred}', 2),
-            (f'curl -d \'{{"api_key":"{sample_a}"}}\' -u {cred} https://api.example.com', 2),
-            (f'curl -H "X-Api-Key: {sample_a}"\u200b -u {cred_cf} https://api.example.com', 2),
-        )
-        for text, expected_count in cases:
+        a, b, b_cf = 'Synth3ticVal11aa', 'Synth3ticVal22bb', 'Synth3tic\u200bVal22bb'
+        cred, cred_cf = 'admin:' + b, 'admin:' + b_cf
+        for text in (
+            f'curl -H "X-Api-Key: {a}" -u {cred} https://api.example.com',
+            f'curl -H "X-Api-Key: {a}" --user "{cred}" https://api.example.com',
+            f'curl "https://api.example.com/?api_key={a}" -u {cred}',
+            f'curl -d \'{{"api_key":"{a}"}}\' -u {cred} https://api.example.com',
+            f'curl -H "X-Api-Key: {a}"\u200b -u {cred_cf} https://api.example.com',
+        ):
             with self.subTest(text=text):
                 filtered, count = redact(text, self.state)
-                self.assertEqual(count, expected_count, filtered)
-                self.assertNotIn(sample_b, filtered)
-                self.assertNotIn(sample_b_cf, filtered)
-                self.assertNotIn(sample_a, filtered)
-                self.assertNotIn('admin:', filtered)
+                self.assertEqual(count, 2, filtered)
+                for leaked in (b, b_cf, a, 'admin:'):
+                    self.assertNotIn(leaked, filtered)
                 self.assertEqual(redact(filtered, self.state), (filtered, 0))
-        # A placeholder -u value still stays text even when an earlier quoted header is masked.
-        placeholder = f'curl -H "X-Api-Key: {sample_a}" -u user:pass https://api.example.com'
-        filtered, count = redact(placeholder, self.state)
+        filtered, count = redact(f'curl -H "X-Api-Key: {a}" -u user:pass https://api.example.com', self.state)
         self.assertEqual(count, 1)
-        self.assertNotIn(sample_a, filtered)
+        self.assertNotIn(a, filtered)
         self.assertIn('-u user:pass', filtered)
 
     def test_escaped_label_boundaries_keep_unicode_names_and_prefixes(self):
@@ -859,10 +851,8 @@ class SecretFilterTest(unittest.TestCase):
 
     def test_pascalcase_and_acronym_credential_keys_are_masked(self):
         for text, secret in (
-                ('DbPassword = "MySecretPass123"', 'MySecretPass123'),
-                ('DBPassword = "MySecretPass123"', 'MySecretPass123'),
-                ('AuthToken: MySecretToken123', 'MySecretToken123'),
-                ('JWTSecret: MySuperSecretKey123', 'MySuperSecretKey123'),
+                ('DbPassword = "MySecretPass123"', 'MySecretPass123'), ('DBPassword = "MySecretPass123"', 'MySecretPass123'),
+                ('AuthToken: MySecretToken123', 'MySecretToken123'), ('JWTSecret: MySuperSecretKey123', 'MySuperSecretKey123'),
                 ('{"RootPassword": "MySecretPass123", "JwtSecret": "MySuperSecretKey123"}', 'MySecretPass123'),
                 ('<DbPassword>MySecretPass123</DbPassword>', 'MySecretPass123'),
                 ('<DBPassword>MySecretPass123</DBPassword>', 'MySecretPass123'),
@@ -877,21 +867,14 @@ class SecretFilterTest(unittest.TestCase):
                 masked, count = redact(text, self.state)
                 self.assertGreaterEqual(count, 1, masked)
                 self.assertNotIn(secret, masked)
-        self.assertEqual(redact('<DbPassword>MySecretPass123</DbPassword>', self.state),
-                         ('<DbPassword>[REDACTED]</DbPassword>', 1))
-        self.assertEqual(redact('<DBPassword>MySecretPass123</DBPassword>', self.state),
-                         ('<DBPassword>[REDACTED]</DBPassword>', 1))
+        self.assertEqual(redact('<DbPassword>MySecretPass123</DbPassword>', self.state), ('<DbPassword>[REDACTED]</DbPassword>', 1))
+        self.assertEqual(redact('<DBPassword>MySecretPass123</DBPassword>', self.state), ('<DBPassword>[REDACTED]</DBPassword>', 1))
         self.assertEqual(secret_field({'DbPassword': 'MySecretPass123'}, self.state, ''), 'DbPassword')
         for text in (
-                'DBPASSWORD = "MySecretPass123"',
-                'MYSECRET = "MySecretPass123"',
-                'NOTOKENS: Synth3ticValue99xyz',
-                'PadToken: Synth3ticValue99xyz',
-                'PasswordHash: sha256value12345',
-                'ByPass = "MySecretPass123"',
-                '<DBPASSWORD>MySecretPass123</DBPASSWORD>',
-                # Screens, components and classes are called so in the notes of a developer.
-                'ResetPassword: kullanıcı mail ile sıfırlar', "ForgotPassword: component'i login ekranında", 'AppSecret: panelden alınır',
+                'DBPASSWORD = "MySecretPass123"', 'MYSECRET = "MySecretPass123"', 'NOTOKENS: Synth3ticValue99xyz',
+                'PadToken: Synth3ticValue99xyz', 'PasswordHash: sha256value12345', 'ByPass = "MySecretPass123"',
+                '<DBPASSWORD>MySecretPass123</DBPASSWORD>', 'ResetPassword: kullanıcı mail ile sıfırlar',
+                "ForgotPassword: component'i login ekranında", 'AppSecret: panelden alınır',
                 'CancellationToken: asenkron işi durdurur', 'MaxToken: 12500000', 'ResetPassword: https://example.com/reset2',
                 "ResetPassword => navigate('/reset')", 'class ResetPassword: BaseView', 'string ResetPassword = string.Empty;',
                 'var CancellationToken = tokenSource.Token;', 'DesignToken: colors.primary.500', 'OldPassword: varchar(255)',
@@ -902,10 +885,8 @@ class SecretFilterTest(unittest.TestCase):
 
     def test_underscore_prefixed_pascal_and_acronym_credentials_are_redacted(self):
         for text, secret in (
-                ('_DbPassword=MySecretPass123', 'MySecretPass123'),
-                ('_DBPassword=MySecretPass123', 'MySecretPass123'),
-                ('_JWTSecret=MySecretPass123', 'MySecretPass123'),
-                ('_RootPassword=MySecretPass123', 'MySecretPass123'),
+                ('_DbPassword=MySecretPass123', 'MySecretPass123'), ('_DBPassword=MySecretPass123', 'MySecretPass123'),
+                ('_JWTSecret=MySecretPass123', 'MySecretPass123'), ('_RootPassword=MySecretPass123', 'MySecretPass123'),
                 ('_authToken=MySecretPass123', 'MySecretPass123')):
             with self.subTest(positive=text):
                 masked, count = redact(text, self.state)

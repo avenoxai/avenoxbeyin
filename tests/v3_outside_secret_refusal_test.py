@@ -94,11 +94,11 @@ class OutsideSecretRefusalTest(unittest.TestCase):
     def assert_refused(self, field, *args, payload=None, env=None):
         before = tree(self.vault), tree(self.state)
         code, result, err = self.run_cli(self.repo, *args, payload=payload, env=env)
-        self.assertEqual(code, 1, (result, err))
-        self.assertEqual(result.get('error'), 'OutsideSecretRefused', result)
+        self.assertEqual((code, result.get('error')), (1, 'OutsideSecretRefused'), (result, err))
         self.assertIn('refused: ' + field + ' holds', result['message'])
-        self.assertNotIn(KEY, json.dumps(result))
-        self.assertNotIn('Synthetic0nlyValue', json.dumps(result))
+        dumped = json.dumps(result)
+        self.assertNotIn(KEY, dumped)
+        self.assertNotIn('Synthetic0nlyValue', dumped)
         self.assertEqual((tree(self.vault), tree(self.state)), before)
 
     def assert_written(self, cwd, *args, payload=None):
@@ -114,37 +114,33 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                       done.stdout.decode('utf-8'))
 
     def test_journey_publication_outside_accepts_no_free_text_or_secret(self):
-        code, result, _ = self.run_cli(self.repo, 'journey', '--write', KEY)
-        self.assertNotEqual(code, 0)
+        self.assertNotEqual(self.run_cli(self.repo, 'journey', '--write', KEY)[0], 0)
         self.assertFalse((self.vault / 'knowledge/v3/journey.md').exists())
         code, result, err = self.run_cli(self.repo, 'journey', '--write', payload={'text': KEY})
-        self.assertEqual(code, 0, (result, err))
-        self.assertEqual(result['publication']['status'], 'ok')
+        self.assertEqual((code, result['publication']['status']), (0, 'ok'), (result, err))
         for name in ('journey.md', 'MOC.md'):
             text = (self.vault / 'knowledge/v3' / name).read_text(encoding='utf-8')
-            for secret in (KEY, ENV_LINE):
-                self.assertNotIn(secret, text)
+            self.assertNotIn(KEY, text)
+            self.assertNotIn(ENV_LINE, text)
             self.assertIn('visibility: private', text)
 
     def test_human_output_names_the_field(self):
         done = run_here(self.vault / 'beyin.py', ['note-create', '--human'], self.repo, self.env,
                         payload={'source': 'notes/outside-human.md', 'text': 'Deploy ' + KEY})
-        self.assertEqual(done.returncode, 1)
         output = (done.stdout + done.stderr).decode('utf-8')
+        self.assertEqual(done.returncode, 1)
         self.assertIn('text', output)
         self.assertNotIn(KEY, output)
         self.assertFalse((self.vault / 'notes/outside-human.md').exists())
 
-    # note-create -----------------------------------------------------------------------
     def test_note_create_with_a_key_is_refused_from_outside(self):
-        self.assert_refused('text', 'note-create', payload={
-            'source': 'notes/outside-body.md', 'text': 'Deploy notu: ' + KEY})
-        self.assert_refused('metadata.tags[0]', 'note-create', payload={
-            'source': 'notes/outside-tag.md', 'text': 'Temiz govde.', 'metadata': {'tags': [KEY]}})
-        self.assert_refused('metadata.title', 'note-create', payload={
-            'source': 'notes/outside-title.md', 'text': 'Temiz govde.', 'metadata': {'title': 'Kur ' + KEY}})
-        self.assert_refused('text', 'note-create', payload={
-            'source': 'notes/outside-env.md', 'text': 'Ortam:\n' + ENV_LINE + '\n'})
+        for field, payload in (
+            ('text', {'source': 'notes/outside-body.md', 'text': 'Deploy notu: ' + KEY}),
+            ('metadata.tags[0]', {'source': 'notes/outside-tag.md', 'text': 'Temiz govde.', 'metadata': {'tags': [KEY]}}),
+            ('metadata.title', {'source': 'notes/outside-title.md', 'text': 'Temiz govde.', 'metadata': {'title': 'Kur ' + KEY}}),
+            ('text', {'source': 'notes/outside-env.md', 'text': 'Ortam:\n' + ENV_LINE + '\n'}),
+        ):
+            self.assert_refused(field, 'note-create', payload=payload)
 
     def test_note_create_from_inside_keeps_the_key_as_before(self):
         for cwd, source in ((self.vault, 'notes/inside.md'), (self.vault / 'notes', 'notes/inside-sub.md')):
@@ -633,22 +629,20 @@ class FirstCommandTest(unittest.TestCase):
     """The check needs no index: the first command after install is refused just the same."""
 
     def test_refused_before_any_index_exists(self):
-        with ScratchDirectory() as tmp:
-            root = Path(tmp).resolve()
-            vault, state, repo = root / 'vault', root / 'state', root / 'repo'
-            vault.mkdir()
-            repo.mkdir()
-            env = isolated_env(root / 'home')
-            self.assertEqual(install_here(vault, state, env).returncode, 0)
-            before = tree(vault), tree(state)
-            done = run_here(vault / 'beyin.py', ['mutation-queue', '--enqueue'], repo, env, payload={
-                'action': 'note_create', 'source': 'notes/first.md', 'payload': {'text': 'Ilk ' + KEY}})
-            self.assertEqual(done.returncode, 1, done.stdout)
-            self.assertIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
-            done = run_here(vault / 'beyin.py', ['note-create'], repo, env, payload={
-                'source': 'notes/first.md', 'text': 'Ilk ' + KEY})
-            self.assertEqual(done.returncode, 1, done.stdout)
-            self.assertEqual((tree(vault), tree(state)), before)
+        root = Path(self.enterContext(ScratchDirectory())).resolve()
+        vault, state, repo = root / 'vault', root / 'state', root / 'repo'
+        vault.mkdir()
+        repo.mkdir()
+        env = isolated_env(root / 'home')
+        self.assertEqual(install_here(vault, state, env).returncode, 0)
+        before = tree(vault), tree(state)
+        done = run_here(vault / 'beyin.py', ['mutation-queue', '--enqueue'], repo, env, payload={
+            'action': 'note_create', 'source': 'notes/first.md', 'payload': {'text': 'Ilk ' + KEY}})
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
+        done = run_here(vault / 'beyin.py', ['note-create'], repo, env, payload={
+            'source': 'notes/first.md', 'text': 'Ilk ' + KEY})
+        self.assertEqual((done.returncode, (tree(vault), tree(state))), (1, before), done.stdout)
 
 
 class PartialRuntimeTest(unittest.TestCase):
@@ -657,37 +651,34 @@ class PartialRuntimeTest(unittest.TestCase):
 
     def test_missing_detector_refuses_outside_and_leaves_inside_as_before(self):
         import shutil
-        with ScratchDirectory() as tmp:
-            root = Path(tmp).resolve()
-            vault, state, repo, scripts = root / 'vault', root / 'state', root / 'repo', root / 'only-cli'
-            for folder in (vault, repo, scripts):
-                folder.mkdir()
-            shutil.copyfile(ROOT / 'scripts/beyin_v3.py', scripts / 'beyin_v3_cli.py')
-            env = isolated_env(root / 'home')
-            request = {'source': 'notes/partial.md', 'text': 'Temiz metin.'}
-            args = ['--vault', vault, '--state', state, 'note-create']
-            done = run_here(scripts / 'beyin_v3_cli.py', args, repo, env, payload=request)
-            self.assertEqual(done.returncode, 1)
-            error = json.loads(done.stderr.decode('utf-8'))
-            self.assertEqual(error['error'], 'OutsideSecretRefused')
-            self.assertIn('beyin_v3_secrets.py) is missing', error['message'])
-            # Inside the vault the check does not run: the command fails as it always did here.
-            done = run_here(scripts / 'beyin_v3_cli.py', args, vault, env, payload=request)
-            self.assertEqual(done.returncode, 1)
-            self.assertNotIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
-            self.assertFalse((vault / 'notes/partial.md').exists())
-            self.assertFalse(state.exists())
-            for argv, payload, stream in (
-                    (['note-edit'], {'source': 'notes/partial.md', 'expected_sha256': None, 'content': 'x'}, 'stdout'),
-                    (['receipt', '--event-id', 'partial-r1', '--summary', 'Temiz.', '--ref', 'notes/a.md'], None, 'stderr')):
-                with self.subTest(command=argv[0]):
-                    done = run_here(scripts / 'beyin_v3_cli.py', ['--vault', vault, '--state', state, *argv],
-                                    repo, env, payload=payload)
-                    self.assertEqual(done.returncode, 1)
-                    error = json.loads(getattr(done, stream).decode('utf-8'))
-                    self.assertEqual(error['error'], 'OutsideSecretRefused', error)
-                    self.assertIn('is missing', error['message'])
-            self.assertFalse(state.exists())
+        root = Path(self.enterContext(ScratchDirectory())).resolve()
+        vault, state, repo, scripts = root / 'vault', root / 'state', root / 'repo', root / 'only-cli'
+        for folder in (vault, repo, scripts):
+            folder.mkdir()
+        shutil.copyfile(ROOT / 'scripts/beyin_v3.py', scripts / 'beyin_v3_cli.py')
+        env = isolated_env(root / 'home')
+        request = {'source': 'notes/partial.md', 'text': 'Temiz metin.'}
+        args = ['--vault', vault, '--state', state, 'note-create']
+        done = run_here(scripts / 'beyin_v3_cli.py', args, repo, env, payload=request)
+        error = json.loads(done.stderr.decode('utf-8'))
+        self.assertEqual((done.returncode, error['error']), (1, 'OutsideSecretRefused'))
+        self.assertIn('beyin_v3_secrets.py) is missing', error['message'])
+        # Inside the vault the check does not run: the command fails as it always did here.
+        done = run_here(scripts / 'beyin_v3_cli.py', args, vault, env, payload=request)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
+        self.assertFalse((vault / 'notes/partial.md').exists())
+        self.assertFalse(state.exists())
+        for argv, payload, stream in (
+                (['note-edit'], {'source': 'notes/partial.md', 'expected_sha256': None, 'content': 'x'}, 'stdout'),
+                (['receipt', '--event-id', 'partial-r1', '--summary', 'Temiz.', '--ref', 'notes/a.md'], None, 'stderr')):
+            with self.subTest(command=argv[0]):
+                done = run_here(scripts / 'beyin_v3_cli.py', ['--vault', vault, '--state', state, *argv],
+                                repo, env, payload=payload)
+                error = json.loads(getattr(done, stream).decode('utf-8'))
+                self.assertEqual((done.returncode, error['error']), (1, 'OutsideSecretRefused'), error)
+                self.assertIn('is missing', error['message'])
+        self.assertFalse(state.exists())
 
 
 class DecisionTest(unittest.TestCase):
