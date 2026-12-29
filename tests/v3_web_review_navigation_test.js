@@ -14,7 +14,7 @@ class Element {
     this.classList = { add() {} };
   }
   get firstChild() { return this.children[0]; }
-  append(child) { this.children.push(child); }
+  append(...children) { this.children.push(...children.filter(c => c != null && c !== false)); }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute() {}
   addEventListener(name, handler) { this.events.set(name, handler); }
@@ -42,7 +42,7 @@ const pending = [];
 const fetch = url => url === './api/durum'
   ? Promise.resolve({ ok: true, json: async () => ({ kasa: 'sentetik' }) })
   : new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
-vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch });
+vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout() {} });
 document.DOMContentLoaded();
 
 function navigate(hash) {
@@ -138,6 +138,53 @@ async function test() {
   assert.match(chips, /Gelen/);
   assert.doesNotMatch(chips, /\bactive\b/);
   assert.doesNotMatch(chips, /\binbox\b/);
+
+  // Other views also ignore stale or abandoned responses instead of duplicating rows or overwriting fresh data.
+  for (const [hash, path, boxId, fresh, stale, keepRe, dropRe] of [
+    ['#envanter', './api/envanter', 'envanter-kategoriler',
+      { kategoriler: { Hafıza: [{ grup: 'C', ad: 'Core.md', yol: '/c/Core.md', bilgi: 'yeni' }] }, gizlenen: 0 },
+      { kategoriler: { Hafıza: [{ grup: 'C', ad: 'Eski.md', yol: '/c/Eski.md', bilgi: 'eski' }] }, gizlenen: 2 },
+      /Core\.md/, /Eski\.md|gösterilmiyor/],
+    ['#makbuzlar', './api/makbuzlar', 'makbuz-listesi',
+      { gun: 14, toplam: 1, makbuzlar: [{ zaman: '', ozet: 'Güncel özet', kaynaklar: [] }] },
+      { gun: 14, toplam: 1, makbuzlar: [{ zaman: '', ozet: 'Bayat özet', kaynaklar: [] }] },
+      /Güncel özet/, /Bayat özet/],
+    ['#hafiza', './api/hafiza', 'hafiza-listesi',
+      { durum: 'ok', dizin: 'C', dosyalar: [{ ad: 'Threads.md', karakter: 100, sinir: 8000, durum: 'within_limit' }] },
+      { durum: 'ok', dizin: 'C', dosyalar: [{ ad: 'Eski.md', karakter: 999, sinir: 8000, durum: 'planned' }] },
+      /Threads\.md/, /Eski\.md/],
+    ['#kullanim', './api/kullanim', 'kullanim-kurulum',
+      { kurulu: false, hedef: '/guncel-panel' },
+      { kurulu: false, hedef: '/bayat-panel' },
+      /\/guncel-panel/, /\/bayat-panel/],
+  ]) {
+    navigate(hash);
+    const oldReq = next(path);
+    navigate('#arama');
+    navigate(hash);
+    respond(next(path), fresh);
+    await flush();
+    respond(oldReq, stale);
+    await flush();
+    const box = get(boxId);
+    assert.match(box.text(), keepRe, hash + ' lost fresh data');
+    assert.doesNotMatch(box.text(), dropRe, hash + ' rendered stale data');
+    assert.equal(box.children.length, hash === '#kullanim' ? 2 : 1, hash + ' duplicated children');
+  }
+
+  // Navigating away before a failing inventory/usage request settles does not toast an obsolete error,
+  // while an error on the active tab still notifies the user.
+  get('bildirim').children.length = 0;
+  navigate('#envanter');
+  const staleFail = next('./api/envanter');
+  navigate('#arama');
+  staleFail.reject(new Error('Bayat envanter hatası'));
+  await flush();
+  assert.equal(get('bildirim').children.length, 0, 'abandoned view error raised a toast');
+  navigate('#envanter');
+  next('./api/envanter').reject(new Error('Güncel envanter hatası'));
+  await flush();
+  assert.match(get('bildirim').text(), /Güncel envanter hatası/);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });
