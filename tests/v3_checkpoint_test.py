@@ -60,6 +60,20 @@ class CheckpointTest(CheckpointFixture):
         self.assertEqual(self.save(request, session=session)["steps"]["card"], "written")
         return self.card_text()
 
+    def test_preview_reads_the_same_goal_as_save_with_a_raw_session(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        from beyin_v3_writelog import session_key
+        raw = 'autumn-schedule'
+        goal_setting(self.state, 'on')
+        session_goal(self.sync.store, 'claude', session_key(raw, self.vault), 'Planı güncelle')
+        request = {'card': {'label': 'Takvim', 'include_goal': True, 'body': 'Tarih belirlendi.'}}
+        before = self.card_text()
+        preview = self.preview(request, harness='claude', session=raw)
+        self.assertEqual(self.card_text(), before)
+        saved = self.save(request, 'claude', raw)
+        self.assertIn('Planı güncelle', self.card_text())
+        self.assertEqual(preview.get('goal'), saved['goal'])
+
     def test_local_goal_is_filtered_once_and_shared_only_on_request(self):
         from beyin_v3_checkpoint import goal_setting, session_goal
         key = 'a' * 24
