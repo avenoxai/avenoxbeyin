@@ -191,6 +191,18 @@ class HomepageTest(Applications):
         self.assertEqual(self.values()['adres'], 'B Blok')
         self.assertIn('-->A Blok<!--', self.home.read_text(encoding='utf-8'))
 
+    def test_an_edit_on_the_second_page_reaches_the_first_in_one_sync(self):
+        other = self.vault / 'notes/Takvim.md'
+        self.create(self.request([selection('notes/aksam.md', 'gorusme')], source='notes/Takvim.md'))
+        raw = other.read_text(encoding='utf-8')
+        other.write_text(raw.replace('-->12 Kasım<!--', '-->15 Kasım<!--'), encoding='utf-8')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(self.values()['gorusme'], '15 Kasım')
+        self.assertIn('-->15 Kasım<!--', self.home.read_text(encoding='utf-8'))
+        self.assertEqual(report['conflicts'], [])
+        self.assertEqual(report['warnings'], [])
+        self.assert_replay()
+
     def test_the_same_value_on_both_sides_settles_the_row_whatever_its_type(self):
         cases = ((None, 'null', '5', 5), (None, 'null', 'true', True), (15, '15', '15.5', 15.5), (15, '15', '15,5', '15,5'),
                  (15, '15', '18.501', 18.501), (15, '15', '-18.501', -18.501), (15, '15', '18.501', '18.501'),
