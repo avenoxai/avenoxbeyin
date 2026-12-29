@@ -120,6 +120,17 @@ class TopicTest(CompanionCase):
                     self.assertEqual(len(topics), expected)
                     self.assertNotIn('detail', str(topics))
 
+    def test_a_fence_behind_a_line_separator_hides_no_topic_and_no_rule(self):
+        # As in the opening: a code block opens only at a real line break.
+        for newline in ('\n', '\r\n'):
+            for separator in ('\u2028', '\x0c', '\x85'):
+                with self.subTest(newline=newline, separator=separator):
+                    self.assertEqual(self.open_counts(
+                        f'## Active Threads\n### Pompa\n- vana{separator}```\n\n### Kira\nDekont.\n'.replace('\n', newline)),
+                        (2, 2))
+                    self.note(self.folder / 'Kurallar.md', f'- bir{separator}```\n- iki\n- üç\n'.replace('\n', newline))
+                    self.assertEqual(self.summary()['rules_count'], 3)
+
     def test_fences_and_closed_sections_hold_no_topics(self):
         report = self.topics('# Threads\n## Açık konular\n### Real 2026-09-01\n'
                              '```md\n### Fake 2026-10-12\n## Closed Threads\n```\n'

@@ -358,9 +358,9 @@ def _grows_by_design(relative, text):
 
 
 def _excluded(relative, companions):
-    from beyin_v3_source_paths import scan_skips_file  # AGENTS.md and the like are no notes
+    from beyin_v3_source_paths import scan_skips_file, stamped_copy  # AGENTS.md and the like are no notes
     *folders, name = _nfc(relative).replace('\\', '/').split('/')
-    return (scan_skips_file(name) or name in companions or
+    return (scan_skips_file(name) or stamped_copy(name) or name in companions or
             SKILL_OR_INDEX.search(name) or
             any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
                 SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
@@ -448,6 +448,9 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     """
     vault = Path(vault).resolve()
     from beyin_v3_companion import enabled
+    import beyin_v3_sync
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
@@ -457,8 +460,8 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             truncated = True
             break
         top = directory == str(vault)
-        if not top and ('.git' in folders or '.git' in files):
-            folders[:] = []  # a nested repository is code, not notes
+        if not top and ('.git' in folders or '.git' in files or captured(directory)):
+            folders[:] = []  # a nested repository is code, and a file captured by Yakala is as private as its card
             continue
         inside = '' if top else Path(directory).relative_to(vault).as_posix() + '/'
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
@@ -735,6 +738,7 @@ def closed_tasks(vault, days=30, limit=20, now=None, state=None):
     A report, not a move. A private task is counted (`closed_private_count`), never named.
     """
     from beyin_v3 import CLOSED_TASK_STATUSES, _status_word
+    from beyin_v3_source_paths import stamped_copy
     from beyin_v3_sync import parse
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
@@ -746,7 +750,7 @@ def closed_tasks(vault, days=30, limit=20, now=None, state=None):
     skipped = _index_excluded(state, vault)
     for path in _markdown_files(folder):
         source = path.relative_to(vault).as_posix()
-        if skipped(source):
+        if skipped(source) or stamped_copy(path.name):
             continue
         try:
             modified = path.stat().st_mtime

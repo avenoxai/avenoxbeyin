@@ -692,6 +692,16 @@ def _is_open_task(record):
     return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
 
 
+_TEMPLATE_FOLDER = _pattern(r'[\W\d_]*(?:templates?|sablon(?:lar)?)')
+
+
+def is_task_form(record):
+    """`📋 Templates/Görev.md` is copied for each new task and is no open work itself. A task there with a day is."""
+    folder, slash, _ = str(record.get("source") or "").partition("/")
+    return bool(slash and _is_task(record) and _TEMPLATE_FOLDER.fullmatch(sensitive_fold(folder))
+                and not iso_date_text(record.get("due_at") or record.get("due")))
+
+
 def is_due_task(record, today=None):
     if not _is_open_task(record):
         return False
@@ -1053,6 +1063,8 @@ _VOWEL_LOSS = {
     "ismi": "isim", "ismin": "isim", "isme": "isim", "akli": "akil", "aklin": "akil",
     "akla": "akil", "agzi": "agiz", "agzin": "agiz", "agza": "agiz", "oglu": "ogul",
     "oglun": "ogul", "omru": "omur", "omrun": "omur", "emri": "emir", "emrin": "emir",
+    "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
+    "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
 }
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
@@ -1872,6 +1884,20 @@ def stored_record(payload):
     return record
 
 
+def _stored_spelling(root, relative):
+    """`relative` as the disk spells it. A name from macOS can hold `ş` as two characters; a person or an agent
+    types one, and only macOS opens the file for both. Unchanged when there is no such name, or two that look the same."""
+    found = root
+    try:
+        for part in relative.split("/"):
+            form = unicodedata.normalize("NFC", part)
+            name, = (name for name in os.listdir(found) if unicodedata.normalize("NFC", name) == form)
+            found = found / name
+    except (OSError, ValueError):
+        return relative
+    return found.relative_to(root).as_posix()
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2019,8 +2045,8 @@ class MemoryStore:
             return record
         return screen
 
-    def _source(self, value, *, _resolved=None):
-        """The canonical vault-relative name."""
+    def _source(self, value, *, _resolved=None, _indexed=False):
+        """The canonical vault-relative name. `_indexed`: it comes from the index, which already spells it as the disk does."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
         # Canonical POSIX paths can skip parsing. Always verify the target below.
@@ -2046,6 +2072,8 @@ class MemoryStore:
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
+            if not (_indexed or relative.isascii()) and (stored := _stored_spelling(self.vault_root, relative)) != relative:
+                return self._source(stored)
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
@@ -2205,19 +2233,28 @@ class MemoryStore:
     def _hidden_since(self, source, allowed):
         """An unreadable or duplicate-id source may have become private since the last indexed snapshot."""
         from beyin_v3_sync import _marks_private, note_text, raw_header_hides
-        try:
-            raw = (self.vault_root / self._source(source)).read_bytes()
-        except (ValueError, OSError):
-            return self._in_sensitive_folder(source)  # moved there; a deleted note keeps its audit trail
-        return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
 
-    def _in_sensitive_folder(self, source):
+        def hides(path):
+            raw = Path(path).read_bytes()
+            return raw_header_hides(raw, allowed, trust=True) or _marks_private(note_text(raw))
+        try:
+            return hides(self.vault_root / self._source(source))
+        except (ValueError, OSError):
+            return self._moved_out_of_sight(source, hides)  # a deleted note keeps its audit trail
+
+    def _moved_out_of_sight(self, source, hides):
+        """The file now lies in a sensitive folder, or somewhere else with a header that hides it."""
         from beyin_v3_source_paths import EXCLUDED_DIRS
         name = posixpath.basename(source)
         for folder, folders, files in os.walk(self.vault_root):
             folders[:] = [f for f in folders if not f.startswith(".") and f.casefold() not in EXCLUDED_DIRS]
-            if name in files and sensitive_source(os.path.join(os.path.relpath(folder, self.vault_root), name)):
-                return True
+            if name in files:
+                moved = os.path.join(folder, name)
+                try:
+                    if sensitive_source(os.path.relpath(moved, self.vault_root)) or hides(moved):
+                        return True
+                except OSError:
+                    return True
         return False
 
     def submit_receipt(self, event_id, summary, refs, harness, links=None):
@@ -2268,7 +2305,8 @@ class MemoryStore:
         records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
         records = [r for r in records if r.get("id")]  # an odd row costs only itself
         superseded = self._superseded_ids(records)
-        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+        records = [r for r in records if r["id"] not in superseded and not is_task_form(r) and (
+            _status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
         due = [r for r in records if is_due_task(r, today)]
@@ -2496,7 +2534,7 @@ class MemoryStore:
                     continue
             try:
                 source = record["source"]
-                self._source(source)
+                self._source(source, _indexed=True)
                 check_link(source)
                 path = self.vault_root / source
                 if remaining is None:
@@ -2729,7 +2767,7 @@ _TAG_LINE = _pattern(r"#[^\s#]+(?:\s+#[^\s#]+)*")
 
 def _naming_lines(text):
     """Stripped lines of a note body that can name it: not blank, not only tags."""
-    for line in text.splitlines():
+    for line in text.removeprefix('\ufeff').splitlines():  # a note without a header keeps the BOM of its file
         line = line.strip()
         if line and not _TAG_LINE.fullmatch(line):
             yield line
