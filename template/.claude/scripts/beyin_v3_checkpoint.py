@@ -725,7 +725,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
     log_key = session if write_session is ... else write_session
     try:
-        if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
+        if log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
             log_key = session_key(log_key, vault)
     except Exception:
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
