@@ -33,7 +33,7 @@ RISK = re.compile(
     r"(?i)(?:\b(?:api[-_ ]?key|password|anahtarım|parola|şifre|secret|token|"
     r"cookie|authorization|bearer|private key|erişim anahtarı)\b|"
     r"-----BEGIN [^-]*KEY-----|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{8,}|"
-    r"[\w.+-]{1,96}@[\w.-]{1,255}\.\w+|\b(?:\+?90|0)(?:[ ().-]*\d){10}\b|"
+    r"[\w.+-]{1,96}@[\w.-]{1,255}\.\w+|\bTR[ \t]*\d{2}(?:[ \t]*\d){22}\b|\b(?:\+?90|0)(?:[ ().-]*\d){10}\b|"
     r"(?:https?|file|ftp)://|[A-Za-z]:[/\\]|\\\\[\w.-]+\\|/(?:Users|home|root)/|"
     r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\[REDACTED\]|\[gizlendi\])")
 ID = re.compile(r"[0-9a-f]{64}")
