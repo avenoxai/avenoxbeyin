@@ -1029,6 +1029,11 @@ _VOWEL_LOSS = {
     "izni": "izin", "iznin": "izin", "iznim": "izin", "izne": "izin", "hacm": "hacim", "nakl": "nakil",
     "vakf": "vakif", "kesf": "kesif", "omzu": "omuz", "omzun": "omuz", "omzum": "omuz", "omza": "omuz",
 }
+# A t that softens before a vowel suffix (kağıdı → kagid → kagit). A list and not a rule, because a past tense
+# ends in d too: denedi is not denetim (#209). Words that read two ways stay out: derdi (also "used to say"),
+# kurdu (also "set up"), kanadı (also "bled") and yoğurdu (also "kneaded").
+_SOFTENED_T = frozenset(("kagid kilid sened aded armud simid gecid maksad yurd umud umid cild vucud taahhud "
+                         "mevcud").split())
 # Only the suffix distinguishes devri from devre and devrim.
 _VOWEL_LOSS_AFTER = {
     "devr": ("devir", frozenset(("i", "in", "iniz"))),
@@ -1117,6 +1122,8 @@ def _stem(word):
         else:
             break
     word = _VOWEL_LOSS.get(word, word)
+    if word in _SOFTENED_T:
+        word = word[:-1] + "t"
     if word in _VOWEL_LOSS_AFTER and last in _VOWEL_LOSS_AFTER[word][1]:
         word = _VOWEL_LOSS_AFTER[word][0]
     # Reverse consonant softening on both sides. Leave d alone for past tense stems.
