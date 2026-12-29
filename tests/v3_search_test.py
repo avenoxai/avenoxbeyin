@@ -468,6 +468,13 @@ class SearchTest(unittest.TestCase):
         self.assertLessEqual(found.count("Araba bakımı"), 1)
         self.assertFalse(found.startswith("eski ayar"), found[:80])
 
+    def test_a_passage_does_not_repeat_comments_from_its_heading(self):
+        title = "# Etkinlik <!-- Eski yer: Urla -->\n\n## Bilet %%iptal edildi%% Bilgisi\n\n"
+        self.write("sergi.md", title + LONG + "\n\nZirkon sergisi bu yıl Foça'da.\n\n" + LONG)
+        excerpt = self.store.retrieve("Zirkon sergisi nerede", strict=True)["records"][0]["text"]
+        self.assertEqual(excerpt.splitlines()[0], "Etkinlik > Bilet Bilgisi")
+        self.assertIn("Foça", excerpt)
+
     def test_a_release_that_knows_no_index_writes_and_the_index_follows(self):
         self.assertEqual(self.ids("kombi bakımı ne zamandı"), ["a"])
         self.write("d.md", "Kombi bakımı için yedek parça listesi: conta, sensör.")  # every release writes the event

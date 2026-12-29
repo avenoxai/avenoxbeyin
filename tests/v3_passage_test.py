@@ -116,6 +116,13 @@ class SplitTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(passage.split_blocks(f'{line}\n\n## Sonra\n\nson\n')[-1][0], 'Sonra')
 
+    def test_commented_heading_keeps_offsets_and_closes_the_previous_section(self):
+        text = '\ufeff# Proje\r\n## Plan <!-- taslak --> araçları\r\nİlk adım.\r\n## %%eski%%\r\nİkinci adım.'
+        self.assertEqual([(head, text[a:b]) for head, a, b in passage.split_blocks(text)],
+                         [('Proje > Plan araçları', 'İlk adım.'), ('Proje', 'İkinci adım.')])
+        literal = '`%%örnek%%`'
+        self.assertEqual(passage.split_blocks(f'# {literal} <!-- not -->\nGövde.')[0][0], literal)
+
     def test_an_unclosed_comment_does_not_end_on_a_mark_in_a_diagram(self):
         for opener, mark in (('%% not: şemayı güncelle', '%% düğüm'), ('<!-- sonra bak', 'A-->B')):
             for diagram in (f'```mermaid\n{mark}\n```', f'- ```mermaid\n  {mark}\n  ```', f'> ```mermaid\n> {mark}\n> ```'):

@@ -256,10 +256,13 @@ _SENTENCE = _pattern(r"[.!?…][\"')\]]*\s+")
 
 
 def _heading(bare, shown=None):
-    match = _HEADING.match(bare if shown is None else shown)
+    line = bare if shown is None else shown
+    match = _HEADING.match(line)
     if not match:
         return None
-    title = bare[match.end():].strip(" \t")
+    title = line[match.end():].strip(" \t")
+    if "\0" in title:  # visible_lines masked the comments, not inline code
+        title = " ".join(part.strip(" \t") for part in re.split(r"\0+", title) if part.strip(" \t"))
     body = title.rstrip("#")
     if body != title and body[-1:] in (" ", "\t"):  # a closing sequence needs a space before it
         title = body.rstrip(" \t")
@@ -460,7 +463,8 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
                 level, title = heading
                 while heads and heads[-1][0] >= level:
                     heads.pop()
-                heads.append((level, title[:HEAD_TITLE_CHARS].rstrip()))
+                if title:
+                    heads.append((level, title[:HEAD_TITLE_CHARS].rstrip()))
         else:
             if start is None:
                 start = offset
