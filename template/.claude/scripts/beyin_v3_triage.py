@@ -590,19 +590,15 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
 
 def _active_thread_count(lines):
-    """Prefer active ## sections. Without one, count headings until the first closed section."""
+    """Prefer active ## sections. Without one, count everything outside the closed sections."""
     words = [_heading_word(line.strip()[2:]) if re.match(r'\s*##\s+\S', line) else None for line in lines]
-    if 'active' in words:
-        active, inside = [], False
-        for line, word in zip(lines, words):
-            if word is not None:
-                inside = word == 'active'
-            elif inside:
-                active.append(line)
-    else:
-        end = next((index for index, word in enumerate(words)
-                    if word and word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))), len(lines))
-        active = lines[:end]
+    named = 'active' in words
+    active, inside = [], not named
+    for line, word in zip(lines, words):
+        if word is not None:
+            inside = word == 'active' if named else not word.startswith(('closed', 'kapan', 'kapal', 'onceki', 'arsiv'))
+        elif inside:
+            active.append(line)
     active_text = '\n'.join(active)
     titles = re.findall(r'(?m)^###[ \t]+(\S.*?)[ \t]*$', active_text)
     if not all(map(_carried, titles)):
