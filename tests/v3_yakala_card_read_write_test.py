@@ -98,7 +98,7 @@ class YakalaCardReadWriteTest(YakalaCase):
         second = yakala.capture(self.vault, text='ikinci kart', why='deneme', state=self.state)
         return sorted([self.vault / first['path'], self.vault / second['path']])
 
-    def run_queue(self, during_first_extract=None):
+    def run_queue(self, during_first_extract=None, retry=False):
         real, calls = yakala.extract, []
         def extract(vault, card, *args, **kwargs):
             calls.append(card['id'])
@@ -106,7 +106,25 @@ class YakalaCardReadWriteTest(YakalaCase):
                 during_first_extract()  # a sync lands while the queue is busy with this card
             return real(vault, card, *args, **kwargs)
         with patch.object(yakala, 'extract', extract), patch.object(yakala, 'tools', lambda: {}):
-            return yakala.process(self.vault, state=self.state)
+            return yakala.process(self.vault, state=self.state, retry=retry)
+
+    def test_queue_does_not_reopen_a_card_finished_while_waiting(self):
+        first, second = self.two_text_cards()
+        result = self.run_queue(lambda: self.finish(second.stem))
+        self.assertEqual(yakala.read_card(second)[0]['durum'], 'islendi')
+        self.assertFalse((self.inbox / yakala.RAW / second.name).exists())
+        self.assertEqual([row['id'] for row in result['kartlar']], [first.stem])
+        self.assertEqual(result['islenen'], 1)
+
+    def test_retry_skips_a_resolved_error_but_an_explicit_id_can_still_run(self):
+        first, second = self.two_text_cards()
+        self.edit(second, durum='hata', hata='Dosya şu anda okunamıyor')
+        result = self.run_queue(lambda: self.finish(second.stem), retry=True)
+        self.assertEqual([row['id'] for row in result['kartlar']], [first.stem])
+        self.assertEqual(yakala.read_card(second)[0]['durum'], 'islendi')
+        with patch.object(yakala, 'tools', return_value={}):
+            explicit = yakala.process(self.vault, [second.stem], state=self.state)
+        self.assertEqual(explicit['kartlar'][0]['durum'], 'cikarildi')
 
     def test_queue_survives_a_nesting_ladder_at_every_stack_depth(self):
         # Whether a nested value parses must not depend on how deep the caller is: one field in

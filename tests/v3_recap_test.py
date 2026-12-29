@@ -395,6 +395,15 @@ class DailySummaryTest(InstalledVault):
         for hidden in ('Bu örnek satır görünmemeli', 'Kapalı konu görünmemeli', 'Kapalı eski görev'):
             self.assertNotIn(hidden, text)
 
+    def test_the_form_of_a_task_is_no_open_task(self):
+        self.task('KALIP', folder='📋 Templates')
+        self.task('Fatura', 'due_at: 2020-01-01', folder='📋 Templates')
+        self.task('Teklif', folder='Projeler/Şablonlar')
+        text = self.human()
+        self.assertNotIn('KALIP', text)
+        for kept in ('Fatura', 'Teklif'):
+            self.assertIn(kept, text)
+
     def test_the_map_moc_writes_into_a_task_folder_is_no_open_task(self):
         for folder in ('tasks', 'Görevler'):
             self.task(folder + ' kira', 'updated: 2026-12-20', folder=folder)
@@ -424,6 +433,16 @@ class DailySummaryTest(InstalledVault):
         self.assertNotIn('bir sorun görünmüyor', attention)
         for title in ('Aidat', 'Sigorta'):  # a day-first date is read
             self.assertIn(f'"{title}" görevinin son tarihi 2020-12-24 idi', attention)
+
+    def test_a_key_in_the_title_of_a_task_is_masked_as_in_context(self):
+        key = 'gh' + 'p_' + 'A1b2' * 9
+        self.output('preferences', '--secret-filter', 'on')
+        self.task('Kira ' + key, 'due_at: 2020-01-15')
+        self.seed('tasks/modem.md', '---\nkind: task\nstatus: active\n---\n# Modem ' + key + '\n')
+        text = self.human()
+        self.assertNotIn(key, text)
+        self.assertIn('"Modem [REDACTED]"', self.section(text, PENDING))
+        self.assertIn('"Kira [REDACTED]" görevinin son tarihi', self.section(text, ATTENTION))
 
     def test_tasks_of_one_day_follow_the_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
@@ -644,6 +663,10 @@ class DailySummaryTest(InstalledVault):
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
+    def test_a_fence_behind_a_line_separator_hides_no_topic(self):
+        pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
+        self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
+
     def test_open_work_lines_reach_the_summary(self):
         pending = self.pending('## Active Threads\n'
             '### Düz satır\nAçık: faturayı gönder\nAçık: ikinci satır\n'
@@ -743,6 +766,19 @@ class DailySummaryTest(InstalledVault):
             self.assertIn(step, pending)
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
+
+    def test_amounts_with_thousands_separators_are_not_dated_updates(self):
+        pending = self.pending('## Active Threads\n'
+            '### Kapora\n- Teklifi kontrol et\n- 12.500 TL kapora yatır\n'
+            '### Aidat\n- [ ] 1.250,50 TL aidatı öde\n'
+            '### Bütçe\n- 1.500.000 TL bütçeyi onayla\n'
+            '### Geçmiş\n- 24.12.2026: ödeme alındı\n- 1/2/2026: hesap açıldı\n'
+            '- 24.12: dekont geldi\n- 12/2026: hesap kapandı\n')
+        for topic, step in (('Kapora', '12.500 TL kapora yatır'), ('Aidat', '1.250,50 TL aidatı öde'),
+                            ('Bütçe', '1.500.000 TL bütçeyi onayla')):
+            self.assertIn(f'"{topic}" için son madde: {step}.', pending)
+        self.assertNotIn('Teklifi kontrol et', pending)
+        self.assertNotIn('Geçmiş', pending)
 
     def test_the_step_checkpoint_wrote_reaches_the_summary(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'

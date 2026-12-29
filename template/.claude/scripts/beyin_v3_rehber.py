@@ -12,9 +12,30 @@ GOAL_TO_CARD = ' Hedefi paylaşılan Last-Session kartına aktarmak istendiğind
 
 # name: (when to read it, text only a vault with the identity protocol gets, text every vault gets).
 SECTIONS = {
-    'kapanis': ('anlamlı bir iş ya da oturum bitince, final yanıtından önce yapılacaklar ve sonuç kaydı (receipt)', r"""Anlamlı bir iş parçası bittiğinde, final yanıtından önce kısa bir süreklilik kontrolü yap. Bu kontrol her cevapta tekrarlanmaz. Codex gibi her mesajı ayrı görev sayan istemcilerde de aynı oturumdaki ikinci güncelleme yeni kayıt eklemez, mevcut kaydı yerinde düzeltir. `visibility: private` nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md, Threads.md veya Journal.md dosyasına yazma.
+    'kucuk': ('tek notta tek küçük değişiklik (tarih, satır, yazım, silme, tek kural) ya da görev kapatma; becerinin kalanı ve `kapanis` gerekmez', r"""Yeni oturum kartı açma; bu oturumda kart yazdıysan değişikliği o karta da işle. Threads.md'deki açık bir konu değişiklikle yanlış kalıyorsa onu da aynı yolla düzelt. Gizli nottaki bilgiyi ikisine de yazma. Her işte geçerli kuralı Kurallar.md'ye tarihiyle tek satır yaz, benzeri varsa onu düzelt.
+""", r"""Yalnız tek bir küçük değişiklik için. Mesajda başka iş de varsa ya da yeni karar (gerekçe, fiyat, kapsam, takvim), yeni not, yeni görev, kişi bilgisi geliyorsa bunu bırak, beceriyi ve `rehber kapanis` adımlarını izle. `.agents/skills-local/beyin.md` varsa ona da uy.
 
-- Last-Session.md: oturum başına bir devir kartıdır, oturum günlüğü değildir. Oturum kartını en üste `## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>` başlığıyla aç (etiket serbest metin, son parça Receipt session kimliğinin ilk 8 karakteri); aynı oturumdaki güncellemelerde yalnız kendi kartını baştan yeniden yaz, başka oturumların kartlarını ezme, dosyanın tamamını yeniden yazma. Kartta: ne yaptık, neden o kararı verdik, ne açık kaldı, sonraki somut adım, kaynak bağlantıları ve belirsizlikler. Kullanıcının verdiği kararı `**Karar:**` (ya da `**Karar (Ad):**`) ile başlayan tek satıra yaz; kart arşive taşınırken bu satır `Kararlar.md`'ye kopyalanır. Açık kalan işi `**Açık:**` ile başlayan tek satıra yaz; kart arşive taşınırken bu satır `Threads.md`'ye aktarılır. Ayrıntısı receipt, `daily/` ve knowledge notlarında yaşar, gerekirse oraya tek bağlantı ver. Varsa `## Previous`/`## Önceki` bölümüne ve arşiv bağlantısına dokunma; eski kartları yalnız `companion-compact` taşır. Tarih ve saati kartı yazdığın turdaki hook bağlamının `now=` değerinden al; o turda verilmediyse yerel sistem saatini oku, tahmin etme. Varsayılan sınır 3.000 karakter.
+1. `python3 beyin.py note-read "klasor/not.md"` metni ve `sha256` değerini verir. Görevde dosyayı açıp `id` ve `revision` değerini al.
+2. İsteği dosya yazma aracınla `.beyin-note-write/` içinde yeni bir JSON dosyasına yaz. `old` notta tam bir kez geçmeli; silerken `new` boş kalır. Not ve görev için:
+
+```json
+{"source":"klasor/not.md","expected_sha256":"note-read-sha256","edits":[{"old":"mevcut metin","new":"yeni metin"}]}
+{"id":"gorev-id","expected_revision":1,"changes":{"status":"done"}}
+```
+
+3. Değişikliği ve sonuç kaydını tek komutta gönder; görevde `note-edit` yerine `task-update` yaz. `--harness` ve `--session` hook başlığındaki değerlerdir, `--session` verilmediyse yazma. `&&` kabul etmeyen kabukta (Windows PowerShell 5.1) komutları sırayla ver:
+
+```sh
+python3 beyin.py note-edit --file ISTEK_JSON && rm ISTEK_JSON && python3 beyin.py receipt --harness claude --session SESSION --event-id bu-ise-ozel-id --ref "klasor/not.md" --summary "Ne değişti ve kimin sözüyle. Öğrenilen: yok (küçük değişiklik)"
+```
+
+Çıkış 2 çakışmadır: notu yeniden oku, isteği yeniden kur. Notun adı değişiyorsa dosyayı `mv -n` ile taşı, `python3 beyin.py sync` çalıştır; `python3 beyin.py lint` eski ada giden bağlantıları `broken_links` içinde gösterir.
+
+Yanıta doğrudan sonuçla başla (ör. "Teslim tarihi artık 22 Ocak."); adımları ve kaydı anma.
+"""),
+    'kapanis': ('anlamlı bir iş ya da oturum bitince yapılacaklar ve sonuç kaydı (receipt)', r"""Anlamlı bir iş parçası bittiğinde son adım olarak kısa bir süreklilik kontrolü yap. Bu kontrol her cevapta tekrarlanmaz. Yanıta doğrudan kullanıcının istediği sonuçla başla; adımları ve kaydı anma. Codex gibi her mesajı ayrı görev sayan istemcilerde de aynı oturumdaki ikinci güncelleme yeni kayıt eklemez, mevcut kaydı yerinde düzeltir. `visibility: private` nottan ya da aranmayan klasörden gelen bilgiyi Last-Session.md, Threads.md veya Journal.md dosyasına yazma.
+
+- Last-Session.md: oturum başına bir devir kartıdır, oturum günlüğü değildir. Oturum kartını en üste `## YYYY-MM-DD HH:MM · <etiket> · <session_id[:8]>` başlığıyla aç (etiket serbest metin, son parça Receipt session kimliğinin ilk 8 karakteri); aynı oturumdaki güncellemelerde (sonradan gelen küçük değişiklik dahil) yalnız kendi kartını baştan yeniden yaz, başka oturumların kartlarını ezme, dosyanın tamamını yeniden yazma. Kartta: ne yaptık, neden o kararı verdik, ne açık kaldı, sonraki somut adım, kaynak bağlantıları ve belirsizlikler. Kullanıcının verdiği kararı `**Karar:**` (ya da `**Karar (Ad):**`) ile başlayan tek satıra yaz; kart arşive taşınırken bu satır `Kararlar.md`'ye kopyalanır. Açık kalan işi `**Açık:**` ile başlayan tek satıra yaz; kart arşive taşınırken bu satır `Threads.md`'ye aktarılır. Ayrıntısı receipt, `daily/` ve knowledge notlarında yaşar, gerekirse oraya tek bağlantı ver. Varsa `## Previous`/`## Önceki` bölümüne ve arşiv bağlantısına dokunma; eski kartları yalnız `companion-compact` taşır. Tarih ve saati kartı yazdığın turdaki hook bağlamının `now=` değerinden al; o turda verilmediyse yerel sistem saatini oku, tahmin etme. Varsayılan sınır 3.000 karakter.
 - Threads.md: açık konunun gövdesini, sahibini ve sonraki adımını yerinde güncelle; her güncellemede yeni tarihli paragraf ekleme. Biten konuyu kapalı bölümüne kısa bir satırla al. Kullanıcı bir konuyu beklemeye almanı isterse gövdesini olduğu gibi `## Beklemede` bölümüne taşı (bölüm yoksa kapalı bölümünün üstüne aç), geri isterse aktif bölüme al; oradaki konular açılışta yalnız sayılır, gövdesinde `**Son tarih:** YYYY-MM-DD` olan konunun adı son yedi günde ve sonrasında yine görünür; "ne bekliyor" sorusunda bölümü dosyadan oku. Başlıklardan ibaret bir listeye indirgeme. Varsayılan sınır 8.000 karakter.
 - Core.md / Soul.md: kullanıcı hakkında yeni, kalıcı ve açıkça desteklenen tercih varsa ekle. Kimlik değişikliği talebini uygula; görev sonuçlarından kişilik uydurma.
 - Journal.md: anlamlı ortak öğrenim veya açık soru varsa kısa tarihli gözlem ekle. Çıkarımı çıkarım olarak işaretle. İç muhakeme dökümü veya her tur zorunlu günlük yazma.
@@ -32,7 +53,7 @@ Hook bağlamında `Receipt session=...` verilmişse `--session` ile (JSON modund
 
 refs mevcut vault-relative dosyalardır. Aynı gönderimi yeniden denerken aynı event_id ve gövdeyi kullan; farklı sonuç için yeni ID seç. Geçici JSON'u kullanıcı içerik klasörüne dağıtma. Günlük/knowledge otomatik görünümlerini CLI/worker üretir; kaynağını düzenle. Son kaydı ve gerektiğinde `doctor` çıktısını kontrol et; failed/pending/conflict durumunu başarı diye sunma.
 """),
-    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
+    'gorev': ('görev ekleme, değiştirme, kapatma; iş bitince `kapanis` da gerekir', '', r"""Dosya yazma aracınla geçici UTF-8 JSON dosyası hazırla ve `python3 beyin.py task-create --file TASK_JSON` çalıştır. Windows'ta `py -3 beyin.py task-create --file TASK_JSON` eşdeğerdir.
 
 ```json
 {"source":"tasks/ornek-gorev.md","text":"Görevin kullanıcının istediği gerçek açıklaması.","metadata":{"id":"benzersiz-gorev-id","title":"Görev başlığı","kind":"task","revision":1,"status":"active","owner":"kullanıcının belirttiği sorumlu","visibility":"internal","project":"proje-adi"}}

@@ -86,6 +86,26 @@ class AddItemsTest(YakalaCase):
                 self.assertEqual(meta['kaynak_turu'], 'dosya')
                 self.assertEqual((self.vault / meta['ekli_dosyalar'][0]).read_text(encoding='utf-8'), 'Kira 45.000 TL')
 
+    def test_browser_file_url_copies_the_file_not_the_page_fragment(self):
+        pdf = self.file('bütçe 2026.pdf', b'%PDF-sample')
+        card = self.add(pdf.as_uri() + '#page=8')
+        self.assertEqual(card['meta']['kaynak_turu'], 'dosya')
+        copied, = card['meta']['ekli_dosyalar']
+        self.assertEqual((self.vault / copied).read_bytes(), pdf.read_bytes())
+
+    def test_missing_explicit_file_uri_never_becomes_a_text_capture(self):
+        missing = self.root / 'taslak rapor'
+        self.refuse('bulunamadi', self.source, missing.as_uri())
+        self.refuse('bulunamadi', (missing / 'sunum').as_uri())
+
+    def test_encoded_hash_is_a_filename_character_and_plain_paths_keep_it_too(self):
+        source = self.file('fatura #2.txt', 'İkinci örnek')
+        uri = source.as_uri().replace('file:///', 'file://localhost/')
+        for item in (source, uri + '?view=source#section'):
+            with self.subTest(item=item):
+                copied, = self.add(item)['meta']['ekli_dosyalar']
+                self.assertEqual((self.vault / copied).read_bytes(), source.read_bytes())
+
     def test_text_stays_text_whatever_it_looks_like(self):
         for text in ('kelime ' * 200, '~50 kişi geldi', '~yok-boyle-biri/not', '/compact komutunu dene', 'rapor.pdf geldi mi',
                      '/model v1.5', 've/veya', 'http hatası', '/plan yap/boz', 'file:// adresi nedir', '~/ klasörünü temizle', 'https adresi değil', '/clear ile başla\nsonra README.md', 'bugün/yarın'):

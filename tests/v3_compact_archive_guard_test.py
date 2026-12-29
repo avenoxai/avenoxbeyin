@@ -247,6 +247,11 @@ class ArchiveScanTest(Base):
         self.assertEqual(report['status'], 'compacted')
         self.assertLess(sum(scanned), WORK_FLOOR + 16 * length)
 
+    def test_a_header_with_an_impossible_size_does_not_stop_compaction(self):
+        self.write(self.last, cards())
+        self.archive_of(self.BAD_HEADER.replace('999999999', '9' * 20))
+        self.assertEqual(self.compact()['files'][self.last.name]['status'], 'compacted')
+
     def test_headers_aimed_at_one_closing_do_not_hash_the_archive_once_each(self):
         # Every header ends at the same closing line and has the wrong digest.
         self.write(self.last, cards())

@@ -168,7 +168,7 @@ class CommitAndFilesTest(YakalaCase):
 
 class ReaderProcessTest(unittest.TestCase):
     def test_private_readers_answer_without_a_vault(self):
-        for flag, kind, error in (('_win-read', 'wgc', 'ValueError'), ('_mac-read', 'browser', 'request-invalid')):
+        for flag, kind, error in (('_win-read', 'wgc', 'ValueError'), ('_mac-read', 'browser', 'ValueError')):
             with self.subTest(flag=flag):
                 result = y._process_packet([sys.executable, y.__file__, flag, kind], {}, 10)
                 self.assertEqual(result, {'error': error})

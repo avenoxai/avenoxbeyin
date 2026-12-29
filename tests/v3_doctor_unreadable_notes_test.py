@@ -75,6 +75,16 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
         self.drain_hook()
         self.assertNotIn('V3 sync needs attention', self.context())
 
+    def test_an_index_last_synced_by_an_older_release_still_names_its_unreadable_note(self):
+        from beyin_v3_projections import LAST_SYNC_WARNINGS_ROW
+        (self.notes() / 'broken.md').write_bytes(b'# Bozuk\n\xff\xfe')
+        self.beyin_json('sync')
+        with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db, db:
+            db.execute('DELETE FROM metadata WHERE key=?', (LAST_SYNC_WARNINGS_ROW,))  # 3.18.0 kept only the names
+        report = self.doctor()
+        self.assertEqual((report['status'], report['sync_status'], report['sync_warnings']['count']), ('needs_attention', 'degraded', 1))
+        self.assertIn('notes/broken.md', self.beyin('doctor', '--human'))
+
     def test_unreadable_notes_bounded_to_five_in_doctor_human_and_session_start(self):
         notes = self.notes()
         for idx in range(1, 8):

@@ -152,7 +152,7 @@ def knowledge_check(fact):
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
     text=weekly._topic(path.read_text("utf8"))
     phrase=weekly._topic(fact)
-    if phrase and phrase in text: return True
+    if phrase and re.search(r"(?<!\w)"+re.escape(phrase)+r"(?!\w)",text): return True
     return None
 
 

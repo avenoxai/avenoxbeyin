@@ -1,5 +1,6 @@
 """Unit tests for rule scoping and dynamic rule layering (Issue #288 Item 1)."""
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -61,6 +62,13 @@ class RulesScopingTest(StoreCase):
             actual = companion.filter_scoped_rules(text, project)
             self.assertEqual([line.split()[-1] for line in actual.splitlines() if line.startswith('-')],
                              ['Genel', 'Ortak', 'Hepsi', *extra], project)
+
+    def test_a_project_folder_name_is_matched_as_people_write_it(self):
+        text = ''.join(f'- [kapsam: {name}] KURAL{i}\n' for i, name in enumerate(
+            ('Lale Bahçe', 'lale-bahce', 'Lale_Bahçe', 'Atlas, Lale Bahçe', 'Lale', 'Lale Bahçe 2', 'Lalebahçe')))
+        for project in ('lale-bahce', 'Lale Bahçe', 'lale_bahce'):
+            self.assertEqual(re.findall(r'KURAL\d', companion.filter_scoped_rules(text, project)),
+                             ['KURAL0', 'KURAL1', 'KURAL2', 'KURAL3'], project)
 
     def test_a_scope_tag_in_code_is_an_example(self):
         # As a pin marker (#890) and a reason (#924) quoted in code: the rule stays global.
