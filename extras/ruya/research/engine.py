@@ -118,7 +118,7 @@ def eligible(result,refs,prior=()):
             if not card['source_ids']:reason='no_support'
             def fact(i):
                 x=refs[i]
-                return x.get('event') or key(' '.join(x['text'].casefold().split()))
+                return x.get('event') or key(' '.join(x['text'].casefold().replace('\u0307','').split()))
             # Evidence alone cannot identify the proposed action.
             from repeat_review import phrase
             fp=key([card['kind'],refs[target]['path'],fact(target),sorted(set(map(fact,ids+[target]))),

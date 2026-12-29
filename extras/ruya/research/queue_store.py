@@ -109,8 +109,9 @@ def card(p,refs,docs,vault):
         # contain locally substituted names, so retain their verified coordinates.
         if not ref.get('doc_id') and ref['text'].strip() not in '\n'.join(lines[a-1:b]):
             raise ValueError('wrong evidence range')
-        evidence.add(digest(' '.join(ref['text'].casefold().split())))
-        proof.add((ident in p['counter_ids'],digest(' '.join(ref['text'].casefold().split()))))
+        norm=digest(' '.join(ref['text'].casefold().replace('\u0307','').split()))
+        evidence.add(norm)
+        proof.add((ident in p['counter_ids'],norm))
         r=dict(path=path,start=a,end=b,source_hash=sha,role='Hedef' if ident==target else
                'Karşı örnek' if ident in p['counter_ids'] else 'Dayanak')
         if docs:

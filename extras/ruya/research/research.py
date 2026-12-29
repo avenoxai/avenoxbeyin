@@ -243,7 +243,7 @@ def _validate(data, schema, path):
 
 
 def _normalize_text(text: str) -> str:
-    return _SPACE_RE.sub(" ", text.strip()).casefold()
+    return _SPACE_RE.sub(" ", text.strip()).casefold().replace("\u0307", "")
 
 
 def distinct_events(records):

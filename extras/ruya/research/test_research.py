@@ -310,6 +310,60 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertTrue(result["usage"]["stopped_early"])
         self.assertEqual(result["cards"], [])
 
+    def test_turkish_dotted_i_duplicate_evidence_rejected_while_dotless_stays_distinct(self):
+        import tempfile
+        from pathlib import Path
+        import engine
+        import queue_store
+
+        state = self.state()
+        for ident, doc, text in (
+            ("c_upper", "d1", "İstanbul ofisi kurulumu tamamlandı."),
+            ("c_lower", "d2", "istanbul ofisi kurulumu tamamlandı."),
+            ("c_dotless", "d3", "Kır evi kurulumu tamamlandı."),
+            ("c_dotted", "d4", "Kir evi kurulumu tamamlandı."),
+        ):
+            state.register_chunk(dict(id=ident, doc_id=doc, start=1, end=1, text=text),
+                                 source="seed", shown_to=[A])
+        self.assertEqual(state.count_distinct_events(["c_upper", "c_lower"])[0], 1)
+        self.assertEqual(state.count_distinct_events(["c_dotless", "c_dotted"])[0], 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            (vault / "knowledge").mkdir()
+            def ref_for(name, text):
+                p = vault / "knowledge" / name
+                p.write_text(text, encoding="utf-8")
+                return dict(path=f"knowledge/{name}", start=1, end=1,
+                            source_hash=queue_store.digest(p.read_bytes()),
+                            text=text, doc_id=name)
+            r_upper = ref_for("a.md", "İstanbul ofisi kurulumu tamamlandı.")
+            r_lower = ref_for("b.md", "istanbul ofisi kurulumu tamamlandı.")
+            r_dotless = ref_for("c.md", "Kır evi kurulumu tamamlandı.")
+            r_dotted = ref_for("d.md", "Kir evi kurulumu tamamlandı.")
+            refs = dict(u=r_upper, l=r_lower, k1=r_dotless, k2=r_dotted)
+            base = dict(kind="finding", target_id="u", source_ids=["u", "l"], counter_ids=[],
+                        target="Ofis kurulumu", reason="İki kayıtta görüldü.",
+                        action="Kayıtları tekilleştir.", important=False)
+            with self.assertRaisesRegex(ValueError, "duplicate evidence"):
+                queue_store.card(base, refs, {}, vault)
+            item_distinct, _ = queue_store.card(dict(base, target_id="k1", source_ids=["k1", "k2"]), refs, {}, vault)
+            self.assertEqual(len(item_distinct["refs"]), 2)
+
+            # engine.eligible deduplicates İ/i variants while keeping distinct ı/i evidence separate.
+            def cand(cid, tid, sid):
+                card = dict(base, target_id=tid, source_ids=[tid, sid])
+                return dict(candidate_id=cid, status="accepted", card=card, success_ids=[],
+                            reviews=[dict(verdict="approve")],
+                            sufficiency=dict(sufficient_for_card=True))
+            ready, checks = engine.eligible(
+                dict(candidates=[cand("a:1", "k1", "u"), cand("b:1", "k1", "l")]), refs)
+            self.assertEqual(len(ready), 1)
+            self.assertEqual([c["status"] for c in checks], ["ready", "duplicate"])
+            ready2, _ = engine.eligible(
+                dict(candidates=[cand("a:2", "u", "k1"), cand("b:2", "u", "k2")]), refs)
+            self.assertEqual(len(ready2), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
