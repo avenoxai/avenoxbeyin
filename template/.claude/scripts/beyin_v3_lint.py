@@ -133,6 +133,19 @@ def _block_ids(text):
     return {match[1].lower() for _, line in _lines_outside_code(text) for match in BLOCK_ID_PATTERN.finditer(line)}
 
 
+def _heading_label(title):
+    """Keep inline link labels, not destinations or optional titles, in Markdown heading slugs."""
+    if "](" not in title:
+        return title
+    parts, kept = [], 0
+    # Code may be the label, or it may quote an entire example link.
+    for match in MARKDOWN_LINK_PATTERN.finditer(_blank_inline_code(title)):
+        if not match[1]:
+            parts.extend((title[kept:match.start()], title[match.start(2):match.end(2)]))
+            kept = match.end()
+    return "".join(parts) + title[kept:]
+
+
 def _heading_anchors(text):
     """Number duplicate Markdown slugs before adding plain-i aliases. Wikilinks use literal headings."""
     anchors, next_suffix = set(), {}
@@ -140,7 +153,8 @@ def _heading_anchors(text):
         match = HEADING_PATTERN.fullmatch(line)
         if not match:
             continue
-        heading = unicodedata.normalize('NFC', match.group(1).strip().rstrip('#').strip()).lower()
+        label = _heading_label(match.group(1).strip().rstrip('#').strip())
+        heading = unicodedata.normalize('NFC', label).lower()
         slug = ''.join(c for c in heading if c in ' -_' or
                        unicodedata.category(c)[0] in 'LNM').replace(' ', '-')
         if not slug:
