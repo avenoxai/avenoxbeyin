@@ -1516,5 +1516,53 @@ class RealWindowTest(unittest.TestCase):
         self.assertEqual(kapi.ask_window('Test penceresi: lütfen Vazgeç düğmesine bas.\nHiçbir şey bağlanmaz.'), 'no')
 
 
+class KapiTargetTildeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(ScratchDirectory(ignore_cleanup_errors=True))).resolve()
+        self.home = self.root / 'home'
+        self.cwd = self.root / 'workdir'
+        self.vault = self.root / 'Beyin Vault'
+        self.state = self.root / 'state'
+        self.project = self.home / 'proje-tilde'
+        for folder in (self.home, self.cwd, self.vault, self.state, self.project):
+            folder.mkdir(parents=True)
+        self.enterContext(clean_environ(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1'))
+        for key in CLIENT_ENV:
+            os.environ.pop(key, None)
+        has_git, above = kapi._has_git, self.root.parents
+        self.enterContext(patch.object(kapi, '_has_git', lambda path: Path(path) not in above and has_git(path)))
+
+        real_link = kapi.link
+        self.enterContext(patch.object(kapi, 'link', lambda *given: real_link(*given, confirm=lambda _text: 'yes')))
+        self.enterContext(contextlib.chdir(self.cwd))
+
+    def run_cli(self, *argv, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(kapi.main([*argv, '--json'], self.vault, self.state), code, err.getvalue())
+        self.assertFalse((self.cwd / '~').exists())
+        return json.loads(out.getvalue())
+
+    def test_link_status_context_and_unlink_expand_tilde_target(self):
+        root = os.path.realpath(self.project)
+        self.assertEqual(self.run_cli('bagla', '~/proje-tilde')['root'], root)
+        self.assertEqual(self.run_cli('durum', '~/proje-tilde')['here']['root'], root)
+        self.assertEqual(self.run_cli('kapi', 'baglam', '~/proje-tilde')['project'], 'proje-tilde')
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['status'], 'unlinked')
+
+        self.run_cli('bagla', '~/proje-tilde')
+        self.project.rmdir()
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['root'], root)
+
+    def test_negative_controls_missing_and_home_refused(self):
+        missing = self.run_cli('bagla', '~/olmayan-proje', code=1)
+        self.assertEqual(missing['error'], 'missing')
+        self.assertIn(os.path.realpath(self.home / 'olmayan-proje'), missing['message'])
+        self.assertEqual(self.run_cli('bagla', '~', code=1)['error'], 'refused')
+
+    def test_without_a_folder_the_current_one_is_used(self):
+        self.assertEqual(self.run_cli('bagla')['root'], os.path.realpath(self.cwd))
+
+
 if __name__ == '__main__':
     unittest.main()

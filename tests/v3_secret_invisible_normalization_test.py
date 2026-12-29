@@ -20,8 +20,8 @@ from beyin_v3_jev import _safe  # noqa: E402
 from beyin_v3_preferences import save  # noqa: E402
 from beyin_v3_secrets import redact, secret_field  # noqa: E402
 from v3_secret_stored_values_test import SecretCase  # noqa: E402
-from v3_in_process import run_here  # noqa: E402
-from v3_package_helpers import inherited_env, install, isolated_env, run_python  # noqa: E402
+from v3_in_process import install_here, run_here  # noqa: E402
+from v3_package_helpers import inherited_env, isolated_env  # noqa: E402
 
 GHP = 'ghp_' + 'Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4i'
 SK = 'sk-proj-' + 'Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7Ab3Cd5Ef'
@@ -392,8 +392,7 @@ class HiddenTextTest(SecretCase):
         for name, text in forms.items():
             with self.subTest(form=name):
                 payload = {'source': f'notes/{name}.md', 'text': 'Token notu\n\n' + text + '\n'}
-                run = run_python if name == 'escape' else run_here
-                done = run(ROOT / 'scripts/beyin_v3.py', args, outside, env, payload)
+                done = run_here(ROOT / 'scripts/beyin_v3.py', args, outside, env, payload)
                 self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn(b'secret', done.stderr)
                 self.assertFalse((self.vault / 'notes' / f'{name}.md').exists())
@@ -401,16 +400,15 @@ class HiddenTextTest(SecretCase):
     def test_the_installed_cli_masks_hidden_keys_and_keeps_base64(self):
         env = inherited_env(**isolated_env(self.root / 'home'))
         save(self.vault, {'secret_filter': True})
-        installed = install(self.vault, self.state, env)
+        installed = install_here(self.vault, self.state, env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for number, (value, expected) in enumerate((
             ('sk-\u200b' + 'A' * 40, '[REDACTED]'), ('x\u200b' + KEY, 'x\u200b[REDACTED]'),
             ('hf_' + 'A' * 34 + '\u2060B', '[REDACTED]\u2060B'), (ENCODED, ENCODED),
         )):
             with self.subTest(number=number):
-                run = run_here if number else run_python
-                done = run(self.vault / 'beyin.py', ['note-create', '--json'], self.vault, env,
-                           {'source': f'notes/cli-{number}.md', 'text': value})
+                done = run_here(self.vault / 'beyin.py', ['note-create', '--json'], self.vault, env,
+                                {'source': f'notes/cli-{number}.md', 'text': value})
                 self.assertEqual(done.returncode, 0, done.stderr)
                 result = json.loads(done.stdout)
                 self.assertEqual(result['redacted'], int(value != expected))

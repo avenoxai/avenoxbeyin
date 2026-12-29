@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_product_test import VaultCase
+from v3_in_process import as_text, run_here
 from v3_package_helpers import ROOT, inherited_env
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
@@ -85,10 +86,10 @@ class PrivacyTest(VaultCase):
 
     def test_cli_context_withholds_variant_spellings(self):
         self.write_variants()
-        cli = str(ROOT / 'scripts/beyin_v3.py')
-        proc = subprocess.run(
-            [sys.executable, cli, '--vault', str(self.vault), '--state', str(self.state), 'context', 'Zirkon'],
-            capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env(),)
+        cli = ROOT / 'scripts/beyin_v3.py'
+        proc = as_text(run_here(
+            cli, ['--vault', self.vault, '--state', self.state, 'context', 'Zirkon'],
+            ROOT, inherited_env(),))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual([r['source'] for r in json.loads(proc.stdout)['records']], ['notes/open.md'])
         for name, _ in VARIANTS:
