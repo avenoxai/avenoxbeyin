@@ -159,11 +159,12 @@ def _due(record):
 
 def _is_open_task(record):
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
-    from beyin_v3_triage import _closed_by_body
+    import beyin_v3_triage
+    closed_by_body = getattr(beyin_v3_triage, '_closed_by_body', lambda lines, closed: False)  # an older one
     word, closed = _status_word(record), CLOSED_TASK_STATUSES | RETIRED_STATUSES
     # As in triage: a line in the text closes only a task whose own status is empty or `open`.
     return not (word in closed or word in ('', 'open')
-                and _closed_by_body(str(record.get('text') or '').splitlines(), closed))
+                and closed_by_body(str(record.get('text') or '').splitlines(), closed))
 
 
 def task_view(record):
