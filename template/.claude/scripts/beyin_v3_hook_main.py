@@ -340,6 +340,27 @@ def output_context(harness, event, text):
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
+def screened(text, vault, state, settings=None):
+    """The last step of every text for a client: with the secret filter on, without the secrets the notes still hold."""
+    from beyin_v3_preferences import read
+    with suppress(OSError, ValueError):  # an unreadable setting never turns the filter off
+        if not (settings or read(vault))["secret_filter"]:
+            return text
+    try:
+        from beyin_v3_secrets import redact
+        start, parts = text.find('{"records": ['), [text]
+        with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
+            found, end = json.JSONDecoder().raw_decode(text, max(start, 0))
+            parts = [text[:start], found, text[end:]]
+        shown = [redact(part, state, preserve_status=True)[0] for part in parts]
+        # A mask can be longer than what it covers; the client's own limit stays.
+        return "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False) for part in shown)[:len(text)]
+    except (ImportError, OSError, ValueError) as exc:
+        record_error(state, exc)
+        return ("V3 secret filter is on but cannot run, so automatic vault context is paused. Run `beyin.py doctor`: "
+                "it names the file to fix, usually secret-patterns.txt. Verify current Markdown sources.")
+
+
 def quiet(harness, event):
     return '{"decision":"stop"}' if harness == "antigravity" and event == "Stop" else "{}"
 
@@ -523,14 +544,6 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         return ""
     source, indexed = found
     from beyin_v3_companion import inert_labels, one_line
-    summary = str(indexed.get("summary") or "")
-    try:
-        from beyin_v3_preferences import read as read_preferences
-        if read_preferences(vault)["secret_filter"]:
-            from beyin_v3_secrets import redact
-            summary = redact(summary, state, preserve_status=True)[0]
-    except (ImportError, OSError, ValueError):
-        return ""
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
     # Verify the live file too. A summary must not impersonate an opening section.
@@ -538,7 +551,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         with path.open(encoding="utf-8", buffering=8192) as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
-        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(summary)
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
@@ -549,7 +562,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:
-            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(summary)
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
         else:
             if learning_review is not None:
                 with suppress(Exception):
@@ -561,7 +574,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
             refs = [json.dumps(ref, ensure_ascii=False)[1:-1] for ref in refs if isinstance(ref, str)]
             head = f"{indexed.get('created_at') or ''} · refs: {', '.join(refs[:5])}"
             content = one_line(head + (f' (+{len(refs) - 5})' if len(refs) > 5 else '')) + '\n'
-            content += inert_labels(summary) + '\n'
+            content += inert_labels(indexed['summary']) + '\n'
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status
@@ -572,7 +585,7 @@ def receipt_context(vault, state, *, learning_review=None, own=None):
             status = 'unknown'
         content = 'Referenced writes at submission: ' + status + '\n' + content
     if len(content) > budget:
-        content = content[:budget - len(marker)] + marker
+        content = screened(content, vault, state)[:budget - len(marker)] + marker  # before a cut hides half of a secret
     # The source stands in the header because callers clip this block from the end (#147).
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
@@ -1839,7 +1852,7 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
             if turn.delivered.get('records') or turn.abstained:
                 text += turn.text
             shown = fit_client(harness, text[:turn.limit])
-            result.update(context=_CLIENT_TAG.sub('[', shown),
+            result.update(context=screened(_CLIENT_TAG.sub('[', shown), vault, state, settings),
                           truncated=bool(turn.delivered.get('truncated') or shown != text))
 
     if time.monotonic() < deadline:
@@ -1993,7 +2006,7 @@ def main(*, grant_origin=None, gate=None):
     copilot = harness == 'claude' and 'COPILOT_HOOK_DEPTH' in os.environ
 
     def response(text):
-        result = output_context(harness, event, text)
+        result = output_context(harness, event, screened(text, vault, state, settings))
         if copilot and event in ('SessionStart', 'PostToolUse'):
             return {'additionalContext': result['hookSpecificOutput']['additionalContext']}
         if warnings and harness in ('claude', 'codex'):
@@ -2008,7 +2021,7 @@ def main(*, grant_origin=None, gate=None):
             return "V3 source sync is pending. Verify current Markdown sources before using prior context."
         return skip_notice + ". Read current sources or use beyin.py context for fresh information." + skip_hint
 
-    notice, event = '', None
+    notice, event, settings = '', None, None
     pending = deferred = False
     sync_note = ''  # set when a client refuses the state write or the sync worker spawn
     # Opt-in capture queue (beyin.py yakala kur): one directory listing, never a model call.
