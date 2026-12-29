@@ -405,6 +405,19 @@ class OpenItemReadingTest(CarryBase):
                                     '**Açık:** Yok edilecek eski kayıtlar.'),
                          ['Yok edilen yedeği geri yükle.', 'Yok edilecek eski kayıtlar.'])
 
+    def test_decomposed_placeholder_values_are_not_open_work(self):
+        for value in ('HİÇ.', '(Hiç)', 'AÇIK İŞ YOK', 'Açık görev yok.'):
+            with self.subTest(value=value):
+                decomposed = unicodedata.normalize('NFD', value)
+                self.assertEqual(self.carry('**Açık:** ' + decomposed,
+                                           '**Açık:** Hiç yanıt vermeyenleri ara.'),
+                                 ['Hiç yanıt vermeyenleri ara.'])
+
+    def test_decomposed_placeholder_below_a_label_excludes_the_following_list(self):
+        placeholder = unicodedata.normalize('NFD', 'Hiç.')
+        self.assertEqual(self.carry('**Açık:**', placeholder, '- Ayrı madde.', '',
+                                   '**Açık:** Teklifi gönder.'), ['Teklifi gönder.'])
+
     def test_only_known_words_extend_the_open_label(self):
         labels = ('**Acik is:**', '**Açık görevler:**', '**Acik gorevler:**', '**Açık maddeler:**', '**Open tasks:**',
                   '**Open task:**', '**Acik isler:**', '**Açık iş:**', '**AÇIK İŞLER:**', '**Açık kalan:**',
