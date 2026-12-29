@@ -1344,18 +1344,23 @@ def redact(text, state, *, preserve_status=False, late=True):
 
 
 # With these masked, an answer no longer leads to its note.
-_KEPT_FIELD = _pattern('(?:^|_)(?:id|sha256|hash|source|path|file|folder|dir|vault|state|ref|yol|kaynak)(?:s|lar)?$')
+_KEPT_FIELD = _pattern('(?:^|_)(?:id|sha256|hash|source|path|file|folder|dir|vault|state|ref|supersede|yol|kaynak)(?:s|lar)?$')
 
 
 @functools.lru_cache(maxsize=1024)
 def _names_a_secret(name):
-    return _redact_text(name + ': Zq7Xw9Kt2Lm4', (), False, True)[1]
+    return isinstance(name, str) and _redact_text(name + ': Zq7Xw9Kt2Lm4', (), False, True)[1] > 0
+
+
+def _name_below(name, above):
+    """`api_key: {prod: ...}`: a field that names no secret of its own takes the name it stands under."""
+    return above if _names_a_secret(above) and not _names_a_secret(name) else name
 
 
 def _redact_answer(value, read, name=''):
     """An answer about to be shown: every text in it, except the names, paths and hashes that lead to a note."""
     if isinstance(value, dict):
-        found = {key: _redact_answer(item, read, str(key)) for key, item in value.items()}
+        found = {key: _redact_answer(item, read, str(_name_below(key, name))) for key, item in value.items()}
         return {key: item for key, (item, _) in found.items()}, sum(count for _, count in found.values())
     if isinstance(value, (list, tuple)):
         found = [_redact_answer(item, read, name) for item in value]
@@ -1545,15 +1550,10 @@ def _secret_field(value, state, field, key=None):
             if _secret_field(name, state, 'key'):
                 # Never echo a secret used as a key.
                 return (field or 'the request') + ' (an object key)'
-            child_field = (field + '.' if field else '') + (str(name) or "''")
-            child_key = name if isinstance(name, str) else None
-            found = _secret_field(item, state, child_field, child_key)
+            found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
+                                  _name_below(name if isinstance(name, str) else None, key))
             if found:
                 return found
-            if key is not None and not (child_key is not None and redact(child_key + ': "Zq7Xw9Kt2Lm4"', state)[1]):
-                found = _secret_field(item, state, child_field, key)
-                if found:
-                    return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             found = _secret_field(item, state, f'{field}[{index}]', key)

@@ -979,6 +979,21 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertLess(plain_seconds, 2.0)
                 self.assertLess(text_seconds, max(1.0, 50 * plain_seconds))
 
+    def test_an_answer_is_masked_except_what_leads_to_a_note(self):
+        key, path = 'ghp_' + 'A1b2' * 9, 'notes/ghp_' + 'A1b2' * 9 + '.md'
+        kept = {'id': 'sk-quarterly-planning-review', 'source': path, 'source_sha256': 'a1' * 32, 'refs': [path],
+                'supersedes': ['sk-quarterly-planning-review'], 'revision': 3, 'truncated': False, 'due_at': None}
+        answer = dict(kept, title='Kira ' + key, tags=['ev', key], records=[dict(kept, text='x\nŞifre: Kx7mQ2vLp9\ny')],
+                      facts={'modem_sifresi': 'Kx7mQ2vLp9', 'modem_pin': 12345678, 'sifre': 48213907, 'telefon': {'ev': 'Kx7mQ2vLp9'},
+                             'api_key': {'prod': 'SyntheticKey12345'}})
+        self.assertEqual(redact(answer, self.state), (dict(
+            kept, title='Kira [REDACTED]', tags=['ev', '[REDACTED]'], records=[dict(kept, text='x\n[REDACTED]\ny')],
+            facts={'modem_sifresi': '[REDACTED]', 'modem_pin': 12345678, 'sifre': '[REDACTED]', 'telefon': {'ev': 'Kx7mQ2vLp9'},
+                   'api_key': {'prod': '[REDACTED]'}}), 6))
+        self.assertEqual(redact([], self.state), ([], 0))
+        with self.assertRaises(ValueError):
+            redact(None, self.state)
+
 
 if __name__ == '__main__':
     unittest.main()
