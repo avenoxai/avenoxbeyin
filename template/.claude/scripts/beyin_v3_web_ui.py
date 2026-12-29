@@ -151,7 +151,10 @@ APP_JS = r"""
     const date = new Date(value);
     if (isNaN(date)) { return String(value); }
     // A value without a time is a calendar day. Date reads it as UTC midnight: show that day, no clock.
-    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) { return date.toLocaleDateString('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' }); }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      if (date.toISOString().slice(0, 10) !== String(value)) { return String(value); }
+      return date.toLocaleDateString('tr-TR', { dateStyle: 'medium', timeZone: 'UTC' });
+    }
     return date.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
   }
   function bildir(text, hata) {
