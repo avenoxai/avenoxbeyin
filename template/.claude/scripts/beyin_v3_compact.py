@@ -114,14 +114,11 @@ def archive_directory(target):
     if os.path.lexists(target / ARCHIVE_DIRECTORY):
         return ARCHIVE_DIRECTORY
     names = {}
-    try:
-        with os.scandir(target) as entries:
-            for entry in entries:
-                name = unicodedata.normalize('NFC', entry.name).casefold().replace('i\u0307', 'i')  # İ
-                if name in ('arşiv', *ARCHIVE_ALTERNATIVES) and entry.is_dir(follow_symlinks=False):
-                    names.setdefault(name == 'arşiv', []).append(entry.name)
-    except OSError:
-        pass
+    with suppress(OSError), os.scandir(target) as entries:
+        for entry in entries:
+            name = unicodedata.normalize('NFC', entry.name).casefold().replace('i\u0307', 'i')  # İ
+            if name in ('arşiv', *ARCHIVE_ALTERNATIVES) and entry.is_dir(follow_symlinks=False):
+                names.setdefault(name == 'arşiv', []).append(entry.name)
     found = names.get(True) or names.get(False, ())
     return found[0] if len(found) == 1 else ARCHIVE_DIRECTORY
 
@@ -199,9 +196,7 @@ def _records(content, source, restore=None):
             size, digest = meta['chars'], meta['sha256']
             if type(size) is not int or size < 0 or not isinstance(digest, str) or budget <= 0:
                 continue
-            stop = body + size
-            closing = RECORD_CLOSING.match(content, stop) if stop <= len(content) else None
-            payload = content[body:stop] if closing else None
+            closing, payload = RECORD_CLOSING.match(content, body + size), content[body:body + size]
             if closing and _hash(payload) == digest:
                 record_end = closing.end()
             else:
@@ -253,12 +248,9 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     if now is None:
         paths = sorted(archives.glob(stem + '-????-??.md'), reverse=True)
     else:
-        month_number = now.year * 12 + now.month - 1
-        paths = []
         # Local time can be one month ahead of a UTC caller.
-        for offset in (0, -1, *range(1, BACKUP_LOOKBACK_MONTHS + 1)):
-            year, month = divmod(month_number - offset, 12)
-            paths.append(archives / f'{stem}-{year:04d}-{month + 1:02d}.md')
+        months = (divmod(now.year * 12 + now.month - 1 - offset, 12) for offset in (0, -1, *range(1, BACKUP_LOOKBACK_MONTHS + 1)))
+        paths = [archives / f'{stem}-{year:04d}-{month + 1:02d}.md' for year, month in months]
     remaining = BACKUP_LOOKBACK_BYTES
     for index, path in enumerate(paths):
         if now is not None and index == 0 and current is not _UNREAD:
@@ -307,15 +299,15 @@ def _archive_history(target, name, vault, now=None, backup=None, locations=None,
     return moves, versions
 
 
+def _shared_start(old, new):
+    return next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+
+
 def _delta_parts(base, backup):
     old, new = base.splitlines(keepends=True), backup.splitlines(keepends=True)
     offsets = [0, *accumulate(map(len, old))]
-    head, shortest = 0, min(len(old), len(new))
-    while head < shortest and old[head] == new[head]:
-        head += 1
-    tail = 0
-    while tail < shortest - head and old[-1 - tail] == new[-1 - tail]:
-        tail += 1
+    head = _shared_start(old, new)
+    tail = _shared_start(old[:head - 1:-1] if head else old[::-1], new[:head - 1:-1] if head else new[::-1])
     old_mid, new_mid = old[head:len(old) - tail], new[head:len(new) - tail]
     if len(old_mid) + len(new_mid) > DELTA_MAX_LINES:
         return None
@@ -323,7 +315,7 @@ def _delta_parts(base, backup):
     for tag, a, b, c, d in difflib.SequenceMatcher(None, old_mid, new_mid).get_opcodes():
         if tag == 'equal':
             parts.append([offsets[head + a], offsets[head + b]])
-        elif tag in ('replace', 'insert'):
+        elif c < d:
             parts.append(''.join(new_mid[c:d]))
     if tail:
         parts.append([offsets[len(old) - tail], len(base)])
@@ -441,8 +433,8 @@ def _relink_safe(source):
         opaque.update(range(bisect.bisect_right(starts, span.start()) - 1,
                             bisect.bisect_right(starts, max(span.end() - 1, span.start()))))
     unsafe, fence, html, quoted, run = set(range(front)) | opaque, None, False, False, []
-    for index in range(len(lines) + 1):
-        bare = lines[index].rstrip('\r\n') if index < len(lines) else ''
+    for index, line in enumerate([*lines, '']):
+        bare = line.rstrip('\r\n')
         if not bare.strip(' \t'):
             html = quoted = False
             text = ''.join(lines[i] for i in run)
@@ -539,7 +531,7 @@ def blocks(lines, name):
     top, history = CONTAINER[name], HISTORY[name]
     found = []
     container = code = None
-    in_history = in_parked = False
+    whole = False  # in a closed or parked section, which stays one block
     boundary = True
 
     def begin(kind, index, key=None, level=None):
@@ -561,16 +553,15 @@ def blocks(lines, name):
             boundary = False
             continue
         # A dated card owns all deeper headings, including dated ones.
-        card = found[-1]['level'] if found[-1]['kind'] == 'entry' else None
+        card = found[-1]['level']
         heading = HEADING.match(bare)
         if heading:
             level = len(heading[1])
-            if (in_history or in_parked) and level > 2:
+            if whole and level > 2:
                 continue
-            in_history = False
-            in_parked = name == 'Threads.md' and bool(PARKED_THREADS.match(bare))  # stays whole (#1284)
+            whole = name == 'Threads.md' and bool(PARKED_THREADS.match(bare))  # stays whole (#1284)
             if level == 2 and history.match(bare):
-                in_history = True
+                whole = True
                 begin('history', index)
             elif level <= top:
                 container = index
@@ -587,7 +578,7 @@ def blocks(lines, name):
                 begin('static', index)  # the file's own structure, not part of the old entry
             boundary = True
             continue
-        if in_history or in_parked:
+        if whole:
             continue
         key = stamp(bare) if bare.strip() and not card else None
         if index in fields and not card and (key or found[-1]['kind'] == 'entry'):
@@ -614,12 +605,8 @@ def _card_session_protected(block, lines, active_sessions, protected_owners, now
         return False  # a session in progress uses its live card, not the ones that card replaced
     if now and f'{now - RECENT_CARD:%Y-%m-%d %H:%M}' <= ' '.join(block['key']) <= f'{now + RECENT_CARD:%Y-%m-%d %H:%M}':
         return True
-    key = block.get('checkpoint_session')
-    if key is None:
-        first_line = lines[block['start']].rstrip('\r\n')
-        match = CARD_SESSION_KEY.search(first_line)
-        key = match[1].lower() if match else None
-    return key in active_keys
+    match = CARD_SESSION_KEY.search(lines[block['start']].rstrip('\r\n'))
+    return (block.get('checkpoint_session') or match and match[1].lower()) in active_keys
 
 
 def _deferred_active_cards(text, name, limit, active_sessions=None, protected_owners=None, now=None):
@@ -1197,10 +1184,6 @@ def _inside(path, vault):
         raise ValueError('companion archive escapes vault')
 
 
-def _previous_backup(backup, locations):
-    return locations.get(_hash(backup))
-
-
 @contextmanager
 def _compact_lock(target, timeout=10.0, step=0.1):
     """Never unlink the lock. Another writer could lock a different inode."""
@@ -1291,6 +1274,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
     archive_folder = archive_directory(target)
+    overrides = overrides or {}
     try:
         from beyin_v3_parallel import active_session_keys
         active_keys = active_session_keys(state, vault=vault, now=now.timestamp())
@@ -1298,31 +1282,26 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         active_keys = None
 
     def compact_file(name):
-        path = target / name
-        limit = configured[name]
-
-        preview = dry_run and overrides and name in overrides
-        if path.is_symlink() or ((not preview or path.exists()) and not path.is_file()):
-            return None
-        _inside(path, vault)
-        if preview:
-            text = overrides[name]
-        else:
-            # Before the card leaves: if this fails the card stays live and the next run reuses the archive copy.
-            try:
-                raw = path.read_bytes()
-                text = raw.decode('utf-8')
-            except PermissionError as exc:
-                # One file another program holds must not cost the report for the others.
-                return {'status': 'needs_attention', 'reason': _os_reason(exc) + '; nothing moved', 'limit': limit}
-            except UnicodeDecodeError:
-                return {'status': 'needs_attention', 'reason': 'not UTF-8; nothing moved', 'limit': limit}
-        chars = companion_chars(name, text)
-        report = {'chars': chars, 'limit': limit}
+        path, limit = target / name, configured[name]
+        report = {'limit': limit}
 
         def refused(reason):
             return dict(report, status='needs_attention', reason=reason)
 
+        preview = name in overrides
+        if path.is_symlink() or ((not preview or path.exists()) and not path.is_file()):
+            return None
+        _inside(path, vault)
+        # Before the card leaves: if this fails the card stays live and the next run reuses the archive copy.
+        try:
+            raw = overrides[name].encode('utf-8') if preview else path.read_bytes()
+            text = raw.decode('utf-8')
+        except PermissionError as exc:
+            # One file another program holds must not cost the report for the others.
+            return refused(_os_reason(exc) + '; nothing moved')
+        except UnicodeDecodeError:
+            return refused('not UTF-8; nothing moved')
+        chars = report['chars'] = companion_chars(name, text)
         written = []
 
         def conflict():
@@ -1342,59 +1321,59 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         if active_keys is None and name == 'Last-Session.md':
             # A running session's card must not move on a guess (#759).
             return refused('running sessions could not be read; nothing moved')
-        archive_name = f'{Path(name).stem}-{month}.md'
-        archive_relative = f'{relative}/{archive_folder}/{archive_name}'
+        archive = target / archive_folder / f'{Path(name).stem}-{month}.md'
+        current = archive_relative = report['archive'] = archive.relative_to(vault).as_posix()
         goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
-        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners, now)
-        report.update(archive=archive_relative)
+
+        def planned(relative):
+            """The plan whose pointer names that archive, or None when nothing can move."""
+            found = plan(text, name, goal, POINTER.format(relative), active_keys, protected_owners, now)
+            return found and dict(found, after=companion_chars(name, found['live']))
+
+        result = planned(archive_relative)
         # A file that stays over the limit is rewritten by the agent next, which may summarize: its full
         # remaining text goes to the archive first, so the rewrite is never the only copy of anything.
         backup = text
         if result is not None:
-            after = companion_chars(name, result['live'])
-            report.update(chars_after=after, moved_chars=result['moved_chars'], moved_entries=result['moved_entries'],
-                          moved_history=result['moved_history'], within_limit_after=after <= limit)
-            backup = result['live'] if after > limit else None
-        if backup is not None:
-            deferred_cards = _deferred_active_cards(backup, name, limit, active_keys, protected_owners, now)
-            if deferred_cards and result is None:
-                return dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
+            report.update({key: result[key] for key in ('moved_chars', 'moved_entries', 'moved_history')},
+                          chars_after=result['after'], within_limit_after=result['after'] <= limit)
+            backup = result['live'] if result['after'] > limit else None
+        if backup is not None and (deferred := _deferred_active_cards(backup, name, limit, active_keys, protected_owners, now)):
+            report['protected_cards'] = deferred
+            if result is None:
+                return dict(report, status='deferred_active_sessions',
                             reason='Taşınabilir içerik yok; kartlar süren oturumlara ait ya da son iki saatte yazılmış, sonra arşivlenecek.')
-            if deferred_cards:  # No move or backup, so an old archive need not even be read.
-                report.update(protected_cards=deferred_cards)
-                backup = None
+            backup = None  # No move or backup, so an old archive need not even be read.
 
         found, carried = [], []
         metadata = _copy_metadata(text) if result is not None else None
-        if metadata is not None:
-            # shortcut: a move an older version left between its ledger and live writes is recorded once more on
-            # retry; its record named only the body heading, so skipping it could drop another card's decision.
-            found = decisions(text, result['moved_lines'], checkpoint_cards=name == 'Last-Session.md')
         try:
-            if found:
-                ledger_text, _ = _destination(target, vault, DECISIONS)
-            if metadata is not None and name == 'Last-Session.md':
-                carried = open_items(text, result['moved_lines'], now)
+            if metadata is not None:
+                # shortcut: a move an older version left between its ledger and live writes is recorded once more on
+                # retry; its record named only the body heading, so skipping it could drop another card's decision.
+                found = decisions(text, result['moved_lines'], checkpoint_cards=name == 'Last-Session.md')
+                if found:
+                    ledger_text, _ = _destination(target, vault, DECISIONS)
+                if name == 'Last-Session.md':
+                    carried = open_items(text, result['moved_lines'], now)
             if carried:
-                preview = overrides.get('Threads.md') if dry_run and overrides else None
-                threads_text, threads_meta = _destination(target, vault, 'Threads.md', preview)
+                threads_text, threads_meta = _destination(target, vault, 'Threads.md', overrides.get('Threads.md'))
         except (ValueError, OSError) as exc:
             return refused(str(exc) + '; nothing moved')
         if carried and not _carry_policy_allowed(vault, target, metadata, threads_meta):
             carried = []
         if dry_run:
             if found:
-                report.update(decisions_planned=len(found))
+                report['decisions_planned'] = len(found)
             if carried:
-                report.update(open_items_planned=len(_new_open_items(threads_text, carried)))
+                report['open_items_planned'] = len(_new_open_items(threads_text, carried))
             if backup is not None:
-                report.update(backup='planned')
+                report['backup'] = 'planned'
             if result is None:
                 return dict(report, status='needs_rewrite',
                             reason='No Previous/Closed section and no older dated entry to move; a real run backs '
                                    'up the full file to the archive first. Then rewrite the file within the limit.')
             return dict(report, status='planned')
-        archive = target / archive_folder / archive_name
         _inside(archive, vault)
         try:
             previous = archive.read_bytes() if archive.exists() else None
@@ -1405,58 +1384,53 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             return refused('existing archive is not UTF-8; nothing moved')
         if existing and _archive_in_conflict(existing):
             return refused('unresolved git conflict markers in the archive; nothing moved, resolve the merge first')
-        newline = result['newline'] if result else '\r\n' if '\r\n' in text else '\n'
+        newline = '\r\n' if '\r\n' in text else '\n'
         utc_now = now.astimezone(timezone.utc) if now.tzinfo else now
-        heading = '## ' + utc_now.strftime('%Y-%m-%d %H:%M UTC') + ', ' + name + ', '
+        heading = newline + '## ' + utc_now.strftime('%Y-%m-%d %H:%M UTC') + ', ' + name + ', '
         source = _source(target, name, vault)
         locations = {}
         try:
             moves, _ = _archive_history(target, name, vault, now, backup, locations, current=existing)
         except (ValueError, UnicodeError, OSError) as exc:
             return refused(str(exc) + '; nothing moved')
-        added, reused, previous_backup = [], None, None
+        added, relied_on = [], set()
         if result is not None:
             # Identity follows the exact moved payload, so unrelated live edits and a new month
             # do not turn a retry into a new archive operation.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners, now)
-                         if committed is not None and _relink_variant(committed[0], result['archive'], relative)
-                         else None)
-            if replanned is not None and replanned['archive'] == result['archive']:
+            again = committed and _relink_variant(committed[0], result['archive'], relative) and planned(committed[1])
+            if again and again['archive'] == result['archive']:
                 # A retry in another month must point at the archive that holds the text.
-                archive_relative = reused = committed[1]
-                result = replanned
-                after = companion_chars(name, result['live'])
-                report.update(archive=archive_relative, chars_after=after, within_limit_after=after <= limit)
-                backup = None if report['within_limit_after'] or report.get('protected_cards') else result['live']
+                result, archive_relative = again, committed[1]
+                relied_on.add(archive_relative)
+                over = result['after'] > limit
+                report.update(archive=archive_relative, chars_after=result['after'], within_limit_after=not over)
+                backup = result['live'] if over and not report.get('protected_cards') else None
                 if backup is not None and _hash(backup) not in locations:
                     # The scan above rebuilt only the pre-retry backup's delta; look up this one.
                     _archive_history(target, name, vault, now, backup, locations)
             else:
-                added.append(newline + heading + str(result['moved_chars']) + ' karakter taşındı' + newline + newline
-                             + _record('move', source, identity, relink_for_archive(result['archive'], text, relative),
-                                       newline))
+                added.append(heading + str(result['moved_chars']) + ' karakter taşındı' + newline * 2 + _record(
+                    'move', source, identity, relink_for_archive(result['archive'], text, relative), newline))
         if backup is not None:
-            previous_backup = _previous_backup(backup, locations)
-            if previous_backup is not None:
-                report.update(backup='exists', backup_archive=previous_backup)
+            if held := locations.get(_hash(backup)):
+                relied_on.add(held)
+                report.update(backup='exists', backup_archive=held)
                 if result is None:
-                    report.update(archive=previous_backup)
+                    report['archive'] = held
             else:
                 kind, record = _backup_record(backup, source, existing, newline)
-                marker = (BACKUP if kind == 'full' else DELTA_BACKUP).format(len(backup))
-                added.append(newline + heading + marker + newline + newline + record)
-                report.update(backup='written', backup_format=kind, backup_archive=archive.relative_to(vault).as_posix())
+                added.append(heading + (BACKUP if kind == 'full' else DELTA_BACKUP).format(len(backup)) + newline * 2 + record)
+                report.update(backup='written', backup_format=kind, backup_archive=current)
         # Check every archive we rely on, even when no new record is needed.
         # Moved text and backups are kept only in the archive; one that is no longer private
         # (another tool, a synced device, an edit) would serve them as automatic context.
-        current_relative = archive.relative_to(vault).as_posix()
-        relied_on = {current_relative} if added and existing is not None else set()
-        relied_on.update(other for other in (reused, previous_backup) if other is not None)
+        if added and existing is not None:
+            relied_on.add(current)
         try:
             exposed = sorted(other for other in relied_on if not _archive_private(
-                existing if other == current_relative and existing is not None else _archive_text(vault, other)))
+                existing if other == current and existing is not None else _archive_text(vault, other)))
         except (ValueError, UnicodeError, OSError) as exc:
             return refused(str(exc) + '; nothing moved')
         if exposed:
@@ -1464,14 +1438,14 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             return refused('existing archive is not visibility: private (' + ', '.join(exposed) + '); nothing moved. '
                            'Mark it private or move it out of the archive folder, then retry.')
         if result is not None and (added or found or carried):
+            targets = [(name, True)]
+            if added and found and _new_decisions(ledger_text, found, f'{relative}/{name}'):
+                targets.append((DECISIONS, ledger_text is not None))
+            if added and carried and _new_open_items(threads_text, carried):
+                targets.append(('Threads.md', threads_text is not None))
             try:
-                with staged_note(path, b'', expected_exists=True):
-                    pass
-                if added and found and _new_decisions(ledger_text, found, f'{relative}/{name}'):
-                    with staged_note(target / DECISIONS, b'', expected_exists=ledger_text is not None):
-                        pass
-                if added and carried and _new_open_items(threads_text, carried):
-                    with staged_note(target / 'Threads.md', b'', expected_exists=threads_text is not None):
+                for file, exists in targets:
+                    with staged_note(target / file, b'', expected_exists=exists):
                         pass
             except OSError as exc:
                 return {'status': 'needs_attention', 'chars': chars, 'limit': limit,
@@ -1503,18 +1477,17 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             return dict(report, status='needs_rewrite',
                         reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
                                'the archive. Rewrite the file within the limit.')
-        if found:
-            try:
-                report.update(decisions_added=_record_decisions(target, vault, found, archive_relative,
-                                                               result['newline'], source_relative=f'{relative}/{name}',
-                                                               written=written))
-            except (PermissionError, NoteReplacementRefused) as exc:
-                return refused(_os_reason(exc) + '; card kept live, retry')
-        if carried:
-            try:
-                report.update(open_items_carried=_carry_open_items(target, vault, carried, archive_relative))
-            except (ValueError, UnicodeError, OSError) as exc:
-                return refused(str(exc) + '; card kept live, retry')
+        try:
+            if found:
+                report['decisions_added'] = _record_decisions(target, vault, found, archive_relative, newline,
+                                                              source_relative=f'{relative}/{name}', written=written)
+        except (PermissionError, NoteReplacementRefused) as exc:
+            return refused(_os_reason(exc) + '; card kept live, retry')
+        try:
+            if carried:
+                report['open_items_carried'] = _carry_open_items(target, vault, carried, archive_relative)
+        except (ValueError, UnicodeError, OSError) as exc:
+            return refused(str(exc) + '; card kept live, retry')
         if _current_bytes(path) != raw:
             return conflict()
         try:
@@ -1529,14 +1502,11 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
 
     files = {name: report for name in LIMITS if (report := compact_file(name))}
     statuses = {entry['status'] for entry in files.values()}
-    still_over = any(entry.get('within_limit_after') is False and not entry.get('protected_cards')
-                     for entry in files.values())
-    status = ('conflict' if 'conflict' in statuses else
-              'needs_attention' if 'needs_attention' in statuses else
-              'dry_run' if dry_run else
-              'needs_rewrite' if 'needs_rewrite' in statuses or still_over else
-              'compacted' if 'compacted' in statuses else
-              'deferred_active_sessions' if 'deferred_active_sessions' in statuses else
-              'within_limit')
+    if any(entry.get('within_limit_after') is False and not entry.get('protected_cards') for entry in files.values()):
+        statuses.add('needs_rewrite')
+    if dry_run:
+        statuses = statuses & {'conflict', 'needs_attention'} or {'dry_run'}
+    status = next((status for status in ('conflict', 'needs_attention', 'dry_run', 'needs_rewrite', 'compacted',
+                                         'deferred_active_sessions') if status in statuses), 'within_limit')
     return {'status': status, 'directory': relative, 'files': files, 'dry_run': bool(dry_run),
             'limits_file': 'ok', 'deleted_chars': 0, 'model_calls': False}
