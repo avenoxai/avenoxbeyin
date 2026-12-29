@@ -57,6 +57,12 @@ class DeclarationTest(unittest.TestCase):
                 ('Yedek alındı. Öğrenilen: Kilidi önce al.', 'declared', 'Kilidi önce al.'),
                 ('Yedek alındı (iki kez). **Öğrenilen:** Önce ölç', 'declared', 'Önce ölç'),
                 ('Done! Lessons learned: lock first', 'declared', 'lock first'),
+                ('İş bitti. ÖĞRENİLEN: Kilidi önce al.', 'declared', 'Kilidi önce al.'),
+                ('İş bitti. **ÖĞRENİLEN:** Önce ölç.', 'declared', 'Önce ölç.'),
+                ('İş bitti. KALICI ÖĞRENİM: ayarı değiştir.', 'declared', 'ayarı değiştir.'),
+                ('Done. LEARNED: lock first', 'declared', 'lock first'),
+                ('Done! LESSONS LEARNED: lock first', 'declared', 'lock first'),
+                ('İş bitti. ÖĞRENİLEN: YOK', 'bare_none'),
                 ('Yedek alındı. Öğrenilen: yok (rutin)', 'none'),
                 ('Yedek alındı. Öğrenilen: yok', 'bare_none'),
                 # A label on its own line still decides alone.
