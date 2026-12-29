@@ -1629,6 +1629,27 @@ def main(argv=None):
             payload = _read_payload()
         opt_out = opened = False
         if harness == 'antigravity':
+            if native not in ANTIGRAVITY_NATIVE:
+                return answer()
+            event = ANTIGRAVITY_NATIVE[native]
+            if event not in handled_events(harness, events):
+                return answer()
+            if payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+                return answer()
+            paths = payload.get('workspacePaths')
+            if not isinstance(paths, list) or not paths:
+                return answer()
+            if not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+                return answer()
+            folders = [Path(p).resolve(strict=True) for p in paths]
+            cwd = folders[0]
+            link = None
+            if links:
+                from beyin_v3_kapi import linked_root
+                link = linked_root(folders, vault, links)
+            # Check workspace eligibility before importing beyin_v3_hook or reading transcripts.
+            if link is None and not all(eligible(folder, vault, roots) for folder in folders):
+                return answer()
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
                                        antigravity_abnormal_stop, antigravity_subagent_root, _antigravity_nonhuman_start,
                                        _antigravity_nonhuman_turn)
@@ -1653,14 +1674,11 @@ def main(argv=None):
                 first = (native == 'Stop'
                          and not antigravity_abnormal_stop(payload)  # before any transcript read
                          and not _antigravity_nonhuman_turn(payload, native))
-            paths = payload.get('workspacePaths')
-            if not first or not isinstance(paths, list) or not paths:
-                return answer()
-            if not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+            if not first:
                 return answer()
             if native == 'Stop' and antigravity_continued_stop(payload):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
-            payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
+            payload.update(hook_event_name=event, session_id=conversation)
         event = payload.get('hook_event_name')
         # Pi forwards every prompt for [kaydetme]. Claude forwards only when opted in.
         prompt_hook = event == NEXT_PROMPT_EVENT and harness in ('claude', 'pi') and 'Stop' in events
@@ -1671,22 +1689,19 @@ def main(argv=None):
         original_session = payload.get('session_id')
         if not isinstance(original_session, str) or original_session in ('', 'unknown'):
             return answer()
-        if harness == 'antigravity':
-            folders = [Path(p).resolve(strict=True) for p in paths]
-            cwd = folders[0]
-        else:
+        if harness != 'antigravity':
             # The OpenCode service directory has no relation to the session.
             if harness == 'opencode' and not isinstance(payload.get('cwd'), str):
                 return answer()
             cwd = working_directory(payload, harness)
             folders = [cwd]
-        link = None
-        if links:
-            from beyin_v3_kapi import linked_root
-            link = linked_root(folders, vault, links)
-        # Both routes exclude vault-owned folders and must cover every workspace.
-        if link is None and not all(eligible(folder, vault, roots) for folder in folders):
-            return answer()
+            link = None
+            if links:
+                from beyin_v3_kapi import linked_root
+                link = linked_root(folders, vault, links)
+            # Both routes exclude vault-owned folders and must cover every workspace.
+            if link is None and not all(eligible(folder, vault, roots) for folder in folders):
+                return answer()
         from beyin_v3_preferences import read
         settings = read(vault)
         if not settings['auto_sync'] and not opt_out and event != NEXT_PROMPT_EVENT:
