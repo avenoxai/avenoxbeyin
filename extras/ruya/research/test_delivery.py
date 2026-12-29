@@ -799,6 +799,27 @@ class Delivery(DeliveryFixture):
                 self.assertNotIn('İki defa çalıştı',page)
                 self.assertFalse(self.call())
 
+    def test_cancellation_on_its_own_under_the_topic_hides_the_card(self):
+        self.answer('reddet')
+        path = self.dir / 'plan.md'
+        heading = '## Fener kontrolü\n'
+        path.write_text(heading + 'Planlandı.', encoding='utf8')
+        self.card.update(kind='link')
+        key, = self.publish()['ids']
+        model = Mock()
+        model.encode.return_value = [[1., 0.], [0., 1.]]
+        for status in ('İptal edildi.', 'Durum: İptal', 'Reddedildi.'):
+            with self.subTest(status=status):
+                path.write_text(heading + status, encoding='utf8')
+                self.sync()
+                semantic_review.review_open(self.c, self.v, self.s, self.h, model, lambda: True)
+                self.assertEqual(self.inspect(key)['reason'], 'refusal')
+                model.encode.assert_not_called()
+                self.assertNotIn('Fener kontrolü', self.page())
+        for other in ('Otobüs seferi iptal edildi.', '### Otobüs seferi\nİptal edildi.'):
+            path.write_text(heading + other, encoding='utf8')
+            self.assertEqual(self.inspect(key)['reason'], 'overlap')
+
     def test_refusal_under_an_existing_heading_and_new_project_rules(self):
         path=self.dir/'kararlar.md'
         path.write_text('# Fener kontrolü reddedildi\n',encoding='utf8')
