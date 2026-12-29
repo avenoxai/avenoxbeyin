@@ -50,6 +50,22 @@ class LinkTest(ReferenceCase):
             '[çapa](#bolum) [dışarı](../baska-vault/not.md)', '']))
         self.assertEqual(self.dead(), [])
 
+    def test_vault_root_links_fold_turkish_dotted_i_and_keep_root_and_dotless_i_strict(self):
+        self.seed('İletişim/Not.md', '# İletişim\n')
+        self.seed('Arşiv/alt/kira.md', '# Kira\n')
+        self.seed('kir/not.md', '# Kir\n')
+        self.seed('AGENTS.md', '\n'.join([
+            '[İletişim](/iletişim/not.md) [[/iletişim/not]]',
+            '[Taşınan](/alt/kira.md) [Kır](/kır/not.md)', '']))
+        self.assertEqual(self.dead(), [('AGENTS.md', 2, '/alt/kira.md'), ('AGENTS.md', 2, '/kır/not.md')])
+        broken = self.vault / 'İletişim' / 'Kırık.md'
+        try:
+            os.symlink('silinmis.md', broken)
+        except OSError:
+            return
+        self.seed('AGENTS.md', '[Kırık](/iletişim/kırık.md)\n')
+        self.assertEqual(self.dead(), [('AGENTS.md', 1, '/iletişim/kırık.md')])
+
     def test_dead_links_are_listed_with_file_line_and_target(self):
         self.seed('.obsidian/Gizli.md', '# a note in a hidden folder is no target\n')
         self.seed('AGENTS.md', '# Talimat\n\nÖnce [[Silinmiş Not]] oku.\n[rehber](docs/yok.md)\n[[Gizli]]\n')
