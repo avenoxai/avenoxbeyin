@@ -657,16 +657,23 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     dotted, chosen, stale, days = _compile_dotted_patterns(tuple(names)), [], 0, {}
     left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
 
+    # Title, alternate wording and rank can revisit the same source. Count stale ones only once.
+    unavailable = set()
+
     def read(rows):
         """{id: record} of those of these rows that may be delivered."""
         nonlocal stale
         records = []
         for _, id, digest, *_ in rows:
+            if id in unavailable:
+                continue
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
                 records.append(stored_record(payload))
         fresh, old = store._eligible(audience, project, records=records)
-        stale += old
+        if old:
+            stale += old
+            unavailable.update({r["id"] for r in records} - {r["id"] for r in fresh})
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
@@ -688,7 +695,6 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             one = [[row[0], fresh[row[1]], row[3], row[4], query] for row in rows] if len(rows) == 1 else []
             return one[:limit], spelled, stale, 0 if limit is None else max(0, len(one) - limit)
         exact.update((row[1], row) for row in rows if row[1] not in exact)
-        stale = 0
     for row in exact.values():
         row[0] += 2 * BY_NAME + max((other[0] for other in found), default=0)
     found = [*exact.values(), *(row for row in found if row[1] not in exact)]
@@ -824,7 +830,9 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
     ready, more = [], chosen
     while True:
         part, more = more[:2 * limit], more[2 * limit:]
-        still = {r["id"] for r in store._eligible(audience, project, records=[row[1] for row in part])[0]}
+        verified, old = store._eligible(audience, project, records=[row[1] for row in part])
+        stale += old
+        still = {r["id"] for r in verified}
         part = [row for row in part if row[1]["id"] in still]
         if any(_is_task(row[1]) for row in part):
             # Secrets in the title and the fields of a task stay here, and a note that only they brought.
