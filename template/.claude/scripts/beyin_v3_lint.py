@@ -476,9 +476,11 @@ def lint_vault(vault_root, folder=None, *, state=None):
 
     def has_heading(path, heading, markdown):
         if path not in target_text:
+            from beyin_v3_sync import parse
             try:
-                target_text[path] = (vault_root / path).read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeError):
+                # A property can link to another note, but YAML comments and values are not headings or blocks.
+                _, target_text[path] = parse((vault_root / path).read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
                 target_text[path] = None
         if target_text[path] is None:
             return False
