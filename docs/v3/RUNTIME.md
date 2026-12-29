@@ -62,7 +62,7 @@ python3 beyin.py project-scope remove --folder "projects/kariyer"
 python3 beyin.py project-scope prune
 ```
 
-`list` (eylemsiz çağrı da) yalnız okur; ötekiler `.beyin-projects.json` dosyasını düzenler. `prune` bulunamayan klasörleri ve geçersiz yolları çıkarır. Bozuk veya symlink dosyanın üzerine yazılmaz; önce onu onar.
+`list` (eylemsiz çağrı da) yalnız okur; ötekiler `.beyin-projects.json` dosyasını düzenler. `prune` tüm eşlemelerde bulunamayan klasörleri ve geçersiz yolları çıkarır. Bu nedenle `--folder` ve `--project` ile sınırlandırılamaz. Tek bir klasörün bağlantısını kaldırmak için `remove --folder` kullan. Klasör bu sırada başka bir projeye bağlanmış olabilirse `--project kariyer` ekle. Güncel bağlantı beklediğin projeyle eşleşmezse komut durur. Bozuk veya symlink dosyanın üzerine yazılmaz; önce onu onar.
 
 `--shared-unscoped on`, hiçbir projeye atanmamış uygun notları bütün açık proje sorgularına ekler; dış proje köprüsü de buna dahildir. Başka projenin veya `private` notlarını açmaz. Varsayılan kapalıdır. Yalnız `add` ile kullanılır; var olan bir eşlemede ayarı değiştirmek için aynı `add` komutunu yeniden çalıştır:
 
