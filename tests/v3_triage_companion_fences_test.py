@@ -223,6 +223,16 @@ class SectionTest(CompanionCase):
                     report = self.topics()
                     self.assertEqual((report['stale_count'], report['undated_count']), (1, 1))
 
+    def test_top_level_closed_headings_stop_both_counts_until_the_next_active_section(self):
+        for name in ('Closed Threads', '🔒 Kapalı konular', 'Arşiv'):
+            for start in ('# Threads\n', '## Active Threads\n'):
+                with self.subTest(name=name, start=start):
+                    text = f'{start}### Live\n# {name}\n### Old\n**Status:** active\n'
+                    self.assertEqual(self.open_counts(text), (1, 1))
+                    if start.startswith('##'):
+                        self.assertEqual(self.open_counts(text + '## Açık konular\n### New\n'), (2, 2))
+        self.assertEqual(self.open_counts('## Active Threads\n### Live\n# Notlar\n### New\n'), (2, 2))
+
     def test_a_section_with_another_name_is_not_open(self):
         # With no recognized section, the legacy summary can still count headings.
         for name in ('Devam Eden Konular', '🟢 Devam Eden Konular', '**Notlar**', '3. Open-source projects', '🟢'):

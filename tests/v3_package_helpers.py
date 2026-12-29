@@ -268,9 +268,10 @@ class ScratchDirectory(tempfile.TemporaryDirectory):
         for wait in (0.1, 0.4, 1.5, None):
             try:
                 return super().cleanup()
-            except PermissionError:
-                # Windows: a process that a test has just ended can hold its file for a moment longer.
-                if os.name != 'nt' or wait is None:
+            except OSError as exc:
+                # Windows can still report a nonempty directory while a child file's deletion is pending.
+                transient = isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) == 145
+                if os.name != 'nt' or wait is None or not transient:
                     raise
             time.sleep(wait)
 

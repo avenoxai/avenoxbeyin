@@ -626,9 +626,11 @@ class DailySummaryTest(InstalledVault):
                                              '### iş takibi\n**Next:** ışığı aç\n')
         self.task('BODY CLOSED MARKER', body='Status: BİTTİ')
         self.seed('tasks/elle.md', '# HAND WRITTEN DONE\n**Durum:** Tamamlandı (24.12.2026)\n')
+        self.seed('tasks/ay.md', '# MONTH NAME DONE\nDurum: Bitti, 24 Aralık 2026\n')
         self.task('REOPENED', 'due_at: 2026-01-05', body='**Durum:** Tamamlandı')
         self.seed('tasks/bolum.md', '# TWO PARTS\n## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor\n')
         self.seed('tasks/cumle.md', '# SENTENCE\nDurum: eski vana sızdırıyor\n')
+        self.seed('tasks/gelecek.md', '# DATED SENTENCE\nDurum: Fayans 24 Aralık 2026 gelecek\n')
         self.task('RETIRED MARKER', status='superseded')
         self.task('KAPALI ISARETI', status='kapalı')
         for name, indent in (('three', '    '), ('four', '\t')):
@@ -636,10 +638,10 @@ class DailySummaryTest(InstalledVault):
                       body=f'Şablonda şu satır olacak:\n\n{indent}status: done\n\nDaha yapılmadı.')
         text = self.human()
         self.assertIn('EXAMPLE three', text)
-        for wanted in ('EXAMPLE four', 'REOPENED', 'TWO PARTS', 'SENTENCE'):
+        for wanted in ('EXAMPLE four', 'REOPENED', 'TWO PARTS', 'SENTENCE', 'DATED SENTENCE'):
             self.assertIn(wanted, text)
         self.assertEqual(text.count('sıradaki adım'), 1, text)
-        for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
+        for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
     def test_open_work_lines_reach_the_summary(self):
@@ -671,6 +673,14 @@ class DailySummaryTest(InstalledVault):
         for text in ('eski iş', 'iş değil'):
             self.assertNotIn(text, pending)
 
+    def test_top_level_archive_does_not_offer_old_steps(self):
+        pending = self.pending('# Threads\n## Active Threads\n### Hazırlık\nNext: Ölçüyü al\n'
+                               '# Arşiv\n### Eski\nNext: Eski siparişi ver\n'
+                               '## Açık konular\n### Kontrol\nNext: Formu incele\n')
+        self.assertIn('Ölçüyü al', pending)
+        self.assertIn('Formu incele', pending)
+        self.assertNotIn('Eski siparişi', pending)
+
     def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
         pending = self.pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
                                 '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')
@@ -701,6 +711,27 @@ class DailySummaryTest(InstalledVault):
             self.assertIn(wanted, pending)
         for text in ('*', 'Biten madde', 'Komşu', 'Yalnız etiket', 'Başka etiket', 'Başka bölüm', 'kapalı adım'):
             self.assertNotIn(text, pending)
+
+    def test_inline_finished_steps_leave_room_for_open_work(self):
+        pending = self.pending('## Active Threads\n'
+            '### Evrak\nNext: [x] Eskisini gönder\nNext: [ ] Yeniyi imzala\n'
+            '### Kargo\n**Sonraki adım:** ~~Kurye çağır~~\nAçık: Şubeye git\n'
+            '### Talep\nAçık: [-] Talebi büyüt\n'
+            '### Fatura\nOpen: ✅ Ödendi\n')
+        self.assertIn('"Evrak" için sıradaki adım: Yeniyi imzala.', pending)
+        self.assertIn('"Kargo" için açık kalan iş: Şubeye git.', pending)
+        for done in ('Eskisini', 'Kurye', 'Talebi', 'Ödendi'):
+            self.assertNotIn(done, pending)
+
+    def test_discarded_bullet_labels_do_not_return_as_plain_steps(self):
+        pending = self.pending('## Active Threads\n'
+            '### İşaretler\n- Next: [x](a.md) simgesini kontrol et\n'
+            '### Görüşme\n- Tarihi seç\n- Next: [X] Eski davet\n- Açık: ~~Kapandı~~\n'
+            '### Ödeme\nNext:\n✅ Havale tamamlandı\n')
+        self.assertIn('[x](a.md) simgesini kontrol et', pending)
+        self.assertIn('Tarihi seç', pending)
+        for done in ('Eski davet', 'Kapandı', 'Havale'):
+            self.assertNotIn(done, pending)
 
     def test_finished_items_below_step_labels_are_not_pending(self):
         pending = self.pending('## Active Threads\n'

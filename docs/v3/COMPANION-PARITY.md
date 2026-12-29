@@ -37,6 +37,8 @@ Açılışın iyi çalışması için:
 
 - `Threads.md` içinde her konu bir `###` başlığı olsun, altında ayrı paragraf olarak `**Durum:**` ve `**Sonraki adım:**`
   yaz. Yer darken yalnız bu iki alan gösterilir.
+- Uzun ayrıntıyı proje notunda tut, konuya kısa bir durum ve o notun bağlantısını yaz:
+  `**Durum:** Taslak hazır. [[Projeler/Ev/Durum|durum]]`. Yer daralınca satırın sözcükleri kısalır, bağlantı çoğunlukla bütün kalır.
 - Devir kartını en üste `## YYYY-MM-DD HH:MM · etiket · oturum kimliğinin ilk 8 karakteri` başlığıyla aç. Her oturum yalnız
   kendi kartını günceller. `checkpoint` ile yazılan kartın içindeki `##` başlıkları onu bölmez.
 

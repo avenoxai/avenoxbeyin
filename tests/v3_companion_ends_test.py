@@ -369,6 +369,42 @@ class ThreadOverviewTest(unittest.TestCase):
             previous = steps
         self.assertGreater(previous, 100)
 
+    def test_a_cut_topic_line_keeps_the_link_to_its_note(self):
+        links = [f'[[Projeler/Klasor-{i:02d}/Durum-2026-12-{i + 10}|durum]]' for i in range(12)]
+        overview = companion.thread_overview('## Active Threads\n' + '\n\n'.join(
+            f'### Konu {i:02d}\n**Durum:** {"rapor hazır " * 6}. {link}\n\n**Sonraki adım:** {"liste gönder " * 9}.'
+            for i, link in enumerate(links)))
+        for budget in range(1000, len(overview), 100):
+            with self.subTest(budget=budget):
+                text = companion.clip_threads(overview, budget)
+                self.assertLessEqual(len(text), budget)
+                self.assertEqual(len(companion.headings(text, 3)), 12)
+        text = companion.clip_threads(overview, 2800)
+        for i, link in enumerate(links):
+            self.assertIn(link, text)
+        self.assertEqual(text.count('**Durum:** rapor hazır'), 12)
+        self.assertEqual(text.count('**Sonraki adım:** liste gönder'), 12)
+
+    def test_the_words_before_a_link_are_shortened_to_save_it(self):
+        words, link = 'rapor hazır ' * 10, '[[Projeler/Ev/Durum|durum]]'
+        least = 42 + len(link)
+        for size in (len(words + link) - 1, 100, least):
+            with self.subTest(size=size):
+                text = companion.cut_line(words + link + ' sonra', size)
+                self.assertLessEqual(len(text), size)
+                self.assertTrue(text.endswith('… ' + link), text)
+                self.assertTrue(words.startswith(text.removesuffix('… ' + link) + ' '), 'cut inside a word')
+        self.assertEqual(companion.cut_line('**Sonraki adım:** Raporu müşteriye gönderme. ' + link, 70),
+                         '**Sonraki adım:** Raporu müşteriye… ' + link)
+
+    def test_a_line_is_cut_as_before_when_no_link_can_be_saved(self):
+        words, link = 'rapor hazır ' * 10, '[[Projeler/Ev/Durum|durum]]'
+        for line, size in ((words + link, 68), (words + link, 0), (words, 100), (words + '![[kroki.png]]', 125),
+                           ('rapor hazır ' * 5 + '[[Ev|yeni durum]] ' + link, 85)):  # the first link stays whole
+            with self.subTest(line=line[-20:], size=size):
+                self.assertEqual(companion.cut_line(line, size), line[:size])
+
+
 class ContinuityQuestionTest(unittest.TestCase):
     def test_returning_after_a_break_is_a_continuity_question(self):
         for query in (

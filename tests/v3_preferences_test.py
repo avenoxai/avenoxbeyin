@@ -332,6 +332,34 @@ class PreferencesTest(unittest.TestCase):
         self.assertIn('Receipt session=', text)
         self.assertLessEqual(len(text), 2000)
 
+    def test_client_overtaken_before_the_write_lock_observes_the_later_claim(self):
+        from unittest.mock import patch
+
+        settings = prefs.PROFILES['economical']
+        connect = sqlite3.connect
+        clock = 1000
+
+        class DelayedClient(sqlite3.Connection):
+            def execute(db, sql, *args):
+                nonlocal clock
+                if sql == 'BEGIN IMMEDIATE':
+                    # A second hook finishes its check while the first is descheduled.
+                    with patch.object(prefs.sqlite3, 'connect', connect):
+                        self.assertTrue(prefs.claim_check(self.state, settings, 'Stop', now=1001))
+                    clock = 1002
+                return super().execute(sql, *args)
+
+        def delayed(*args, **kwargs):
+            return connect(*args, factory=DelayedClient, **kwargs)
+
+        reason = []
+        with patch.object(prefs.sqlite3, 'connect', delayed), patch.object(prefs, 'time') as timer:
+            timer.time.side_effect = lambda: clock
+            self.assertFalse(prefs.claim_check(self.state, settings, 'Stop', skip_reason=reason))
+        self.assertEqual(reason, [prefs.SKIP_INTERVAL])
+        self.assertFalse(prefs.claim_check(self.state, settings, 'Stop', now=1900))
+        self.assertTrue(prefs.claim_check(self.state, settings, 'Stop', now=1901))
+
     def test_interval_atomic_and_new_session_or_failure_refreshes(self):
         settings = prefs.PROFILES['economical']
         self.assertTrue(prefs.claim_check(self.state, settings, 'Stop', now=1000))
