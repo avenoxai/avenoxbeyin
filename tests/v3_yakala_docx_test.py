@@ -200,6 +200,19 @@ class DocxContentTest(unittest.TestCase):
                 self.assertEqual(extract_docx(docx_bytes(body)),
                                  {'state': 'partial' if issues else 'ready', 'text': text, 'issues': issues})
 
+    def test_hidden_runs_do_not_change_the_visible_price(self):
+        for setting in ('', ' w:val="1"', ' w:val="true"', ' w:val="on"'):
+            with self.subTest(setting=setting):
+                old = f'<w:r><w:rPr><w:vanish{setting}/></w:rPr><w:t>900 / </w:t></w:r>'
+                new = '<w:r><w:t>750</w:t></w:r>'
+                body = paragraph('Fiyat: ', old + new)
+                self.assertEqual(extract_docx(docx_bytes(body)),
+                                 {'state': 'partial', 'text': 'Fiyat: 750', 'issues': ['unsupported_content']})
+        for setting in ('0', 'false', 'off'):
+            visible = f'<w:r><w:rPr><w:vanish w:val="{setting}"/></w:rPr><w:t>750</w:t></w:r>'
+            self.assertEqual(extract_docx(docx_bytes(paragraph('Fiyat: ', visible))),
+                             {'state': 'ready', 'text': 'Fiyat: 750', 'issues': []})
+
     def test_phonetic_guides_keep_only_the_base_text(self):
         ruby = ('<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/>'
                 '<w:hpsRaise w:val="20"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>'
