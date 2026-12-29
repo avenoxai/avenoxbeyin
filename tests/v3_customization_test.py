@@ -5,13 +5,15 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import unittest
 
 from v3_in_process import as_text, beyin_here, install_here
 from v3_package_helpers import (ROOT,
-    ScratchDirectory, build_package, install, isolated_env, run_installer, run_python, snapshot)
+    ScratchDirectory, build_package, isolated_env, rewrite_zip, run_installer, run_python, snapshot)
+from v3_update_test import PreparedFolder
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_exclusions as exclusions
@@ -28,6 +30,18 @@ def module(path):
 
 class VaultTest(unittest.TestCase):
     started = set()  # commands that ran in a process of their own
+    _pkg_dir = None
+    _base_pkg = None
+
+    @classmethod
+    def _ensure_base_pkg(cls):
+        if cls._base_pkg is None:
+            import tempfile
+            td = tempfile.TemporaryDirectory(prefix='v3-cust-pkg-')
+            cls.addClassCleanup(td.cleanup)
+            cls._pkg_dir = Path(td.name).resolve()
+            cls._base_pkg = build_package(cls._pkg_dir / 'base.zip', '9.9.9', isolated_env(cls._pkg_dir / 'home'))
+        return cls._base_pkg
 
     def setUp(self):
         self.new_vault()
@@ -53,7 +67,13 @@ class VaultTest(unittest.TestCase):
         return json.loads(done.stdout) if '--human' not in args else done.stdout
 
     def package(self, version):
-        return build_package(self.base / (version + '.zip'), version, self.env)
+        base_pkg = self._ensure_base_pkg()
+        out = self.base / (version + '.zip')
+        if version == '9.9.9':
+            shutil.copy2(base_pkg, out)
+            return out
+        return rewrite_zip(base_pkg, out, lambda files: files.update(
+            {'manifest.json': json.dumps(json.loads(files['manifest.json']) | {'version': version}).encode()}))
 
     def manifest(self):
         return json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
@@ -255,7 +275,7 @@ class ExclusionTest(VaultTest):
         self.exclude('harnesses/antigravity')
         hooks.unlink()
         self.exclude('harnesses/antigravity')
-        self.install('--uninstall', process=True)
+        self.install('--uninstall')
         self.assertEqual(self.agents.read_text(encoding='utf-8'), '# My rules\nUser content here.\n')
 
     def test_excluded_antigravity_keeps_a_foreign_hook_file_byte_for_byte(self):
@@ -300,13 +320,29 @@ class ExclusionTest(VaultTest):
         self.assertTrue(self.config.is_dir())
 
 class LocalTextTest(VaultTest):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        tmp = ScratchDirectory(prefix='v3-customization-local-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls._class_base = Path(tmp.name).resolve()
+        cls._class_vault = cls._class_base / 'Örnek Vault'
+        cls._class_state = cls._class_base / 'state'
+        cls._class_vault.mkdir()
+        cls._class_env = dict(isolated_env(cls._class_base / 'home'), BEYIN_UPDATES_OFF='1')
+        install_here(cls._class_vault, cls._class_state, cls._class_env, repeated=False).check_returncode()
+        cls._prepared = PreparedFolder(cls._class_base)
+
     def setUp(self):
-        super().setUp()
-        self.install()
+        self._prepared.restore()
+        self.base = self._class_base
+        self.vault = self._class_vault
+        self.state = self._class_state
+        self.env = dict(self._class_env)
         self.claude = self.vault / 'CLAUDE.md'
 
     def install(self):
-        install(self.vault, self.state, self.env).check_returncode()
+        install_here(self.vault, self.state, self.env).check_returncode()
 
     def doctor(self, mode='--json'):
         before = self.files()

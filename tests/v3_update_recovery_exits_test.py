@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from v3_in_process import run_here
 from v3_package_helpers import INSTALLER, ROOT, rewrite_zip, run_python, snapshot
 from v3_update_test import InstalledUpdate, PreparedFolder, release_file
 
@@ -76,18 +77,18 @@ class RecoveryExitsTest(InstalledUpdate):
         with zipfile.ZipFile(self.package) as archive:
             archive.extractall(release)
         command = [release / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state], self.base, self.env]
-        refused = run_python(*command)
+        refused = run_here(*command)
         self.assertEqual(refused.returncode, 1, refused.stdout)
         self.assertIn(b'update-journal.json', refused.stderr)
         os.replace(journal, self.base / 'journal.old')
-        done = run_python(*command)
+        done = run_here(*command)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(self.version(), '3.0.1')
         # A damaged backup says so on rollback and does not stop a reinstall of the same release.
         self.backup.write_bytes(b'{"schema": ')
         with self.assertRaisesRegex(ValueError, r'last-update\.json .* damaged'):
             self.rollback()
-        done = run_python(*command)
+        done = run_here(*command)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         self.assertEqual([path.read_bytes() for path in self.state.glob('last-update.abandoned-*.json')],
                          [b'{"schema": '])  # kept: a reinstall brings no newer backup
@@ -106,7 +107,7 @@ class RecoveryExitsTest(InstalledUpdate):
                     with self.assertRaisesRegex(ValueError, 'cannot write to the state folder'):
                         action()
                 for command in ('rollback', 'recover'):
-                    said = run_python(self.vault / 'beyin.py', ['--human', command], self.vault, self.env)
+                    said = run_here(self.vault / 'beyin.py', ['--human', command], self.vault, self.env)
                     self.assertEqual(said.returncode, 1, said.stdout)
                     self.assertIn('state klasörüne yazamıyor', (said.stdout + said.stderr).decode('utf-8'))
             finally:
@@ -324,7 +325,7 @@ class RecoveryExitsTest(InstalledUpdate):
             self.recover()
         self.assertIn('managed target changed', str(raised.exception))
         self.assertIn('beyin.py rollback', str(raised.exception))
-        result = self.cli('rollback')
+        result = self.cli('rollback', runner=run_here)
         self.assertEqual((result['status'], result['version']), ('rolled_back', '3.0.0'))
         self.assertEqual(result['kept_conflicts'], sorted(changed))
         for name, data in changed.items():
@@ -333,7 +334,7 @@ class RecoveryExitsTest(InstalledUpdate):
         self.assertFalse(self.journal_path.exists())
         # The journal holds the only copy of the bytes it recorded: kept, never deleted.
         self.assertEqual((self.state / result['abandoned_journal']).read_bytes(), pending)
-        self.assertEqual(self.cli('update', '--check', '--package', self.package)['status'], 'available')
+        self.assertEqual(self.cli('update', '--check', '--package', self.package, runner=run_here)['status'], 'available')
         with self.assertRaisesRegex(ValueError, 'Reinstall conflict'):
             self.update()
         self.assertFalse(self.journal_path.exists())
@@ -371,7 +372,7 @@ class RecoveryExitsTest(InstalledUpdate):
             self.rollback()
         saved = next(item for item in self.journal()['operations'] if item['name'] == target)
         self.assertEqual(base64.b64decode(saved['old']), path.read_bytes())
-        result = self.cli('rollback')
+        result = self.cli('rollback', runner=run_here)
         self.assert_finished(result)
         self.assertNotIn('kept_conflicts', result)
         self.assertNotIn('abandoned_journal', result)
@@ -438,7 +439,7 @@ class PendingJournalEntryTest(InstalledUpdate):
             f.write(f'\ndel {name}\n')
 
     def error(self, *args):
-        result = run_python(self.vault / 'beyin.py', [*args, '--json'], self.vault, self.env)
+        result = run_here(self.vault / 'beyin.py', [*args, '--json'], self.vault, self.env)
         self.assertEqual(result.returncode, 1, result.stderr)
         error = json.loads(result.stderr.strip().splitlines()[-1])
         self.assertEqual(error['error'], 'ImportError')
@@ -448,7 +449,7 @@ class PendingJournalEntryTest(InstalledUpdate):
         error = self.error(*args)
         self.assertEqual(error['status'], 'recovery_required')
         self.assertIn(RECOVER, error['hint'])
-        human = run_python(self.vault / 'beyin.py', [*args, '--human'], self.vault, self.env)
+        human = run_here(self.vault / 'beyin.py', [*args, '--human'], self.vault, self.env)
         self.assertEqual(human.returncode, 1)
         self.assertIn(RECOVER.encode(), human.stderr)
         return error
@@ -459,7 +460,7 @@ class PendingJournalEntryTest(InstalledUpdate):
             f.write("\n_new = redact\n\n\ndef redact(text, *args, **options):\n    if not isinstance(text, str):\n"
                     "        raise ValueError('secret filter input must be text')\n    return _new(text, *args, **options)\n")
         for command in ('doctor', 'recap'):
-            result = run_python(self.vault / 'beyin.py', [command, '--json'], self.vault, self.env)
+            result = run_here(self.vault / 'beyin.py', [command, '--json'], self.vault, self.env)
             error = json.loads(result.stderr.strip().splitlines()[-1])
             self.assertEqual((result.returncode, error['status']), (1, 'recovery_required'), error)
             self.assertIn(RECOVER, error['hint'])
@@ -468,7 +469,7 @@ class PendingJournalEntryTest(InstalledUpdate):
         payload = {'hook_event_name': event, 'session_id': 'pending-journal', 'cwd': str(self.vault),
                    'prompt': 'proje durumu nedir'}
         args = ['--vault', self.vault, '--state', self.state, '--harness', 'claude']
-        return run_python(self.scripts / 'beyin_v3_hook.py', args, self.vault, self.env, payload)
+        return run_here(self.scripts / 'beyin_v3_hook.py', args, self.vault, self.env, payload)
 
     def test_commands_need_recovery_only_with_pending_journal(self):
         self.drop_name('beyin_v3.py', 'normalize_trust_metadata')

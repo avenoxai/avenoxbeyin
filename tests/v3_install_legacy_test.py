@@ -1,15 +1,21 @@
 """The installer and what is already there: V2 files, the user's own runners and hooks, no install record."""
 import base64
 import hashlib
+from contextlib import redirect_stderr, redirect_stdout
+import io
+from itertools import product
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import sys
 import subprocess
+import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 import zipfile
 
 from v3_line_endings_test import module, remember_conversions
@@ -640,6 +646,375 @@ class UninstallReadsTheRecordTest(InstallCase):
         alias.unlink()
         self.cli('--uninstall')
         self.assertEqual(settings.read_bytes(), original)
+
+
+_INSTALL_PS1 = ROOT / 'scripts/install.ps1'
+_SESSION_START_PS1 = ROOT / 'template/.claude/hooks/session-start.ps1'
+_LAST_SESSION_SEED = ROOT / 'template/🔮 850-Companion/Last-Session.md'
+_V2_CARD_HEADING = '## Session: YYYY-MM-DD: <etiket>'
+_V3_ONLY = ('note-read', 'note-edit', 'daily/v3/', 'knowledge/v3/outcomes.md', '<session_id[:8]>')
+_PLACEHOLDERS = {'{{OS_NAME}}': 'AylinOS', '{{USER_NAME}}': 'Aylin', '{{USER_BIO}}': 'Urun tasarimcisi',
+                 '{{COMPANION}}': 'Echo', '{{TODAY}}': '2026-12-19'}
+_POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+
+
+class InstallPs1V2LayoutTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    @unittest.skipUnless(os.name == 'nt' and _POWERSHELL, 'Windows PowerShell required')
+    def test_v2_layout_and_router_preserve_line_endings(self):
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                self.check_layout(newline)
+
+    def check_layout(self, newline):
+        vault = self.base / ('LF' if newline == '\n' else 'CRLF')
+        shutil.copytree(ROOT / 'template', vault)
+        shutil.copy2(ROOT / 'scripts/skill.beyin-doktor.windows.md', vault / '.claude/skills/beyin-doktor/SKILL.md')
+        for path in vault.rglob('*'):
+            if path.is_file() and path.suffix in ('.md', '.json'):
+                text = path.read_text(encoding='utf-8')
+                if '{{' in text:
+                    for key, value in _PLACEHOLDERS.items():
+                        text = text.replace(key, value)
+                    path.write_text(text, encoding='utf-8', newline=newline)
+        runner = self.base / ('run-' + vault.name + '.ps1')
+        script = "param([string]$installer, [string]$target)\n. $installer -PreflightOnly\nSync-BeyinV2VaultLayout -VaultPath $target\n"
+        runner.write_bytes(b'\xef\xbb\xbf' + script.encode('utf-8'))
+        result = subprocess.run([_POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(runner),
+                                 str(_INSTALL_PS1), str(vault)],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        agent_skills = sorted(p.name for p in (vault / '.agents/skills').iterdir() if p.is_dir())
+        self.assertEqual(agent_skills, ['beyin-doktor', 'gecmis-import'])
+        self.assertIn('Get-BeyinPython', (vault / '.agents/skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8'))
+        self.assertEqual(sorted(p.name for p in (vault / '.claude/scripts').glob('beyin_v3*.py')), [])
+        for r in ('flush.py', 'compile.py', 'render_codex_hooks.py', 'render_antigravity_hooks.py'):
+            self.assertTrue((vault / '.claude/scripts' / r).is_file(), r)
+        data = (vault / 'CLAUDE.md').read_bytes()
+        self.assertEqual(data, (vault / 'AGENTS.md').read_bytes())
+        if newline == '\r\n':
+            self.assertIn(b'\r\n', data)
+            self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
+        claude_md = data.decode('utf-8')
+        for needed in ('daily/YYYY-MM-DD.md', 'flush.py', 'compile.py', _V2_CARD_HEADING, '## Previous Sessions'):
+            self.assertIn(needed, claude_md)
+        for missing in _V3_ONLY + ('## YYYY-MM-DD HH:MM',):
+            self.assertNotIn(missing, claude_md)
+        self.assertNotRegex(claude_md, r'\{\{[A-Z_]+\}\}')
+
+    def test_install_ps1_stays_windows_powershell_51_loadable(self):
+        source = _INSTALL_PS1.read_text(encoding='utf-8')
+        self.assertFalse(_INSTALL_PS1.read_bytes().startswith(b'\xef\xbb\xbf'))
+        self.assertNotRegex(source, r'(?im)^\s*#requires\s+-Version\s+7')
+        sync = source[source.index('function Sync-BeyinV2VaultLayout'):source.index('if ($PreflightOnly) { return }')]
+        self.assertTrue(sync.isascii())
+
+    def test_frozen_v2_session_start_reads_the_card_heading_install_ps1_writes(self):
+        protocol = re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m[1], 16)), _INSTALL_PS1.read_text(encoding='utf-8'))
+        self.assertIn('`' + _V2_CARD_HEADING + '`', protocol)
+        self.assertNotIn('`## YYYY-MM-DD HH:MM', protocol)
+        self.assertIn("'^## Session:'", _SESSION_START_PS1.read_text(encoding='utf-8'))
+        self.assertTrue(_LAST_SESSION_SEED.read_text(encoding='utf-8').startswith(
+            '# Last Session\n\n## Session: {{TODAY}}: '))
+        bash = shutil.which('bash')
+        if os.name == 'nt' or not bash:
+            self.skipTest('POSIX bash needed to run session-start.sh')
+        vault = self.base / 'vault-sh'
+        hooks = vault / '.claude/hooks'
+        memory = vault / '🔮 850-Companion'
+        hooks.mkdir(parents=True)
+        (vault / '.claude/scripts/.state').mkdir(parents=True)
+        memory.mkdir(parents=True)
+        for name in ('lib.sh', 'session-start.sh'):
+            shutil.copy2(ROOT / 'template/.claude/hooks' / name, hooks / name)
+        card = _V2_CARD_HEADING.replace('YYYY-MM-DD', '2026-12-19').replace('<etiket>', 'kurulum-sonrasi')
+        (memory / 'Last-Session.md').write_text(
+            '# Last Session\n\n' + card + '\nV2_PROTOCOL_CARD_BODY\n\n'
+            '## Session: 2026-12-18: Genesis\nGENESIS_BODY\n\n'
+            '## Previous Sessions\nPREVIOUS_SECRET\n', encoding='utf-8', newline='\n')
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(vault))
+        env.pop('BEYIN_INVOKED_BY', None)
+        result = subprocess.run([bash, str(hooks / 'session-start.sh')],
+                                input='{"session_id":"t-1652","transcript_path":"/tmp/t.jsonl"}\n',
+                                capture_output=True, text=True, encoding='utf-8', env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+        self.assertIn('[Hafıza: Son Oturum]', context)
+        self.assertIn('V2_PROTOCOL_CARD_BODY', context)
+        self.assertIn('GENESIS_BODY', context)
+        self.assertNotIn('PREVIOUS_SECRET', context)
+
+    def test_template_texts_name_both_v2_and_v3_layouts(self):
+        router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
+        row = next(line for line in router.splitlines() if line.startswith('| Geçmiş oturum kaydı |'))
+        self.assertIn('`daily/v3/`', row)
+        self.assertIn('`daily/YYYY-MM-DD.md`', row)
+        for name in ('CLAUDE.md', 'knowledge/index.md', 'knowledge/log.md'):
+            text = (ROOT / 'template' / name).read_text(encoding='utf-8')
+            if name.startswith('knowledge/'):
+                for term in ('V2', 'V3', 'compile.py'):
+                    self.assertIn(term, text)
+            for forbidden in ('\u2014', '\u2013', '\u00e2'):
+                self.assertNotIn(forbidden, text)
+
+
+class ElevatedShellTest(InstallCase):
+    def run_main(self, elevated, *args):
+        out, err = io.StringIO(), io.StringIO()
+        previous = os.umask(0o077)
+        os.umask(previous)
+        argv = ['install_v3.py', '--vault', str(self.vault), '--state', str(self.state), *args]
+        try:
+            with patch.object(self.installer, 'elevated_windows', return_value=elevated), \
+                    clean_environ(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1',
+                                  BEYIN_UPDATES_OFF='1'), \
+                    patch.object(sys, 'argv', argv), redirect_stdout(out), redirect_stderr(err):
+                code = self.installer.main()
+        finally:
+            os.umask(previous)
+        self.assertEqual((code, err.getvalue()), (0, ''))
+        return json.loads(out.getvalue())
+
+    def test_only_an_elevated_install_warns_and_it_still_installs(self):
+        self.assertIn('yönetici', self.run_main(True, '--plan')['elevated_shell_warning'])
+        self.assertNotIn('elevated_shell_warning', self.run_main(False, '--plan'))
+        self.assertFalse(self.state.exists())
+        result = self.run_main(True)
+        self.assertEqual(result['status'], 'installed')
+        self.assertIn('WinError 5', result['elevated_shell_warning'])
+        self.assertTrue((self.state / 'v3-install.json').is_file())
+        self.assertNotIn('elevated_shell_warning', self.run_main(False))
+        self.assertNotIn('elevated_shell_warning', self.run_main(True, '--uninstall'))
+
+    def test_detection_never_stops_the_installer(self):
+        detect = self.installer.elevated_windows
+        self.assertIsInstance(detect(), bool)
+        for platform, answer, expected in (('posix', 1, False), ('nt', 1, True), ('nt', 0, False),
+                                           ('nt', OSError(), False), ('nt', ValueError(), False), ('nt', None, False)):
+            fake = Mock() if answer is not None else object()
+            if answer is not None:
+                fake.windll.shell32.IsUserAnAdmin.side_effect = [answer]
+            with self.subTest(platform=platform, answer=answer), patch.dict(sys.modules, ctypes=fake), \
+                    patch.object(self.installer.os, 'name', platform):
+                self.assertIs(detect(), expected)
+
+
+class InstallPathsTest(InstallCase):
+    def command(self, vault, state, *options):
+        args = ['--vault', vault, '--state', state, *options]
+        done = run_python(INSTALLER, args, self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_reconcile_hooks_survives_cp1252_pipe_with_turkish_vault_path(self):
+        self.env.update(PYTHONUTF8='0', PYTHONIOENCODING='cp1252')
+        vault, state, pinned = (self.base / (name + '-Şule') for name in ('kasa', 'state', 'ozel'))
+        vault.mkdir()
+        pinned.mkdir()
+        self.command(vault, state)
+        runtime = vault / '.beyin-runtime.json'
+        data = json.loads(runtime.read_text(encoding='utf-8-sig'))
+        runtime.write_text(json.dumps(dict(data, state=str(pinned)), ensure_ascii=False), encoding='utf-8')
+        result = self.command(vault, state, '--reconcile-hooks')
+        self.assertIn('status', result)
+        self.assertIn('Şule', json.dumps(result, ensure_ascii=False))
+
+    def test_quoted_tilde_vault_and_state_open_in_the_home_folder(self):
+        vault = self.home / 'kasa-Şule'
+        vault.mkdir()
+        self.env['PYTHONUTF8'] = '1'
+        self.command('~/kasa-Şule', '~/durum')
+        pin = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
+        self.assertEqual(Path(pin['state']), self.home / 'durum')
+        self.assertEqual(list(self.vault.iterdir()), [])
+        for name in ('.omp/hooks/pre/beyin-v3.ts', '.pi/extensions/beyin-v3.ts'):
+            self.assertIn(json.dumps(str(vault)), (vault / name).read_text(encoding='utf-8'), name)
+
+
+_SYM_ROOTS = ('.claude', '.kiro')
+
+
+class SymlinkMirrorUninstallTest(InstallCase):
+    def setUp(self):
+        super().setUp()
+        self.installer.install(self.vault, self.state)
+        self.links = []
+        self.manifest = self.state / 'v3-install.json'
+        for root, skill in product(_SYM_ROOTS, SKILLS):
+            mirror = self.vault / root / 'skills' / skill
+            shutil.rmtree(mirror)
+            canonical = self.vault / '.agents/skills' / skill
+            try:
+                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
+                               check=True, capture_output=True)
+            self.links.append(mirror)
+
+    def damage(self, stale):
+        record = self.record()
+        for link in self.links:
+            key = (link / 'SKILL.md').relative_to(self.vault).as_posix()
+            if stale:
+                record['files'][key].update(installed_hash='0' * 64, installed_content='')
+            else:
+                del record['files'][key]
+        self.manifest.write_text(json.dumps(record), encoding='utf-8')
+
+    def uninstall(self):
+        result = self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertFalse(self.manifest.exists())
+        self.assertFalse(any(os.path.lexists(link) for link in self.links))
+        self.assertFalse((self.vault / '.agents/skills/beyin/SKILL.md').exists())
+
+    def test_uninstall_with_stale_mirror_records(self):
+        self.damage(True)
+        self.uninstall()
+
+    def test_uninstall_with_resolved_only_records(self):
+        self.damage(False)
+        self.uninstall()
+
+    def test_recover_finishes_a_partially_removed_mirror_set(self):
+        updater = module(ROOT / 'template/.claude/scripts/beyin_v3_update.py', 'mirror_recovery')
+        held = self.links[1].parent.resolve() / self.links[1].name
+        def guard(original):
+            def call(path, *args, **kwargs):
+                if path == held:
+                    raise PermissionError('mirror busy')
+                return original(path, *args, **kwargs)
+            return call
+        with patch.object(Path, 'unlink', guard(Path.unlink)), patch.object(Path, 'rmdir', guard(Path.rmdir)):
+            with self.assertRaisesRegex(PermissionError, 'mirror busy'):
+                self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertTrue((self.state / 'update-journal.json').is_file())
+        updater.recover(self.vault.resolve(), self.state.resolve())
+        self.assertFalse(any(os.path.lexists(link) for link in self.links))
+        self.assertFalse((self.state / 'v3-install.json').exists())
+
+    def test_reinstall_renews_mirror_records(self):
+        self.damage(True)
+        self.installer.install(self.vault, self.state)
+        files = self.record()['files']
+        for root, skill in product(_SYM_ROOTS, SKILLS):
+            for field in ('installed_hash', 'installed_content'):
+                self.assertEqual(files[f'{root}/skills/{skill}/SKILL.md'][field],
+                                 files[f'.agents/skills/{skill}/SKILL.md'][field])
+        self.uninstall()
+
+    def test_uninstall_with_embedded_skill_mirrors(self):
+        for root, skill in product(_SYM_ROOTS, ('beyin-kontrol', 'veri-cek')):
+            mirror = self.vault / root / 'skills' / skill
+            shutil.rmtree(mirror)
+            canonical = self.vault / '.agents/skills' / skill
+            try:
+                mirror.symlink_to(os.path.relpath(canonical, mirror.parent), target_is_directory=True)
+            except OSError:
+                if os.name != 'nt':
+                    raise
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(mirror), str(canonical)],
+                               check=True, capture_output=True)
+            self.links.append(mirror)
+        self.uninstall()
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        for skill in ('beyin-kontrol', 'veri-cek'):
+            self.assertFalse((self.vault / '.agents/skills' / skill / 'SKILL.md').exists())
+
+
+class LinkedSkillsRootTest(InstallCase):
+    def setUp(self):
+        super().setUp()
+        (self.vault / '.agents/skills').mkdir(parents=True)
+        (self.vault / '.claude').mkdir()
+        self.enterContext(patch.object(self.installer, 'EMBEDDED_SKILLS', self.installer.EMBEDDED_SKILLS))
+
+    def link(self, name, target):
+        try:
+            (self.vault / name).symlink_to(Path(target), target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+
+    def next_release(self):
+        self.installer.EMBEDDED_SKILLS = tuple((name, text + 'Yeni satır.\n')
+                                               for name, text in self.installer.EMBEDDED_SKILLS)
+        return {name: text for name, text in self.installer.EMBEDDED_SKILLS}
+
+    def text(self, name, root='.agents'):
+        return (self.vault / root / 'skills' / name / 'SKILL.md').read_text(encoding='utf-8')
+
+    def test_update_refreshes_the_skills_the_installer_carries(self):
+        self.link('.claude/skills', '../.agents/skills')
+        self.installer.install(self.vault, self.state)
+        expected = self.next_release()
+        result = self.installer.install(self.vault, self.state)
+        self.assertNotIn('kept_user_skills', result['skills'])
+        for root in ('.agents', '.claude', '.kiro'):
+            self.assertEqual({name: self.text(name, root) for name in expected}, expected, root)
+        self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(list((self.vault / '.agents/skills').iterdir()), [])
+        self.assertTrue((self.vault / '.claude/skills').is_symlink())
+
+    def test_update_refreshes_a_folder_both_clients_link_to(self):
+        (self.vault / '.agents/skills').rmdir()
+        (self.vault / 'Skills').mkdir()
+        self.link('.agents/skills', '../Skills')
+        self.link('.claude/skills', '../Skills')
+        self.installer.install(self.vault, self.state)
+        expected = self.next_release()
+        self.installer.install(self.vault, self.state)
+        self.assertEqual({name: self.text(name) for name in expected}, expected)
+
+    def test_text_the_user_changed_stops_the_update_like_in_an_unlinked_vault(self):
+        self.link('.claude/skills', '../.agents/skills')
+        self.installer.install(self.vault, self.state)
+        edited = self.text('veri-cek') + 'Benim satırım.\n'
+        (self.vault / '.claude/skills/veri-cek/SKILL.md').write_text(edited, encoding='utf-8', newline='\n')
+        self.next_release()
+        with self.assertRaisesRegex(ValueError, r'managed file changed \.agents/skills/veri-cek/SKILL\.md.*skills-local'):
+            self.installer.install(self.vault, self.state)
+        self.assertEqual(self.text('veri-cek'), edited)
+
+    def test_a_link_to_another_skill_or_out_of_the_vault_is_still_the_users(self):
+        carried, self.installer.EMBEDDED_SKILLS = self.installer.EMBEDDED_SKILLS, ()
+        self.installer.install(self.vault, self.state)
+        outside = self.base / 'disari'
+        outside.mkdir()
+        self.link('.claude/skills/veri-cek', '../../.agents/skills/beyin')
+        self.link('.claude/skills/beyin-kontrol', outside)
+        before = self.text('beyin')
+        self.installer.EMBEDDED_SKILLS = carried
+        result = self.installer.install(self.vault, self.state)
+        self.assertEqual(result['skills']['kept_user_skills'], ['beyin-kontrol', 'veri-cek'])
+        self.assertEqual(self.text('beyin'), before)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_managed_file_linked_out_of_the_vault_is_named(self):
+        outside = self.base / 'dotfiles'
+        outside.mkdir()
+        (outside / 'CLAUDE.md').write_text('# Benim kurallarım\n', encoding='utf-8')
+        entry = module(ROOT / 'scripts/beyin_entry.py', 'beyin_linked_out_entry')
+        for name, target in (('CLAUDE.md', outside / 'CLAUDE.md'), ('.kiro', outside)):
+            with self.subTest(name=name):
+                link = self.vault / name
+                try:
+                    link.symlink_to(target, target_is_directory=target.is_dir())
+                except OSError:
+                    self.skipTest('symlinks unavailable')
+                before = sorted(p.relative_to(self.base).as_posix() for p in self.base.rglob('*'))
+                with self.assertRaisesRegex(ValueError, r'escapes vault: ' + name.replace('.', r'\.') + r'\S* leads outside') as stopped:
+                    self.installer.install(self.vault, self.state, plan_only=True)
+                self.assertEqual(sorted(p.relative_to(self.base).as_posix() for p in self.base.rglob('*')), before)
+                shown = entry.update_conflict_text(str(stopped.exception))
+                self.assertIn('kasada hiçbir dosya değişmedi', shown)
+                self.assertIn(name, shown)
+                link.unlink()
+        self.assertEqual((outside / 'CLAUDE.md').read_text(encoding='utf-8'), '# Benim kurallarım\n')
+
 
 if __name__ == '__main__':
     unittest.main()

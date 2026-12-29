@@ -10,7 +10,7 @@ import re
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import as_text, install_here, run_here
+from v3_in_process import as_text, beyin_here, install_here, run_here
 from v3_install_plan_integrity_test import InstallerCase, tree
 from v3_package_helpers import INSTALLER, ROOT, build_package, isolated_env, run_python, snapshot
 from v3_update_test import PreparedFolder, load, load_updater
@@ -30,6 +30,16 @@ CONFLICT = 'Uninstall conflict: managed file changed; preserve and reconcile '
 
 class UninstallKeepsUserTextTest(InstallerCase):
     own_process = False
+    _upgrade_pkg = None
+
+    @classmethod
+    def _ensure_upgrade_pkg(cls):
+        if cls._upgrade_pkg is None:
+            import tempfile
+            td = tempfile.TemporaryDirectory(prefix='v3-uninstall-pkg-')
+            cls.addClassCleanup(td.cleanup)
+            cls._upgrade_pkg = build_package(Path(td.name) / 'upgrade.zip', '3.0.3', isolated_env(Path(td.name) / 'home'))
+        return cls._upgrade_pkg
 
     def setUp(self):
         super().setUp()
@@ -39,8 +49,9 @@ class UninstallKeepsUserTextTest(InstallerCase):
         self.vault, self.state = self.next_case()
 
     def run_cli(self, script, *args):
-        run = run_here if script == INSTALLER and not self.own_process else run_python
-        return as_text(run(script, args, self.vault, self.env))
+        if not self.own_process and (script == INSTALLER or script == self.path('beyin.py')):
+            return as_text(run_here(script, args, self.vault, self.env))
+        return as_text(run_python(script, args, self.vault, self.env))
 
     def ok(self, script, *args):
         result = self.run_cli(script, *args)
@@ -159,8 +170,10 @@ class UninstallKeepsUserTextTest(InstallerCase):
         elif via == 'update':
             package = self.base / 'upgrade.zip'
             if not package.exists():
-                build_package(package, '3.0.3', self.env)
-            self.assertEqual(self.ok(self.vault / 'beyin.py', 'update', '--package', package)['version'], '3.0.3')
+                shutil.copy2(self._ensure_upgrade_pkg(), package)
+            done = as_text(beyin_here(self.vault, self.env, 'update', '--package', package))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)['version'], '3.0.3')
 
     def path(self, name):
         return self.vault / name
@@ -641,7 +654,7 @@ class UnrecordedVaultTest(InstallerCase):
         self.assertEqual((self.vault / 'Müşteri.md').read_text(encoding='utf-8'), 'Sentetik not.\n')
         self.assertEqual((aside / SKILL).read_bytes(), edited)
         self.assertNotIn(b'# another release', (self.vault / OLD_ENGINE).read_bytes())
-        doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        doctor = run_here(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
         self.assertEqual(json.loads(doctor.stdout)['hook_paths']['status'], 'ok', doctor.stdout)
         # Nothing the installer wrote still names the other machine's vault or state.
         old = (str(self.other), str(self.base / 'other state'))

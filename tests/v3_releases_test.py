@@ -15,8 +15,9 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from v3_product_test import ProductCase
-from v3_package_helpers import ROOT, clean_environ, install, run_python, snapshot
+from v3_in_process import install_here, run_here
+from v3_product_test import InstalledVault, ProductCase
+from v3_package_helpers import ROOT, build_package, clean_environ, install, run_python, snapshot
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_releases as releases
 import beyin_v3_update as updater
@@ -415,7 +416,7 @@ class ReleasesTest(ProductCase):
         before = snapshot(self.root)
         for args in (['update', '--metadata-only'], ['update', '--check', '--metadata-only', '--package', 'x'],
                      ['update', '--check', '--dismiss', '3.1.0'], ['rollback', '--check']):
-            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+            result = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(snapshot(self.root), before)
 
@@ -425,5 +426,61 @@ class ReleasesTest(ProductCase):
         self.assertEqual(releases.installed_version(self.vault), '3.0.2')
         self.seed_cache(now=time.time(), v='3.1.0')
         self.assertEqual(releases.status(self.vault, self.state)['status'], 'available')
+
+_SYNCED_BLOCK = (ROOT / 'tests/fixtures/v3/agents-block-3.20.0.md').read_bytes().replace(b'\r\n', b'\n').rstrip(b'\n')
+_BLOCK_RE = re.compile(rb'(?ms)^<!-- beyin-v3:start -->.*?^<!-- beyin-v3:end -->')
+_ABOVE, _BELOW = '# Kendi kurallar\u0131m\n\n'.encode(), '\n\n\u0130mza: Defne\n'.encode()
+
+
+class ReleasedAgentsBlockTest(InstalledVault):
+    def setUp(self):
+        super().setUp()
+        self.router = self.vault / 'AGENTS.md'
+        self.current = _BLOCK_RE.findall(self.router.read_bytes().replace(b'\r\n', b'\n'))[0]
+
+    def install(self):
+        return install_here(self.vault, self.state, self.env, '--version', '3.0.0')
+
+    def test_the_shipped_block_is_listed_for_the_next_release(self):
+        self.assertNotEqual(self.current, _SYNCED_BLOCK)
+        listed = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
+        value = hashlib.sha256(self.current).hexdigest()
+        self.assertIn('"' + value + '"', listed, 'the AGENTS.md block changed: append this digest to RELEASED_AGENTS_BLOCKS')
+
+    def test_a_block_synced_from_another_release_is_replaced_and_rolled_back(self):
+        package = build_package(self.root / 'update.zip', '9.9.9', self.env)
+        for ending in (b'\n', b'\r\n'):
+            with self.subTest(ending=ending):
+                synced = (_ABOVE + _SYNCED_BLOCK + _BELOW).replace(b'\n', ending)
+                self.router.write_bytes(synced)
+                self.beyin('update', '--package', str(package))
+                self.assertEqual(self.router.read_bytes().replace(b'\r\n', b'\n'), _ABOVE + self.current + _BELOW)
+                self.beyin('rollback')
+                self.assertEqual(self.router.read_bytes(), synced)
+
+    def test_claude_md_with_its_own_synced_block(self):
+        claude = self.vault / 'CLAUDE.md'
+        claude.write_bytes(_ABOVE + _SYNCED_BLOCK + _BELOW)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(claude.read_bytes().replace(b'\r\n', b'\n'), _ABOVE + self.current + _BELOW)
+
+    def test_an_edit_inside_the_synced_block_still_stops_the_install(self):
+        edited = _SYNCED_BLOCK.replace(b'## V3 companion', b'## Benim companion')
+        self.assertNotEqual(edited, _SYNCED_BLOCK)
+        for name, body in (('edited', edited), ('added line', _SYNCED_BLOCK.replace(b'\n', b'\nEk kural.\n', 1)),
+                           ('two blocks', _SYNCED_BLOCK + b'\n\n' + _SYNCED_BLOCK), ('trailing space', _SYNCED_BLOCK.replace(b'\n', b' \n', 1))):
+            with self.subTest(case=name):
+                self.router.write_bytes(_ABOVE + body + _BELOW)
+                before = snapshot(self.vault), snapshot(self.state)
+                result = self.install()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'managed file changed AGENTS.md (content differs)', result.stderr + result.stdout)
+                self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+
+    def test_doctor_still_names_a_block_this_machine_did_not_install(self):
+        self.router.write_bytes(_ABOVE + _SYNCED_BLOCK + _BELOW)
+        rows = self.beyin('doctor')['katman']['degisen_yonetilen']
+        self.assertEqual([row['path'] for row in rows], ['AGENTS.md'])
+
 
 if __name__ == '__main__': unittest.main()

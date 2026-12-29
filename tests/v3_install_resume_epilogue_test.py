@@ -8,6 +8,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import beyin_here, run_here
 from v3_install_legacy_test import InstallCase
 from v3_package_helpers import ROOT, build_package
 
@@ -52,8 +53,7 @@ class ResumedInstallEpilogueTest(InstallCase):
 
     def test_a_note_edited_before_the_install_finished_is_answered_with_the_way_out(self):
         def run(*command):
-            return subprocess.run([sys.executable, *map(str, command)], cwd=ROOT, env=self.env, capture_output=True,
-                                  text=True, encoding='utf-8', timeout=600)
+            return run_here(command[0], command[1:], ROOT, self.env)
         note, entry = self.vault / 'Günlük.md', self.vault / 'beyin.py'
         note.write_text('# bugün\n', encoding='utf-8')
         self.interrupted()
@@ -82,9 +82,8 @@ class ResumedInstallEpilogueTest(InstallCase):
         self.assertEqual(resumed['companion']['status'], 'initialized')
         self.assertIn('Core.md', resumed['companion']['created'])
         package = build_package(self.base / 'next.zip', '9.9.9', self.env)
-        update = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'update', '--package', str(package)],
-                                cwd=self.vault, env=dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1'),
-                                capture_output=True, text=True, encoding='utf-8', timeout=600)
+        update = beyin_here(self.vault, dict(self.env, BEYIN_V3_SKIP='1', BEYIN_V3_INTERNAL='1'),
+                            'update', '--package', str(package))
         self.assertEqual(update.returncode, 0, update.stderr)
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '9.9.9')
         self.assertEqual(self.skill_files('beyin-doktor'), [], 'an excluded skill stays out after the update')

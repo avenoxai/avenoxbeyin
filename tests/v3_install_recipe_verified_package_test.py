@@ -11,7 +11,8 @@ import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env
 from v3_update_test import PreparedFolder
 
 RECIPE = ROOT / 'beyin.md'
@@ -97,8 +98,8 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
         (vault / 'notes').mkdir()
         (vault / 'notes' / 'merhaba.md').write_text('# merhaba\n', encoding='utf-8')
         state = self.base / (vault.name + '-state')
-        result = run_python(installer or self.package / 'scripts/install_v3.py',
-                            ['--vault', vault, '--state', state, *install_args], vault, self.env(vault.name))
+        result = run_here(installer or self.package / 'scripts/install_v3.py',
+                          ['--vault', vault, '--state', state, *install_args], vault, self.env(vault.name))
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
         return vault, state
 
@@ -166,8 +167,7 @@ class InstallRecipeVerifiedPackageTest(unittest.TestCase):
     def make_release_copy(self, victim, env):
         shutil.copytree(self.sent_vault(), victim, symlinks=True)
         for _ in range(8):
-            plan = subprocess.run([sys.executable, str(self.package / 'scripts/install_v3.py'), '--vault', str(victim),
-                                   '--plan'], cwd=victim, env=env, capture_output=True, timeout=300)
+            plan = run_here(self.package / 'scripts/install_v3.py', ['--vault', str(victim), '--plan'], victim, env)
             if plan.returncode == 0:
                 return
             message = json.loads(plan.stderr.decode('utf-8'))['message']

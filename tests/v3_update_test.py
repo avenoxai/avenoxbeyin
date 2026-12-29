@@ -17,7 +17,7 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_in_process import run_here
+from v3_in_process import install_here, run_here
 from v3_package_helpers import (ROOT, build_package, changed_runtime_release, clean_environ, isolated_env, rewrite_zip,
                                  run_installer, run_python, snapshot)
 
@@ -181,7 +181,7 @@ class InstalledUpdate(unittest.TestCase):
 
     def install(self, vault, state):
         """A real installation of 3.0.0 for the tests that need another vault."""
-        return run_installer(vault, state, self.env, '--version', '3.0.0', bytecode=False)
+        return install_here(vault, state, self.env, '--version', '3.0.0', repeated=False)
 
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
@@ -306,7 +306,8 @@ class OfflineUpdateTest(InstalledUpdate):
         deleted = '.claude/scripts/beyin_v3.py'
         (self.vault / deleted).unlink()
         before = self.snapshot()
-        same = build_package(self.base / 'same.zip', self.version(), self.env)
+        same = rewrite_zip(self.package, self.base / 'same.zip', lambda files: files.update(
+            {'manifest.json': json.dumps(json.loads(files['manifest.json']) | {'version': self.version()}).encode()}))
         self.assertEqual(self.update(same, preview=True)['status'], 'noop')
         self.assertEqual(before, self.snapshot())
         manifest = self.state / 'v3-install.json'
@@ -407,7 +408,8 @@ class OfflineUpdateTest(InstalledUpdate):
 
 
     def test_a_package_of_the_installed_version_is_not_tried_out(self):
-        same = build_package(self.base / 'same.zip', self.version(), self.env)
+        same = rewrite_zip(self.package, self.base / 'same.zip', lambda files: files.update(
+            {'manifest.json': json.dumps(json.loads(files['manifest.json']) | {'version': self.version()}).encode()}))
         with patch.object(self.module, '_preflight', side_effect=AssertionError('tried out')):
             self.assertEqual(self.update(same)['status'], 'noop')
             for options in ({'check': True}, {'restore_changed': True}):
@@ -874,9 +876,12 @@ class OfflineUpdateTest(InstalledUpdate):
                 restore(*case)
 
     def test_semver_uses_numeric_order_and_rejects_downgrade(self):
-        newer = build_package(self.base / 'newer.zip', '3.0.10', self.env)
+        def restamp(ver):
+            return lambda files: files.update(
+                {'manifest.json': json.dumps(json.loads(files['manifest.json']) | {'version': ver}).encode()})
+        newer = rewrite_zip(self.package, self.base / 'newer.zip', restamp('3.0.10'))
         self.assertEqual(self.update(newer)['status'], 'updated')
-        older = build_package(self.base / 'older.zip', '3.0.2', self.env)
+        older = rewrite_zip(self.package, self.base / 'older.zip', restamp('3.0.2'))
         with self.assertRaises(ValueError):
             self.update(older)
         self.assertEqual(self.version(), '3.0.10')
@@ -900,9 +905,9 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(self.update()['status'], 'updated')
 
     def test_agents_file_without_our_block_does_not_stop_the_update_when_the_block_is_excluded(self):
-        excluded = run_python(ROOT / 'scripts/install_v3.py',
-                              ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
-                               '--exclude-component', 'agents_block'], ROOT, self.env)
+        excluded = run_here(ROOT / 'scripts/install_v3.py',
+                            ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
+                             '--exclude-component', 'agents_block'], ROOT, self.env)
         self.assertEqual(excluded.returncode, 0, excluded.stderr)
         agents = self.vault / 'AGENTS.md'
         agents.write_bytes(b'T\xfcrk\xe7e kural\r\n')
@@ -1103,6 +1108,211 @@ class OfflineUpdateTest(InstalledUpdate):
             self.rollback()
         self.assertEqual(self.version(), '3.0.0')
         self.assertEqual([path.name for path in locked if writable(path)], [])
+
+
+class UpdateAfterStepsTest(InstalledUpdate):
+    changed = False
+
+    def test_shipped_update_preserves_doctor_guide_and_advises_hermes_restart(self):
+        result = self.cli('update', '--package', self.package, runner=run_here)
+        self.assertEqual(result['status'], 'updated')
+        step, = [row for row in result['after_update_steps'] if row['id'] == 'restart-hermes-backend']
+        self.assertNotIn('command', step)
+        self.assertIn('etkinse', step['text'])
+        self.assertIn('yeniden başlat', step['text'])
+        self.assertFalse((self.vault / 'docs').exists())
+        for store in ('.agents', '.claude'):
+            skill = (self.vault / store / 'skills/beyin-doktor/SKILL.md').read_text(encoding='utf-8')
+            self.assertIn(
+                'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/'
+                'PREFERENCES.md#zamanlanmış-sağlık-denetimi-ve-bildirim', skill)
+            for path in ('PI.md', 'OPENBOT.md', 'PREFERENCES.md'):
+                self.assertNotIn(f'`docs/v3/{path}`', skill)
+
+    def test_shipped_hermes_step_follows_the_hermes_exclusion(self):
+        for number, excluded in enumerate((['adapters/hermes'], ['adapters'], ['adapters/kiro']), start=2):
+            with self.subTest(excluded=excluded):
+                (self.vault / '.beyin-exclusions.json').write_text(
+                    json.dumps({'excluded_components': excluded}), encoding='utf-8')
+                version = f'3.0.{number}'
+                def restamp(files, version=version):
+                    metadata = json.loads(files['manifest.json'])
+                    metadata['version'] = version
+                    files['manifest.json'] = json.dumps(metadata).encode()
+                package = rewrite_zip(self.package, self.base / f'release-{version}.zip', restamp)
+                with patch.dict(os.environ, self.env, clear=True), patch.dict(sys.modules), \
+                        patch.object(sys, 'path', list(sys.path)):
+                    result = self.update(package)
+                self.assertEqual(result['status'], 'updated')
+                ids = [row['id'] for row in result.get('after_update_steps', [])]
+                self.assertIn('local-skill-additions', ids)
+                self.assertEqual('restart-hermes-backend' in ids, excluded == ['adapters/kiro'])
+
+    def conditions(self, *expected):
+        (self.base / 'outside').touch()
+        (self.vault / 'user-note.md').touch()
+        (self.vault / 'foo').mkdir()
+        (self.vault / 'foo/bar').touch()
+        cases = ['always', 'yakala_installed', 'vault_in_git', 'trust_review_required',
+                 'file_exists:user-note.md', 'file_exists:../outside', r'file_exists:foo\bar',
+                 f'file_exists:{self.base / "outside"}']
+        steps = [dict(id=f'step-{i}', text=cond, condition=cond) for i, cond in enumerate(cases)]
+        change = release_file('after-update.json', json.dumps(steps).encode())
+        res = self.update(rewrite_zip(self.package, self.base / 'steps.zip', change))
+        self.assertEqual(res['status'], 'updated')
+        self.assertEqual([s['text'] for s in res['after_update_steps']], ['always', *expected, 'file_exists:user-note.md'])
+
+    def test_conditions_and_local_files_only(self):
+        self.conditions()
+
+    def test_after_update_steps_yakala_and_git_matching(self):
+        (self.state / 'yakala.json').write_text('{}', encoding='utf-8')
+        (self.vault / '.git').mkdir()
+        self.conditions('yakala_installed', 'vault_in_git')
+
+    def test_human_result_formatting_for_after_update_steps(self):
+        beyin_entry = load(ROOT / 'scripts/beyin_entry.py', 'entry_steps')
+        steps = [{'id': 'step-1', 'text': 'Run migration command', 'command': 'python3 migrate.py'},
+                 {'id': 'step-2', 'text': 'Check docs'}]
+        result = {'status': 'updated', 'from_version': '3.0.0', 'version': '3.0.1', 'after_update_steps': steps}
+        output = beyin_entry.human_result(result, 'update')
+        self.assertIn('Run migration command (python3 migrate.py)', output)
+        self.assertIn('Check docs', output)
+
+    def test_legacy_package_without_after_update_updates_cleanly(self):
+        def remove_steps(files):
+            metadata = json.loads(files['manifest.json'])
+            metadata.pop('after_update_steps', None)
+            files['manifest.json'] = json.dumps(metadata).encode()
+        rewrite_zip(self.package, self.package, remove_steps)
+        res = self.update()
+        self.assertEqual(res['status'], 'updated')
+        self.assertNotIn('after_update_steps', res)
+
+
+class HomepageRollbackGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.vault = self.root / 'vault'
+        self.state = self.root / 'state'
+        self.vault.mkdir()
+        self.state.mkdir()
+        self.updater = load_updater()
+        self.module = self.vault / '.claude/scripts/beyin_v3_homepages.py'
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(b'HOMEPAGE_ROLLBACK_POLICY = 1\n')
+        backup = dict(schema=1, vault=str(self.vault), direction='update', operations=[
+            dict(scope='vault', name='.claude/scripts/beyin_v3_homepages.py',
+                 old=None, new=self.updater.encode(self.module.read_bytes()))])
+        (self.state / 'last-update.json').write_text(json.dumps(backup))
+
+    def write(self, relative, text):
+        path = self.vault / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode('utf-8'))
+
+    def assert_rolls_back(self):
+        result = self.updater.rollback(self.vault, self.state)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertFalse(self.module.exists())
+
+    def assert_blocked(self, *names):
+        with self.assertRaisesRegex(ValueError, 'rollback blocked') as caught:
+            self.updater.rollback(self.vault, self.state)
+        for name in names:
+            self.assertIn(name, str(caught.exception))
+        self.assertTrue(self.module.exists())
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        return str(caught.exception)
+
+    def test_quotations_and_unindexed_files_do_not_block(self):
+        quote = 'Forum alintisi: ayarlarda workspace_homepage: true yazinca ana sayfa acilir.'
+        self.write('Inbox/Yakala/kart.md',
+                   '---\ntur: "yakala"\nbaslik: "' + quote + '"\nvisibility: "private"\n---\n\n'
+                   '# ' + quote + '\n\n## Secim\n\n> ' + quote + '\n')
+        self.write('notes/Ayar.md', 'Obsidian icin `workspace_homepage: true` ve "workspace_homepage": True yaz.\n')
+        self.write('notes/Json.md', '---\n{"title": "\'workspace_homepage\': true"}\n---\nBody.\n')
+        self.write('notes/Bos.md', '---\nworkspace_homepage: false\n---\nworkspace_homepage: true\n')
+        self.write('notes/Kart.md', '---\nbaslik: "<!-- beyin-field: alintisi"\n---\nGovde.\n')
+        for relative in ('.git/notes/x.md', 'node_modules/pkg/README.md', 'Inbox/.ham/kayit.md'):
+            self.write(relative, '---\nworkspace_homepage: true\n---\n<!-- beyin-field:{} -->\n')
+        self.assert_rolls_back()
+
+    def test_homepages_block_and_name_only_the_affected_notes(self):
+        self.write('notes/Diger.md', 'Ordinary note.\n')
+        header = '---\ntitle: Ana\n---\n'
+        cell = ('- **Tarih:** <!-- beyin-field:{"field": "facts.tarih", "record_id": "x", '
+                '"source": "notes/Kaynak.md"} -->12 Nisan<!-- /beyin-field --> _(salt okunur)_\n')
+        for text in ('---\ntitle: Ana\nworkspace_homepage: true\n---\n# Ana\n',
+                     '\ufeff---\r\ntitle: Ana\r\nworkspace_homepage: true # baglandi\r\n---\r\nGovde\r\n',
+                     '---\n{"title": "Ana", "workspace_homepage": true}\n---\nOld copied value\n',
+                     '---\n{"workspace_homepage":\n  true}\n---\n',
+                     '---\ntitle: Ana\nworkspace_homepage: true\n',
+                     header + cell, '# Ana\n\n' + cell,
+                     header + '<!-- beyin-homepage-create:' + '0' * 64 + ' -->\n',
+                     header + 'x' * (1024 * 1024 + 65536 - 10) + cell):
+            with self.subTest(text=text[:120]):
+                self.write('notes/Ana Sayfa.md', text)
+                self.assertNotIn('Diger', self.assert_blocked('notes/Ana Sayfa.md'))
+
+    def test_block_lists_a_bounded_number_of_notes(self):
+        notes = {'split.md': 'x' * (1024 * 1024 - 5) + '<!-- beyin-field:{} -->',
+                 'damaged.md': '---\n{"workspace_homepage": true,}\n---\n',
+                 'case.MD': '---\nworkspace_homepage: true\n---\n',
+                 'one.md': '<!-- beyin-homepage-create:1 -->', 'two.md': '<!-- beyin-field:{} -->'}
+        for name, text in notes.items():
+            self.write(name, text)
+        self.assertNotIn(' more)', self.assert_blocked(*notes))
+        for name in ('six.md', 'seven.md'):
+            self.write(name, notes['case.MD'])
+        message = self.assert_blocked()
+        self.assertEqual(sum(name in message for name in (*notes, 'six.md', 'seven.md')), 5)
+        self.assertIn('2 more', message)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs are a POSIX file type')
+    def test_fifo_named_markdown_does_not_hang_rollback(self):
+        self.write('notes/Page.md', 'Human note.\n')
+        fifo = self.vault / 'notes/x.md'
+        os.mkfifo(fifo)
+        outcome = {}
+        def run():
+            try:
+                outcome['result'] = self.updater.rollback(self.vault, self.state)
+            except BaseException as exc:
+                outcome['error'] = exc
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(120)
+        if worker.is_alive():
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(30)
+            self.fail('rollback blocked on a FIFO named *.md')
+        self.assertNotIn('error', outcome, outcome.get('error'))
+        self.assertEqual(outcome['result']['status'], 'uninstalled')
+        self.assertTrue(fifo.exists())
+
+    def test_symlinked_scripts_folder_with_policy_allows_rollback(self):
+        self.write('notes/Ana.md', '---\nworkspace_homepage: true\n---\n# Ana\n')
+        shared = self.vault / 'shared/scripts/beyin_v3_homepages.py'
+        shared.parent.mkdir(parents=True)
+        new_bytes = b'HOMEPAGE_ROLLBACK_POLICY = 1\n# new\n'
+        old_bytes = b'HOMEPAGE_ROLLBACK_POLICY = 1\n# old\n'
+        shared.write_bytes(new_bytes)
+        backup = dict(schema=1, vault=str(self.vault), direction='update', operations=[
+            dict(scope='vault', name='shared/scripts/beyin_v3_homepages.py',
+                 old=self.updater.encode(old_bytes), new=self.updater.encode(new_bytes))])
+        (self.state / 'last-update.json').write_text(json.dumps(backup))
+        result = self.updater.rollback(self.vault, self.state)
+        self.assertEqual(result['status'], 'uninstalled')
+        self.assertEqual(shared.read_bytes(), old_bytes)
+        shared.write_bytes(new_bytes)
+        legacy_backup = dict(schema=1, vault=str(self.vault), direction='update', operations=[
+            dict(scope='vault', name='shared/scripts/beyin_v3_homepages.py',
+                 old=self.updater.encode(b'# legacy without policy\n'), new=self.updater.encode(new_bytes))])
+        (self.state / 'last-update.json').write_text(json.dumps(legacy_backup))
+        with self.assertRaisesRegex(ValueError, 'rollback blocked') as caught:
+            self.updater.rollback(self.vault, self.state)
+        self.assertIn('notes/Ana.md', str(caught.exception))
 
 
 if __name__ == '__main__':

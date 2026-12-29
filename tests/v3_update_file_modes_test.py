@@ -7,7 +7,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, install, isolated_env, run_python
+from v3_in_process import install_here, run_here
+from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, isolated_env
 
 from v3_update_test import load, load_updater, prove_releases_once
 
@@ -36,7 +37,7 @@ class ModeCase(unittest.TestCase):
         prove_releases_once(self.updater)
 
     def install(self):
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env, '--version', '3.0.0', repeated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def launchers(self):
@@ -78,7 +79,7 @@ class UpdateFileModesTest(ModeCase):
             path.chmod(0o600)
 
     def preview(self):
-        result = run_python(self.vault / 'beyin.py', ['update', '--plan', '--package', self.package], self.vault, self.env)
+        result = run_here(self.vault / 'beyin.py', ['update', '--plan', '--package', self.package], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)['files']
 

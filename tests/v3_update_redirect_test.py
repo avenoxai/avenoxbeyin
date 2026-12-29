@@ -5,7 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, install, isolated_env
+from v3_in_process import install_here
+from v3_package_helpers import INSTALLER, ScratchDirectory, changed_runtime_release, isolated_env
 
 from v3_update_test import load, load_updater, prove_releases_once
 
@@ -28,8 +29,8 @@ class RedirectedChildrenTest(unittest.TestCase):
         self.env = isolated_env(self.base / 'home')
 
     def install(self):
-        result = install(self.vault, self.state, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        result = install_here(self.vault, self.state, self.env, '--version', '3.0.0', repeated=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.package = self.base / 'release.zip'
         self.package.write_bytes(changed_runtime_release())
 
