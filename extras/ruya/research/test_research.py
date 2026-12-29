@@ -196,6 +196,14 @@ class ResearchLibraryTests(unittest.TestCase):
         decision = _verdict("researcher_a:" + candidate["local_id"], verdict, "Denetlendi.")
         return self.rehearse([reply("candidates", [candidate])], [reply("candidates"), reply("verdicts", [decision])])
 
+    def test_a_copy_of_a_counterexample_cannot_supply_a_second_success(self):
+        candidate = _candidate("deneme", "skill", self.sources, success_ids=self.sources,
+                               target_id="ev_s2", counter_ids=["ev_s1_dup"],
+                               skill=_skill("Sabah", ["Basıncı düşür."], "Yağmur", "Ölç."))
+        result = self.reviewed(candidate, "approve")
+        self.assertEqual(result["candidates"][0]["sufficiency"]["distinct_success_count"], 1)
+        self.assertEqual(result["cards"], [])
+
     def test_incomplete_skill_even_if_approved(self):
         candidate = _candidate("eksik", "skill", self.sources, success_ids=self.sources,
                                skill=_skill("Sabah", ["Basıncı düşür."]))
