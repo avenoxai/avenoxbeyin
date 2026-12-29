@@ -291,6 +291,15 @@ class CenterTests(unittest.TestCase):
         self.assertIn("2028-12-24](%s) · Saksı" % (older/"REPORT.md").as_uri(), pages[center.PENDING])
         self.assertEqual(pages[center.PENDING].count("Saksı"), 1)
 
+    def test_missed_first_monthly_check_is_not_a_month_of_waiting(self):
+        now = datetime(2028, 12, 11, 17, tzinfo=timezone.utc)
+        args = dict(self.args, now=now, first={"monthly": date(2028, 12, 1)})
+        page = center.render(**args)[center.HOME]
+        self.assertIn("| Stratejik | Kayıt yok | 2028-12-12 12.30 |", page)
+        self.report()
+        page = center.render(**args)[center.HOME]
+        self.assertIn("| Stratejik | 2028-12-01 12.00 · tamamlandı | 2029-01-01 12.30 |", page)
+
     def test_monthly_retry_is_due_at_the_next_daily_check(self):
         folder = self.private / "monthly-2028-12-01"
         folder.mkdir()
