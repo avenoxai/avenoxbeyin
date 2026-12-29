@@ -1,5 +1,6 @@
 """Rüya worker. Isolated stdio threads for independent multi-turn readers."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -46,10 +47,15 @@ def remaining() -> float | None:
         rl = data['rateLimits']
         if rl['rateLimitReachedType'] or data.get('ordinaryUsageAllowed') is False:
             return None
-        windows = [w for w in (rl['primary'],rl['secondary']) if w]
-        if not any(w['windowDurationMins']==10080 for w in windows):
-            raise ValueError()
-        if any(not 0 <= w['usedPercent'] <= 100 or (w['resetsAt'] or 0)<=time.time() for w in windows):
+        windows = [w for w in (rl['primary'], rl['secondary']) if w is not None]
+        now = time.time()
+        for window in windows:
+            used, reset = window['usedPercent'], window['resetsAt']
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                raise ValueError()
+            if type(reset) not in (int, float) or not math.isfinite(reset) or reset <= now:
+                raise ValueError()
+        if not any(w['windowDurationMins'] == 10080 for w in windows):
             raise ValueError()
         return float(100-max(w['usedPercent'] for w in windows))
     except Exception:
