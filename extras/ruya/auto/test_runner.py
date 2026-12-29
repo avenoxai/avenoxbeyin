@@ -362,7 +362,7 @@ class Flow(unittest.TestCase):
                         saved=r.load(self.dest/"packet.json")
                         found=real(project,self.dest/"history",enabled=True,now=self.now,allow_large=True)
                         self.assertEqual(found["batch"]==saved["batch"],when!="old")
-                        self.assertTrue(r.review.same_chat(found,saved["automation"]["sessions"]))
+                        self.assertLessEqual({m["id"] for m in found["messages"]},set(saved["automation"]["scanned"]))
 
     def test_a_changed_batch_stays_refused_after_an_optional_reader_swallowed_the_first_refusal(self):
         # The Jev meter turns a refusal into "stopped" and the run goes on to its last look at the sources.
@@ -425,7 +425,7 @@ class Flow(unittest.TestCase):
         mapping={"n1":{"path":"x.md"},"n2":{"path":"y.md"}}
         raw=[dict(id="a"*64,session="b"*20,role="user",at="2026-12-19T14:30:00+00:00",
                   text="İkinci vana için ölçüm tarihi 24 Aralık olarak kesinleşti. Takvime yazılmadı.")]
-        view=dict(batch="c"*64,since=None,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
+        view=dict(batch="c"*64,since=None,scanned=["a"*64],messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
         scope=dict(notes_scan=dict(eligible_passages=2,undated_documents=0,source_read_errors=0),
                    chat_status="ok",messages_seen=1,eligible_messages=1)
         scope.update(coverage)

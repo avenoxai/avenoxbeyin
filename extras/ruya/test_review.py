@@ -220,7 +220,7 @@ class AutomaticReview(CommandReview):
     def test_a_transcript_the_client_deleted_after_the_scan_does_not_hold_the_packet(self):
         self.add("Seçime girmeyen eski ileti", path=self.proj/"old.jsonl", age=5)
         self.packet["batch"] = self.view()["batch"]
-        self.meta["sessions"] = review.sessions(self.view()["messages"])
+        self.meta["scanned"] = [m["id"] for m in self.view()["messages"]]
         self.resave()
         (self.proj/"old.jsonl").unlink()
         self.prepare_close()
@@ -228,7 +228,7 @@ class AutomaticReview(CommandReview):
         self.assertEqual(self.history()[-1]["batch"], self.packet["batch"])  # the center closes the report by it
 
     def test_only_a_missing_transcript_is_forgiven(self):
-        self.meta["sessions"] = review.sessions(self.initial["messages"])
+        self.meta["scanned"] = [m["id"] for m in self.initial["messages"]]
         self.resave()
         kept = self.path.read_bytes()
         for path in (self.path, self.proj/"new.jsonl"):

@@ -183,7 +183,7 @@ def inputs(mode, end, now):
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
-            view["scanned"]=review.sessions(view["messages"])
+            view["scanned"]=[m["id"] for m in view["messages"]]
             raw=notes_auto.filter_messages(VAULT,STATE,PRIVATE,view["messages"])
             if any(not re.fullmatch("[a-f0-9]{64}",r["id"]) for r in raw): raise ValueError("message ID")
             scope["eligible_messages"]=len(raw)
@@ -226,11 +226,9 @@ def run_review(mode,end,now,dest,*,probe=False):
             if stamp==current: return True
             try: found=weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now,allow_large=True,since=view["since"])
             except (OSError,ValueError,ozet.Hata): continue
-            if found["batch"]!=view["batch"]:
-                sent={m["id"] for m in weekly_auto._select(view,notes)[0]}
-                sent={r["session"] for r in view["messages"] if r["id"] in sent}
-                if not (review.same_chat(found,view["scanned"]) and sent<={m["session"] for m in found["messages"]}):
-                    return False # the stamp stays old, so every later look refuses too
+            sent={raw[int(m["id"][3:])-1]["id"] for m in weekly_auto._select(view,notes)[0]}
+            if not sent<={m["id"] for m in found["messages"]}<=set(view["scanned"]):
+                return False # the stamp stays old, so every later look refuses too
             # Rows that land during this scan are later than the batch too. The next look scans them.
             stamp=current
             return True
@@ -256,7 +254,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                 elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
                 return result
         except Exception as exc:
-            exc.unsent=not (elapsed or reader.sent)
+            exc.unsent=not elapsed and reader.thread is None # it never reached the model
             raise
     commit_packet=None
     if mode=="weekly":
@@ -281,7 +279,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             if not guard(): raise PermissionError("source changed")
             selected = [mid for alias,mid in aliases.items() if alias in scope["evidence_dates"]]
             packet["automation"] = dict(
-                version=config.VERSION, at=now.isoformat(), messages=selected, sessions=view.get("scanned",{}),
+                version=config.VERSION, at=now.isoformat(), messages=selected, scanned=view["scanned"],
                 notes=[n for n in notes if n["id"] in packet["notes"]],
                 mapping={k:mapping[k] for k in packet["notes"]}, since=view["since"],
                 settings=review.settings_digest(config.SETTINGS), expanded_astra=notes_auto.EXPANDED,

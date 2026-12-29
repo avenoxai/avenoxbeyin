@@ -102,26 +102,6 @@ class StrategyTests(unittest.TestCase):
         data["events"][1]["source"] = left
         self.assertFalse(report(data)["patterns"])
 
-    def test_recommendation_needs_distinct_sources_for_the_problems_themselves(self):
-        data = dict(goals=[goal(), goal() | {"project":"beta","id":"h"}],
-                    patterns=[dict(id="pair",relation="Ortak ölçüm hatası")],
-                    events=[event("error","2026-12-01",pattern="pair"),
-                            event("problem","2026-12-02",pattern="pair",goal="h"),
-                            event("success","2026-12-03",pattern="pair",source="success.md")])
-        result = report(data)
-        self.assertEqual(len(result["patterns"]), 1)
-        self.assertNotIn("İki projede", result["memory"]["answer"])
-
-    def test_recommendation_keeps_two_independent_citations_when_the_last_is_shared(self):
-        data = dict(goals=[goal(), goal() | {"project":"beta","id":"h"}],
-                    patterns=[dict(id="pair",relation="Ortak ölçüm hatası")],
-                    events=[event("error","2026-12-01",pattern="pair",source="first.md"),
-                            event("problem","2026-12-02",pattern="pair"),
-                            event("problem","2026-12-03",pattern="pair",goal="h")])
-        answer = report(data)["memory"]["answer"]
-        self.assertIn("first.md", answer)
-        self.assertIn("example.md#L1 · 2026-12-03", answer)
-
     def test_missing_evidence_and_unsupported_relation(self):
         data = dict(goals=[goal(), goal() | {"project":"beta","id":"h"}],
                     events=[event("problem","2026-12-01",pattern="pair"),

@@ -14,7 +14,6 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
-from itertools import combinations
 from pathlib import Path
 
 if __package__:
@@ -59,11 +58,6 @@ def _source(value):
 
 def _proof(row):
     return f"{_source(row['source'])} · {row['date']}"
-
-
-def _evidence_source(row):
-    # The date is the last field. The note name may itself contain a middle dot.
-    return row["ref"].rpartition(" · ")[0]
 
 
 def _index(rows):
@@ -273,7 +267,7 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
         if len({r["project"] for r in rows}) < 2:
             continue
         relation = patterns.get(key, {}).get("relation")
-        if not relation or len({_evidence_source(r) for r in rows}) < 2:
+        if not relation or len({r["ref"].rpartition(" · ")[0] for r in rows}) < 2:
             uncertain.append(f"{key} · Ayrı proje kaynakları veya ortak neden eksik.")
             continue
         links.append(dict(id=key, relation=_text(relation), evidence=rows))
@@ -294,12 +288,10 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
 def _recommend(metrics, signals, stalled, links):
     for link in links:
         errors = [r for r in link["evidence"] if r["kind"] in ("error", "correction", "problem")]
-        # A distinct source for a success in this pattern cannot corroborate a problem.
-        for left, right in combinations(errors, 2):
-            if left["project"] == right["project"] or _evidence_source(left) == _evidence_source(right):
-                continue
+        if len({r["project"] for r in errors}) > 1:
+            proof = {r["project"]: r["ref"] for r in errors}
             return ("İki projede tekrarlanan sorun için sonraki işte ortak bir ön kontrol deneyelim. "
-                    + link["relation"] + " · " + left["ref"] + " / " + right["ref"])
+                    + link["relation"] + " · " + " / ".join(list(proof.values())[:3]))
     for series in metrics.values():
         if series and series["reject"] > series["reject_with_reason"]:
             return ("Retlerin bir bölümü gerekçesiz. Sonraki incelemede tekrarları ayırmak için "

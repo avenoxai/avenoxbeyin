@@ -109,6 +109,8 @@ class NoteBoundary(unittest.TestCase):
         for sunday,expected in (("2026-12-20",["2026-12-19"]),("2026-12-27",["2026-12-20"]),("2027-01-03",[])):
             with self.subTest(sunday):  # every note is news in exactly one report
                 self.assertEqual([r["date"] for r in n.collect(*self.args,sunday,"weekly")[0]],expected)
+        self.add("daily/2026-12-18.md","Sera için gübre denendi.",modified="2026-12-18",remote_allowed=False)
+        self.add("daily/2026-12-17.md","Sera için gölgelik denendi.",modified="2026-12-17",visibility="private")
         both=n.collect(*self.args,"2026-12-27","weekly",days=14)[0]  # the report of the 20th failed
         self.assertEqual(sorted(r["date"] for r in both),["2026-12-19","2026-12-20"])
 

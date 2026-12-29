@@ -153,7 +153,6 @@ class Session:
     def __init__(self,role,work):
         self.role=role
         self.stats=[]
-        self.sent=False
         self.thread=None
         self.p=None
         self.guard=lambda: True
@@ -191,7 +190,6 @@ class Session:
         left=self._quota()
         missing=settings.cleared(self.guard,self.permitted)
         if missing:raise RuntimeError('source_or_trial_changed' if missing=='source' else 'permission_withdrawn')
-        self.sent=True
         result,usage,tid=self._bounded(_ask,self.thread,self._call,self._events,20+len(self.stats),prompt,schema)
         stat=dict(model=MODEL,role=self.role,thread=tid,turn=len(self.stats)+1,seconds=round(time.monotonic()-start,3),
                   remaining=left,input_tokens=usage.get('inputTokens'),cached_input_tokens=usage.get('cachedInputTokens'),output_tokens=usage.get('outputTokens'))

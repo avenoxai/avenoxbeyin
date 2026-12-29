@@ -22,19 +22,6 @@ def note_key(key, text):
     return digest(["local-note", key, text])
 
 
-def sessions(messages):
-    """One digest for each scanned transcript. Claude Code deletes the old ones, about 30 days after their last row."""
-    ids = {}
-    for m in messages:
-        ids.setdefault(m["session"], []).append(m["id"])
-    return {key: digest(rows) for key, rows in ids.items()}
-
-
-def same_chat(view, scanned):
-    """Whether the live chat holds nothing the scan did not. A transcript may be gone, a new or changed one may not."""
-    return sessions(view["messages"]).items() <= scanned.items()
-
-
 def provenance(private, seen, load):
     """What each evidence ID of the automatic weekly packets stands for: a place in a note, or a chat message.
 
@@ -145,8 +132,8 @@ def bind_automatic(view, packet, validator, vault, state, private):
     meta = packet["automation"]
     ids = meta["messages"]
     wanted = set(ids)
-    # Older packets do not name their transcripts.
-    if ((view["batch"] != packet["batch"] and not same_chat(view, meta.get("sessions", {}))) or not isinstance(ids,list)
+    # Claude Code deletes old transcripts. A message may be gone since the scan, a new or changed one may not appear.
+    if ((view["batch"] != packet["batch"] and not {m["id"] for m in view["messages"]} <= set(meta.get("scanned", ()))) or not isinstance(ids,list)
             or len(ids) != len(wanted) or not all(weekly.ID.fullmatch(k) for k in ids)):
         raise ValueError("Changed automatic review")
     validator.renew(vault,state,private,meta["mapping"])
