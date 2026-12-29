@@ -390,6 +390,15 @@ class SearchTest(unittest.TestCase):
                                  "03.12.2026 tarihinde kime söz vermiştik"):
                     self.assertEqual(self.ids(question), [source[:-3]], question)
 
+    def test_a_short_excerpt_selects_the_requested_date_instead_of_the_first_of_that_year(self):
+        self.write("takvim.md", "2026-03-12 toplantı ertelendi.\n" + LONG + "\n2026-12-03 toplantı onaylandı.")
+        for query in ("3 Aralıkta toplantı", "03.12.2026", "2026-12-03"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    found = self.store.retrieve(query, explicit=True, **mode)["records"][0]
+                    self.assertIn("2026-12-03 toplantı onaylandı", found["text"])
+                    self.assertNotIn("2026-03-12", found["text"])
+
     def test_day_after_a_hyphen_in_the_file_name(self):
         self.write("Toplantı-2026-12-03.md", "Korkuluklar takılacak.")
         self.write("Rapor-04.12.2026.md", "Korkuluklar takılacak.")

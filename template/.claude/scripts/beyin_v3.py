@@ -2628,6 +2628,19 @@ def _case_hits(text, query, weight):
     number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
     asked = {match.groups() for match in re.finditer(number, query)}
     found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
+    if not asked and re.search(r"\d[.-]\d", query):
+        try:
+            from beyin_v3_passage import _DATED
+        except ImportError:  # older passage module during an update
+            return []
+
+        def date_key(match):
+            # 03.12.2026 and 2026-12-03 agree. 2026-03-12 shares every word, yet is a different day.
+            month, day, first, second = match.groups()
+            return (match[0][:4] if month else match[0][-4:], int(month or second), int(day or first))
+
+        asked = {date_key(match) for match in _DATED.finditer(query)}
+        found = [(*match.span(), date_key(match)) for match in _DATED.finditer(text)] if len(asked) == 1 else []
     several = len({case for _, _, case in found}) > 1
     return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
 
