@@ -200,6 +200,27 @@ class SearchTest(unittest.TestCase):
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
+    def test_a_diary_lost_after_a_title_probe_is_counted_only_once(self):
+        query, day = "Ketenim logosu notunu göster", "daily/2026-04-03.md"
+        self.write("eski.md", "Ketenim logosu 8 cm olacak.", updated_at="2026-03-28")
+        self.write(day, "Ketenim logosu 5 santime indi.", updated_at="", title="Ketenim logosu")
+        self.assertEqual(self.ids(query), ["eski", day[:-3]])
+        original, reads = self.store._eligible, []
+
+        def eligible(*args, records=None, **kwargs):
+            result = original(*args, records=records, **kwargs)
+            if any(r["source"] == day for r in records):
+                if not reads:
+                    (self.vault / day).unlink()
+                reads.append(day)
+            return result
+
+        with patch.object(self.store, "_eligible", eligible):
+            result = self.store.retrieve(query, strict=True)
+        self.assertEqual([r["id"] for r in result["records"]], ["eski"])
+        self.assertEqual(result["stale_count"], 1)
+        self.assertEqual(len(reads), 2)
+
     def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
         query = "Yelken bahar şenliği ödül töreni hangi gün?"
         decision = "Yelken bahar şenliği ödül töreni pazar."
