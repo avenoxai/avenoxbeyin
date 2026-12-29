@@ -277,7 +277,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
         if record['status'] != 'error':
             record['threads'] = thread_counts(vault, state, started)
             counts = known_thread_counts(record['threads'])
-            if counts and not counts['stale']:
+            if record['threads'].get('status') == 'off' or (counts and not counts['stale']):
                 notice.pop('threads', None)  # an unsaid reminder that no longer holds
             elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
                 notice['threads'] = thread_message(counts)
