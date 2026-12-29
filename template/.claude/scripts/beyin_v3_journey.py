@@ -148,8 +148,7 @@ _CARDS = re.compile(r'(?m)^(?=###[ \t]+\S)')
 
 def _split_closed_section_entries(lines: list[str]) -> list[str]:
     """Before the first card, a bullet and its continuations make one entry."""
-    text = _COMMENT_BLOCK.sub('', '\n'.join(lines))
-    preface, *cards = _CARDS.split(text)
+    preface, *cards = _CARDS.split('\n'.join(lines))
     entries = []
     in_item = False  # an indented line belongs to the list item above it
     for line in preface.split('\n'):
@@ -212,7 +211,9 @@ def _thread_dates(entry, in_closed_section):
 
 def _threads(lines):
     """All cards, plus plain and bulleted entries under a closed heading."""
-    for section in re.split(r'(?m)^(?=##[ \t]+\S)', '\n'.join(lines)):
+    # A heading inside a comment must not start a section or a card.
+    text = _COMMENT_BLOCK.sub('', '\n'.join(lines))
+    for section in re.split(r'(?m)^(?=##[ \t]+\S)', text):
         if _CLOSED_THREADS.match(section):
             entries = _split_closed_section_entries(section.split('\n')[1:])
             closed = True
