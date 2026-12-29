@@ -140,7 +140,7 @@ Yukarıdaki toplantı notuyla devam et. Aşağıdaki örneği `kontrol.json` ola
 }
 ```
 
-`OTURUM_KIMLIGI` yerine oturum kimliğini koy. Önce yazmadan dene.
+`OTURUM_KIMLIGI` yerine oturum kimliğini koy. Yer tutucu olduğu gibi kalırsa kimlik verilmemiş sayılır. Önce yazmadan dene.
 
 ```sh
 python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURUM_KIMLIGI --dry-run
