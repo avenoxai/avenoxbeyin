@@ -4817,7 +4817,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         else:
             fill = None
             shape = _round_rect(canvas, cx - mark, middle - mark, cx + mark, middle + mark, 5, width=1.5)
-        tick = canvas.create_text(cx, middle, text='✓', fill=P['accent_text'], font=_font(10, 'bold'))
+        tick = _label(canvas, cx, middle, '✓', 'accent_text', _font(10, 'bold'), anchor='center')
         text_x = cx + mark + 14
         right = width - pad - 14
         badge = keys_text = None
@@ -4851,20 +4851,20 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
 
         def paint():
             on = source['on']
-            border = P['accent'] if on else P['faint'] if hovered else P['card_line']
-            canvas.itemconfigure(card, fill=P['selected'] if on else P['card'], outline=border)
-            canvas.itemconfigure(name_item, fill=P['text'] if on else P['soft'])
-            canvas.itemconfigure(detail, fill=P['soft'] if on else P['muted'])
+            border = P['accent' if on else 'faint' if hovered else 'card_line']
+            canvas.itemconfigure(card, fill=P['selected' if on else 'card'], outline=border)
+            canvas.itemconfigure(name_item, fill=P['text' if on else 'soft'])
+            canvas.itemconfigure(detail, fill=P['soft' if on else 'muted'])
             if fill is not None:
                 canvas.itemconfigure(fill, state='normal' if on else 'hidden')
                 canvas.itemconfigure(shape, state='hidden' if on else 'normal',
-                                     fill=P['soft'] if hovered and not on else P['faint'])
+                                     fill=P['soft' if hovered and not on else 'faint'])
             else:
-                canvas.itemconfigure(shape, fill=P['accent'] if on else '', outline=P['accent'] if on else P['faint'])
+                canvas.itemconfigure(shape, fill=P['accent'] if on else '', outline=P['accent' if on else 'faint'])
             canvas.itemconfigure(tick, state='normal' if on and fill is None else 'hidden')
             if badge is not None:
-                canvas.itemconfigure(badge, fill=P['chip'] if on else P['key'], outline=P['accent'] if on else P['key_line'])
-                canvas.itemconfigure(keys_text, fill=P['chip_text'] if on else P['muted'])
+                canvas.itemconfigure(badge, fill=P['chip' if on else 'key'], outline=P['accent' if on else 'key_line'])
+                canvas.itemconfigure(keys_text, fill=P['chip_text' if on else 'muted'])
 
         def toggle(_event=None):
             _source_toggle(sources, source)
@@ -4880,9 +4880,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
             paint()
 
         paint()
-        for item in (card, fill, shape, tick, name_item, detail, badge, keys_text, thumb_item):
-            if item is None:
-                continue
+        for item in filter(None, (card, fill, shape, tick, name_item, detail, badge, keys_text, thumb_item)):
             canvas.tag_bind(item, '<Button-1>', toggle)
             canvas.tag_bind(item, '<Enter>', lambda _event: hover(True))
             canvas.tag_bind(item, '<Leave>', lambda _event: hover(False))
@@ -5998,6 +5996,12 @@ def _round_rect(canvas, x1, y1, x2, y2, radius, **options):
     return canvas.create_polygon(points, smooth=True, splinesteps=24, **options)
 
 
+def _label(canvas, x, y, text, color, font, anchor='w', room=None):
+    """Text in a palette colour, cut with an ellipsis to `room` pixels."""
+    return canvas.create_text(x, y, text=text if room is None else _fit(canvas, text, font, room), anchor=anchor,
+                              fill=PALETTE[color], font=font)
+
+
 def _fit(canvas, text, font, width):
     import tkinter.font as tkfont
     fonts = canvas.__dict__.setdefault('_fit_fonts', {})  # dies with its canvas, never shared between Tk roots
@@ -6278,7 +6282,7 @@ def _chip(canvas, root, x, y, text):
 
 def _image_card(canvas, root, image, y, width, pad, changed):
     """Leave the image off until the user explicitly selects it by Tab or click."""
-    P, height, state = PALETTE, 78, {'on': False}
+    P, height, on = PALETTE, 78, False
     items = [_round_rect(canvas, pad, y, width - pad, y + height, 12, fill=P['card'], outline=P['card_line'])]
     right = width - pad - 16
     thumb = _image_thumb(root, image)
@@ -6291,17 +6295,17 @@ def _image_card(canvas, root, image, y, width, pad, changed):
     detail = canvas.create_text(pad + 16, y + height - 20, anchor='w', fill=P['muted'], font=_font(12))
 
     def draw():
-        on = state['on']
         first = 'Panodaki görüntü' if on else 'Panodaki görüntü eklenmeyecek'
         second = '%d×%d · Tab ile %s' % (image['width'], image['height'], 'çıkar' if on else 'ekle')
-        canvas.itemconfigure(chip, fill=P['chip'] if on else P['key'], outline='' if on else P['key_line'])
-        canvas.itemconfigure(label, fill=P['chip_text'] if on else P['muted'])
-        canvas.itemconfigure(headline, text=_fit(canvas, first, _font(14, 'bold'), right - text_x), fill=P['text'] if on else P['muted'])
+        canvas.itemconfigure(chip, fill=P['chip' if on else 'key'], outline='' if on else P['key_line'])
+        canvas.itemconfigure(label, fill=P['chip_text' if on else 'muted'])
+        canvas.itemconfigure(headline, text=_fit(canvas, first, _font(14, 'bold'), right - text_x), fill=P['text' if on else 'muted'])
         canvas.itemconfigure(detail, text=_fit(canvas, second, _font(12), right - pad - 16))
         changed(on)
 
     def toggle(_event=None):
-        state['on'] = not state['on']
+        nonlocal on
+        on = not on
         draw()
         return 'break'
     for item in items + [chip, label, headline, detail]:
@@ -6427,7 +6431,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
     files = context.get('dosyalar') or []
     left_out = context.get('dosyalar_disinda') or 0
     clip_text = clip if clip and not clip_is_url else ''
-    include = {'on': bool(clip_text) and not url and not files}
+    include = bool(clip_text) and not url and not files
     if sources is not None:
         url, files, clip_text = None, [], ''  # Source rows below own their explicit selections.
 
@@ -6442,12 +6446,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
     canvas.pack(fill='both', expand=True)
 
     y = 34
-    canvas.create_text(pad, y, text='✻', anchor='w', fill=P['accent'], font=_font(18, 'bold'))
-    canvas.create_text(pad + 28, y, text='Beyne at', anchor='w', fill=P['text'], font=_serif(17))
+    _label(canvas, pad, y, '✻', 'accent', _font(18, 'bold'))
+    _label(canvas, pad + 28, y, 'Beyne at', 'text', _serif(17))
     source = context.get('uygulama') or ''
     if source:
-        canvas.create_text(W - pad - (26 if windows else 0), y, text=_fit(canvas, source, _font(12), W // 3),
-                           anchor='e', fill=P['muted'], font=_font(12))
+        _label(canvas, W - pad - (26 if windows else 0), y, source, 'muted', _font(12), anchor='e', room=W // 3)
 
     y = 64
     field_on = field_off = None
@@ -6494,9 +6497,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
     y += 56 + 18
 
     if sources:
-        canvas.create_text(pad, y + 6, anchor='w',
-                           text='Kaynaklar · ' + (_left_out_note(left_out) or 'Birlikte seçebilirsin'),
-                           fill=P['accent'] if left_out else P['muted'], font=_font(11))
+        _label(canvas, pad, y + 6, 'Kaynaklar · ' + (_left_out_note(left_out) or 'Birlikte seçebilirsin'),
+               'accent' if left_out else 'muted', _font(11))
         y += 26
         # Cards shrink to one line first; only then does the list scroll.
         room = max(40, min(480, max_height - y - 64))  # 64: gap, hairline and footer below the list
@@ -6522,9 +6524,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
                 step = -1 if getattr(event, 'num', 0) == 4 or getattr(event, 'delta', 0) > 0 else 1
                 rows.yview_scroll(step, 'units')
                 return 'break'
-            root.bind('<MouseWheel>', scroll)
-            root.bind('<Button-4>', scroll)
-            root.bind('<Button-5>', scroll)
+            for wheel in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+                root.bind(wheel, scroll)
             for key, step in (('<Prior>', -1), ('<Next>', 1)):
                 def page(_event=None, step=step):
                     rows.yview_scroll(step, 'pages')
@@ -6546,24 +6547,22 @@ def popup(vault, context=None, state=None, root=None, session=None):
         card_h = 78 if detail and detail != headline else 56
         _round_rect(canvas, pad, y, W - pad, y + card_h, 12, fill=P['card'], outline=P['card_line'])
         text_x = _chip(canvas, root, pad + 16, y + 28, kind)[-1]
-        canvas.create_text(text_x, y + 28, text=_fit(canvas, headline, _font(14, 'bold'), W - pad - 16 - text_x),
-                           anchor='w', fill=P['text'], font=_font(14, 'bold'))
+        _label(canvas, text_x, y + 28, headline, 'text', _font(14, 'bold'), room=W - pad - 16 - text_x)
         if card_h > 56:
-            canvas.create_text(pad + 16, y + card_h - 20, text=_fit(canvas, detail, _font(12), W - 2 * pad - 32),
-                               anchor='w', fill=P['muted'], font=_font(12))
+            _label(canvas, pad + 16, y + card_h - 20, detail, 'muted', _font(12), room=W - 2 * pad - 32)
         y += card_h + 10
 
     if clip_text and (url or files):
         box = _round_rect(canvas, pad + 2, y + 2, pad + 18, y + 18, 5, fill=P['bg'], outline=P['faint'])
         tick = canvas.create_text(pad + 10, y + 10, text='✓', fill=P['accent_text'], font=_font(10, 'bold'), state='hidden')
-        label = canvas.create_text(pad + 28, y + 10, anchor='w', fill=P['soft'], font=_font(12),
-                                   text=_fit(canvas, 'Panodaki metni de ekle · ' + _first_line(clip_text, 120), _font(12), W - 2 * pad - 40))
+        label = _label(canvas, pad + 28, y + 10, 'Panodaki metni de ekle · ' + _first_line(clip_text, 120), 'soft',
+                       _font(12), room=W - 2 * pad - 40)
 
         def toggle(_event=None):
-            include['on'] = not include['on']
-            canvas.itemconfigure(box, fill=P['accent'] if include['on'] else P['bg'],
-                                 outline=P['accent'] if include['on'] else P['faint'])
-            canvas.itemconfigure(tick, state='normal' if include['on'] else 'hidden')
+            nonlocal include
+            include = not include
+            canvas.itemconfigure(box, fill=P['accent' if include else 'bg'], outline=P['accent' if include else 'faint'])
+            canvas.itemconfigure(tick, state='normal' if include else 'hidden')
             return 'break'
         for item in (box, tick, label):
             canvas.tag_bind(item, '<Button-1>', toggle)
@@ -6585,14 +6584,13 @@ def popup(vault, context=None, state=None, root=None, session=None):
                    _hotkey_hint(vault, state) if (url or files or clip_text or image) else
                    _empty_capture_hint(vault, state))
     status_width = W - 2 * pad - (330 if W >= 560 else 220 if W >= 520 else 110)
-    status = canvas.create_text(pad, footer_y, anchor='w', fill=P['muted'], font=_font(11),
-                                text=_fit(canvas, footer_text, _font(11), status_width))
+    status = _label(canvas, pad, footer_y, footer_text, 'muted', _font(11), room=status_width)
     right = W - pad
 
     def keycap(x_right, key, label):
         import tkinter.font as tkfont
         label_w = tkfont.Font(root=root, font=_font(12)).measure(label)
-        canvas.create_text(x_right, footer_y, text=label, anchor='e', fill=P['soft'], font=_font(12))
+        _label(canvas, x_right, footer_y, label, 'soft', _font(12), anchor='e')
         key_w = tkfont.Font(root=root, font=_font(11, 'bold')).measure(key) + 14
         x2 = x_right - label_w - 8
         _round_rect(canvas, x2 - key_w, footer_y - 11, x2, footer_y + 11, 6, fill=P['key'], outline=P['key_line'])
@@ -6605,18 +6603,22 @@ def popup(vault, context=None, state=None, root=None, session=None):
         keycap(right, 'Ctrl F', 'Hatırla')
     agent_button = None
     if agent_client != 'kapali':
-        agent_button = canvas.create_text(pad, footer_y + 34, anchor='w', fill=P['accent'], font=_font(12),
-                                          text='Ctrl+Enter · Kaydet ve ajana ver (' + agent_client + ')')
+        agent_button = _label(canvas, pad, footer_y + 34, 'Ctrl+Enter · Kaydet ve ajana ver (' + agent_client + ')',
+                              'accent', _font(12))
     height = footer_y + (56 if agent_button is not None else 26)
     canvas.configure(height=height)
     frame = canvas.create_rectangle(0, 0, W - 1, height - 1, outline=P['line'])
     canvas.bind('<Configure>', lambda e: canvas.coords(frame, 0, 0, e.width - 1, e.height - 1))
-    result = {}
-    saving = {'on': False}
+    result, saving = {}, False
     stop_escape = lambda: None
 
+    def warn(text):
+        canvas.itemconfigure(status, text=text, fill=P['accent'])
+        return 'break'
+
     def close():
-        saving['on'] = True  # a Return queued during the fade must not save a card or start an agent job
+        nonlocal saving
+        saving = True  # a Return queued during the fade must not save a card or start an agent job
 
         def fade(alpha):
             with suppress(tk.TclError):
@@ -6628,10 +6630,10 @@ def popup(vault, context=None, state=None, root=None, session=None):
         fade(1.0)
 
     def save(_event=None, send_agent=False):
-        nonlocal url, files
-        if saving['on'] or result:
+        nonlocal url, files, saving
+        if saving or result:
             return 'break'
-        text = clip_text if include['on'] else None
+        text = clip_text if include else None
         title = context.get('baslik') if url else None
         extra_urls = []
         if sources is not None:
@@ -6641,14 +6643,12 @@ def popup(vault, context=None, state=None, root=None, session=None):
         why = entry.get().strip()
         request = why  # Keep the current typed request, including repeated URLs and note-only captures.
         if send_agent and not request:
-            canvas.itemconfigure(status, text='Ajana vereceğin isteği yaz', fill=P['accent'])
-            return 'break'
+            return warn('Ajana vereceğin isteği yaz')
         if not (url or files or text or why):
-            canvas.itemconfigure(status, text='Önce bir şey yaz', fill=P['accent'])
-            return 'break'
+            return warn('Önce bir şey yaz')
         if not (url or files or text):
             text, why = why, (why if send_agent else '')  # Agent captures keep the request in Neden too.
-        saving['on'] = True
+        saving = True
         # The note belongs to the file list: a card whose files were all switched off does not carry it.
         cut = left_out if any(path in files for path in context.get('dosyalar') or []) else 0
         try:
@@ -6657,9 +6657,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
                                   **({'left_out': cut} if cut else {}),
                                   **({'capture_id': capture_id} if windows else {})))
         except Exception as exc:
-            saving['on'] = False
-            canvas.itemconfigure(status, text=_fit(canvas, 'Kaydedilemedi: ' + str(exc), _font(11), status_width), fill=P['accent'])
-            return 'break'
+            saving = False
+            return warn(_fit(canvas, 'Kaydedilemedi: ' + str(exc), _font(11), status_width))
         if windows:
             if any(item.get('clipboard') and item['on'] for item in sources):
                 _clipboard_saved(vault, sequence, state, context.get('clipboard_generation'))
@@ -6687,9 +6686,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     def send_agent(_event=None):
         if agent_client == 'kapali':
-            if not (saving['on'] or result):
-                canvas.itemconfigure(status, text='Ajan kapalı · kaydetmek için Enter', fill=P['accent'])
-            return 'break'
+            return 'break' if saving or result else warn('Ajan kapalı · kaydetmek için Enter')
         return save(send_agent=True)
 
     root.bind('<Return>', save)
@@ -6697,25 +6694,26 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
+    side = vars(root)  # the Esc guard reads the companion window from here
+
     def restore_entry_focus(event):
-        if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+        if side.get('_recall_side_active') and getattr(event, 'widget', None) is root:
             with suppress(tk.TclError):
                 entry.focus_set()
 
     def enable_recall_side_focus():
-        if not vars(root).get('_recall_side_active'):
-            vars(root)['_recall_side_active'] = True
+        if not side.get('_recall_side_active'):
+            side['_recall_side_active'] = True
             root.bind('<Activate>', restore_entry_focus, add='+')
 
     def watch_recall_window(proc, pid):
         deadline = time.monotonic() + RECALL_STARTUP_GRACE
 
         def check():
-            data = vars(root)
-            if data.get('_recall_process') is not proc or data.get('_recall_seen'):
+            if side.get('_recall_process') is not proc or side.get('_recall_seen'):
                 return
             if _find_recall_window(pid):
-                data['_recall_seen'] = True
+                side['_recall_seen'] = True
             elif _recall_process_alive(proc) and time.monotonic() < deadline:
                 with suppress(tk.TclError):
                     root.after(RECALL_WATCH_MS, check)
@@ -6723,24 +6721,22 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.after(RECALL_WATCH_MS, check)
 
     def recall(_event=None):
-        if saving['on'] or result:
+        if saving or result:
             return 'break'
         active_state = state or resolve_state(vault)
         side_by_side = windows and read_recall_side(active_state)
+        options = {}
         if side_by_side:
-            pid = vars(root).get('_recall_pid')
-            if pid and _focus_existing_recall(pid):
-                vars(root)['_recall_seen'] = True
-                enable_recall_side_focus()
-                return 'break'
-            if _recall_starting(vars(root)):
+            pid = side.get('_recall_pid')
+            focused = pid and _focus_existing_recall(pid)
+            if focused:
+                side['_recall_seen'] = True
+            if focused or _recall_starting(side):
                 enable_recall_side_focus()
                 return 'break'
             # The old window is gone. Its process can finish syncing on its own.
             for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
-                vars(root).pop(key, None)
-        options = {}
-        if side_by_side:
+                side.pop(key, None)
             launch_env = _recall_side_env(root, tk.TclError)
             options = dict({'env': launch_env} if launch_env else {}, return_process=True)
         try:
@@ -6749,29 +6745,25 @@ def popup(vault, context=None, state=None, root=None, session=None):
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
-            canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
-            return 'break'
+            return warn('Hatırla açılamadı')
         if side_by_side:
-            vars(root)['_recall_process'] = opened
-            vars(root)['_recall_started'] = time.monotonic()
+            side.update(_recall_process=opened, _recall_started=time.monotonic())
             pid = getattr(opened, 'pid', None)
             if type(pid) is int and pid > 0:
-                vars(root)['_recall_pid'] = pid
+                side['_recall_pid'] = pid
                 watch_recall_window(opened, pid)
             enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'
-        if windows:
-            dismiss()
-        else:
-            close()
+        (dismiss if windows else close)()
         return 'break'
     for recall_key in ('<Control-f>', '<Control-F>') + (('<Command-f>',) if sys.platform == 'darwin' else ()):
         root.bind(recall_key, recall)  # not `sequence`: that name holds the Windows clipboard sequence number
     if agent_button is not None:
         canvas.tag_bind(agent_button, '<Button-1>', send_agent)
     def dismiss(_event=None):
-        saving['on'] = True
+        nonlocal saving
+        saving = True
         stop_escape()
         if session:
             session.cancel.set()
@@ -6785,33 +6777,34 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Escape>', escape if windows else lambda _e: close())
     if windows:
         root.protocol('WM_DELETE_WINDOW', dismiss)
-        close_label = canvas.create_text(W - pad, 33, text='×', anchor='e', fill=P['muted'], font=_font(20))
+        close_label = _label(canvas, W - pad, 33, '×', 'muted', _font(20), anchor='e')
         canvas.tag_bind(close_label, '<Button-1>', dismiss)
         canvas.tag_bind(close_label, '<Enter>', lambda _e: canvas.itemconfigure(close_label, fill=P['text']))
         canvas.tag_bind(close_label, '<Leave>', lambda _e: canvas.itemconfigure(close_label, fill=P['muted']))
 
     # Drag the borderless window by any empty canvas spot; items with their own click binding keep it.
-    drag = {'on': False, 'ox': 0, 'oy': 0, 'cursor': ''}
+    drag = None  # the pointer's offset in the window and the cursor to put back
 
     def drag_start(event):
+        nonlocal drag
         hit = canvas.find_withtag('current')
-        if hit and canvas.tag_bind(hit[0]):
-            return
-        drag.update(on=True, ox=event.x_root - root.winfo_x(), oy=event.y_root - root.winfo_y(),
-                    cursor=canvas.cget('cursor'))
-        canvas.configure(cursor='fleur')
+        if not (hit and canvas.tag_bind(hit[0])):
+            drag = event.x_root - root.winfo_x(), event.y_root - root.winfo_y(), canvas.cget('cursor')
+            canvas.configure(cursor='fleur')
 
     def drag_move(event):
-        if drag['on']:
+        if drag:
+            x, y = event.x_root - drag[0], event.y_root - drag[1]
             if windows:
-                _win_place(root, event.x_root - drag['ox'], event.y_root - drag['oy'])
+                _win_place(root, x, y)
             else:
-                root.geometry('+%d+%d' % (event.x_root - drag['ox'], event.y_root - drag['oy']))
+                root.geometry('+%d+%d' % (x, y))
 
     def drag_end(_event=None):
-        if drag['on']:
-            drag['on'] = False
-            canvas.configure(cursor=drag['cursor'])
+        nonlocal drag
+        if drag:
+            canvas.configure(cursor=drag[2])
+            drag = None
             entry.focus_set()
     canvas.bind('<ButtonPress-1>', drag_start)
     canvas.bind('<B1-Motion>', drag_move)
@@ -6838,7 +6831,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
         def focus(source_hwnd):
             nonlocal stop_escape
             stop_escape()
-            try:
+            reachable = False
+            with suppress(Exception):
                 root.lift()
                 hwnd = _win_hwnd(root)
                 focused = _win_focus(hwnd)
@@ -6846,9 +6840,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
                     entry.focus_set()
                 # Armed either way: a click on the page or elsewhere takes the key away from Tk.
                 stop_escape = _win_escape_guard(root, hwnd, source_hwnd, dismiss)
-                if not focused and not getattr(stop_escape, 'armed', True):
-                    canvas.itemconfigure(status, text='Odak alınamadı; tıklayın veya Kapat düğmesini kullanın.')
-            except Exception:
+                reachable = focused or getattr(stop_escape, 'armed', True)
+            if not reachable:
                 canvas.itemconfigure(status, text='Odak alınamadı; tıklayın veya Kapat düğmesini kullanın.')
         if session:
             session.focus, session.dismiss = focus, dismiss
@@ -6871,7 +6864,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         stop_escape()
         if windows:
             for key in ('_recall_side_active', '_recall_process', '_recall_pid'):
-                vars(root).pop(key, None)
+                side.pop(key, None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
