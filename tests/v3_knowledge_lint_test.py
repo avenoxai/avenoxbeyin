@@ -18,8 +18,8 @@ import graf_kontrol
 import beyin_v3_references as references
 import beyin_v3_audit as audit
 import beyin_v3_lint as linter
-from v3_in_process import beyin_here, run_here
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_in_process import beyin_here, install_here, run_here
+from v3_package_helpers import ScratchDirectory, isolated_env, snapshot
 
 CLI_SPEC = importlib.util.spec_from_file_location('beyin_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(CLI_SPEC)
@@ -840,12 +840,11 @@ class InstalledTest(LintVault):
         super().setUp()
         self.state.rmdir()
         self.env = isolated_env(self.root / 'home')
-        done = install(self.vault, self.state, self.env)
+        done = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
 
     def run_ok(self, *args, here=False):
-        done = (beyin_here(self.vault, self.env, *args) if here
-                else run_python(self.vault / 'beyin.py', args, self.vault, self.env))
+        done = beyin_here(self.vault, self.env, *args)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
 

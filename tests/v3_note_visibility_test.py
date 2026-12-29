@@ -8,7 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import clean_environ, isolated_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import clean_environ, isolated_env
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -94,8 +95,8 @@ class NoteVisibilityTest(unittest.TestCase):
 
         args = ['--vault', self.vault, '--state', self.state, '--harness', 'claude']
         event = {'hook_event_name': 'SessionStart', 'session_id': 'devir', 'cwd': str(self.vault)}
-        result = run_python(ROOT / 'template/.claude/scripts/beyin_v3_hook.py', args, self.vault,
-                            isolated_env(self.vault.parent / 'home'), event)
+        result = run_here(ROOT / 'template/.claude/scripts/beyin_v3_hook.py', args, self.vault,
+                          isolated_env(self.vault.parent / 'home'), event)
         self.assertEqual(result.returncode, 0, result.stderr)
         opening = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
         self.assertIn('Sinirda/Last-Session.md" is', opening)

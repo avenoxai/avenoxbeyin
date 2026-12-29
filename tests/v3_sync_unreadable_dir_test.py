@@ -1,6 +1,6 @@
 """#1367. An unlistable directory keeps its private receipts withheld across syncs."""
 from contextlib import closing
-from v3_in_process import run_here
+from v3_in_process import install_here, run_here
 import errno
 import hashlib
 import json
@@ -12,7 +12,7 @@ import sys
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ScratchDirectory, isolated_env, install
+from v3_package_helpers import ScratchDirectory, isolated_env
 from v3_receipt_unreadable_source_test import PRIVATE_NOTE, RECEIPT_READER
 from v3_sync_test import load_module
 
@@ -32,7 +32,7 @@ class UnreadableDirectoryTest(unittest.TestCase):
             path = self.vault / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text.encode('utf-8'))
-        installed = install(self.vault, self.state, self.env)
+        installed = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def beyin(self, *arguments):

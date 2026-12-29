@@ -7,10 +7,11 @@ configuration files by name, so every name a supported client loads must be on t
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
+
+from v3_in_process import as_text, run_here
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -40,10 +41,8 @@ class InstructionFileWriteTest(unittest.TestCase):
             self.env.pop(name, None)
 
     def run_cli(self, *args, payload=None):
-        return subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
-                               '--json', *args], cwd=self.vault, env=self.env, capture_output=True,
-                              text=True, encoding='utf-8', timeout=120,
-                              input=json.dumps(payload) if payload is not None else None)
+        return as_text(run_here(CLI, ['--vault', str(self.vault), '--state', str(self.state), '--json', *args],
+                                self.vault, self.env, payload=payload))
 
     def refused(self, done, source):
         self.assertNotEqual(done.returncode, 0, done.stdout)

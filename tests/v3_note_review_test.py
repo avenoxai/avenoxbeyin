@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_note_metadata as note_metadata
 import beyin_v3_notes as notes
 import beyin_v3_sync as sync
-from v3_package_helpers import ScratchDirectory, run_installer
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import ScratchDirectory
 
 SPEC = importlib.util.spec_from_file_location('note_review_cli', ROOT / 'scripts/beyin_v3.py')
 cli = importlib.util.module_from_spec(SPEC)
@@ -609,10 +610,9 @@ print(json.dumps(result))
         self.assertIn('--vault', result['message'])
 
     def test_installed_note_usage_keeps_json_in_human_mode(self):
-        installed = run_installer(self.vault, self.state, self.env, timeout=40, text=True, errors='replace')
+        installed = install_here(self.vault, self.state, self.env, text=True, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr + installed.stdout)
-        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-read', '--human'],
-                                text=True, capture_output=True, env=self.env, timeout=20)
+        result = as_text(run_here(self.vault / 'beyin.py', ['note-read', '--human'], self.vault, self.env))
         self.assertEqual(result.returncode, 64, result.stderr + result.stdout)
         self.assertEqual(json.loads(result.stdout)['status'], 'usage_error')
         self.assertEqual(result.stderr, '')

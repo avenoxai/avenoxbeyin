@@ -4,10 +4,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
+
+from v3_in_process import as_text, run_here
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -33,12 +34,9 @@ class _Vault(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def cli(self, *args, stdin=None):
-        try:
-            return subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), '--state', str(self.state),
-                                   '--json', *args], input=stdin, capture_output=True, text=True, encoding='utf-8',
-                                  cwd=str(self.vault), env=inherited_env(BEYIN_UPDATES_OFF='1'), timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self.fail('beyin %s did not return within %d s' % (' '.join(args), TIMEOUT))
+        payload = json.loads(stdin) if stdin is not None else None
+        return as_text(run_here(CLI, ['--vault', str(self.vault), '--state', str(self.state), '--json', *args],
+                                str(self.vault), inherited_env(BEYIN_UPDATES_OFF='1'), payload=payload))
 
 
 @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes are POSIX only')

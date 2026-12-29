@@ -13,7 +13,8 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_journey import collect_journey
 from beyin_v3_sync import SyncEngine, _hash, parse, render
 from v3_in_process import as_text
-from v3_package_helpers import inherited_env, run_python
+from v3_in_process import as_text, run_here
+from v3_package_helpers import inherited_env
 
 
 def today():
@@ -50,7 +51,7 @@ class Base(unittest.TestCase):
 class RequestTest(Base):
     def test_commands_answer_on_stdout_and_refuse_on_stderr(self):
         def run(command, payload, code=0):
-            done = as_text(run_python(ROOT / 'scripts/beyin_v3.py', [
+            done = as_text(run_here(ROOT / 'scripts/beyin_v3.py', [
                 '--vault', self.vault, '--state', self.state, command], ROOT,
                 inherited_env(PYTHONIOENCODING='utf-8'), payload))
             self.assertEqual(done.returncode, code, done.stdout + done.stderr)

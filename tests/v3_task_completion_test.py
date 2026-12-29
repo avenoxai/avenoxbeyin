@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import run_here
-from v3_package_helpers import ROOT, inherited_env, run_python
+from v3_package_helpers import ROOT, inherited_env
 from v3_task_create_test import Base, parse
 
 CLOSING = 'marks a strict task done'
@@ -116,7 +116,7 @@ class TaskCompletionTest(Base):
         (self.vault / 'notes/result.md').unlink()  # a cancelled task may leave a missing evidence source
         self.assertEqual(self.engine.update_task('synthetic-task', 2, {'status': 'cancelled'})['status'], 'cancelled')
         self.assertEqual(self.other_task('legacy-task', 'done')['status'], 'done')
-        report = self.doctor(start=run_python)[1]
+        report = self.doctor()[1]
         self.assertEqual((report['strict_issue_count'], report['legacy_done_count']), (0, 1))
         self.assertEqual(report['legacy_done'][0]['id'], 'legacy-task')
         reopened = self.engine.update_task('legacy-task', 1, {'status': 'waiting'})

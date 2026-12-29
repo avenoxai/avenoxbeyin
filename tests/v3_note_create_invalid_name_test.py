@@ -14,8 +14,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python
-from v3_in_process import as_text, run_here
+from v3_package_helpers import ScratchDirectory, clean_environ, isolated_env
+from v3_in_process import as_text, install_here, run_here
 
 main = runpy.run_path(str(ROOT / 'scripts/beyin_v3.py'))['main']
 TEXT = 'Synthetic calibration rule.\n'
@@ -193,7 +193,7 @@ class InstalledTest(unittest.TestCase):
         root = Path(self.enterContext(ScratchDirectory(prefix='beyin-note-create-'))).resolve()
         vault, state, env = root / 'vault', root / 'state', isolated_env(root / 'home')
         vault.mkdir()
-        installed = install(vault, state, env)
+        installed = install_here(vault, state, env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
         def beyin(*args, payload=None, run=run_here, code=0):
@@ -204,7 +204,7 @@ class InstalledTest(unittest.TestCase):
         (vault / 'ilk.md').write_bytes('Önceki not.\n'.encode('utf-8'))
         self.assertEqual(beyin('note-read', 'ilk.md')['content'], 'Önceki not.\n')
         source = 'knowledge/İş-çığ.md'
-        self.assertEqual(beyin('note-create', run=run_python, payload={'source': source, 'text': TEXT})['source'], source)
+        self.assertEqual(beyin('note-create', payload={'source': source, 'text': TEXT})['source'], source)
         raw = (vault / source).read_bytes()
         edited = beyin('note-edit', '--file', '-', payload={
             'source': source, 'expected_sha256': hashlib.sha256(raw).hexdigest(),

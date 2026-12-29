@@ -8,8 +8,8 @@ import stat
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import run_here
-from v3_package_helpers import isolated_env, run_installer, run_python
+from v3_in_process import install_here, run_here
+from v3_package_helpers import isolated_env
 from v3_receipt_view_isolation_test import ReceiptViewFixture, subject, receipt_path, view_warnings, retire, TASK, VIEW
 
 class ConflictTest(ReceiptViewFixture):
@@ -31,7 +31,7 @@ class ConflictTest(ReceiptViewFixture):
         vault, state = self.root / 'installed', self.root / 'installed-state'
         env = dict(isolated_env(self.root / 'home'), BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1')
         vault.mkdir()
-        installed = run_installer(vault, state, env)
+        installed = install_here(vault, state, env, repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         note = vault / 'Paylaşım/Özet.md'
         note.parent.mkdir()
@@ -39,7 +39,7 @@ class ConflictTest(ReceiptViewFixture):
                         'Nebula memory canary code is NC-7319.\n', encoding='utf-8')
 
         def beyin(*args, payload=None):
-            result = run_python(vault / 'beyin.py', args, self.root, env, payload)
+            result = run_here(vault / 'beyin.py', args, self.root, env, payload)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
@@ -53,15 +53,15 @@ class ConflictTest(ReceiptViewFixture):
         self.assertEqual(result['source_sync']['warnings'][0]['source'], VIEW)
 
         scripts = vault / '.claude/scripts'
-        worker = run_python(scripts / 'beyin_v3_hook.py',
-                            ['--vault', vault, '--state', state, '--harness', 'codex', '--worker'], self.root, env)
+        worker = run_here(scripts / 'beyin_v3_hook.py',
+                          ['--vault', vault, '--state', state, '--harness', 'codex', '--worker'], self.root, env)
         self.assertEqual(worker.returncode, 0, worker.stderr)
         self.assertTrue((state / 'hook-health.json').is_file(), worker.stdout)
         self.assertFalse((state / 'hook-error.json').exists(), worker.stdout)
 
         def prompt(*flags):
             return self.prompt_hook('What is the Nebula memory canary code?', *flags, scripts=scripts, vault=vault,
-                                    state=state, env=env, run=run_python)
+                                    state=state, env=env, run=run_here)
         # Queue the event, drain it, and send it again: the same event is not queued a second time.
         prompt('--metadata-only')
         self.assertEqual(len(list((state / 'hook-queue').glob('*.json'))), 1)
@@ -161,10 +161,10 @@ class ReceiptViewRecoveryTest(ReceiptViewFixture):
         self.assertEqual(self.engine.sync()['status'], 'succeeded')
 
     def test_cli_recover_views_command(self):
-        for run, command in ((run_python, ('recover-views',)), (run_here, ('sync', '--recover-views'))):
+        for command in (('recover-views',), ('sync', '--recover-views')):
             with self.subTest(command=command):
                 raw = self.annotate(b'Manual CLI modification.')
-                result = self.cli(*command, run=run)
+                result = self.cli(*command, run=run_here)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 data = json.loads(result.stdout)
                 self.assertEqual((data['status'], data['conflicts']), ('succeeded', []))
