@@ -434,7 +434,9 @@ APP_JS = r"""
     try {
       const sonuc = await api('/api/gorev', veri);
       bildir('Görev oluşturuldu: ' + sonuc.gorev.baslik);
-      form.baslik.value = ''; form.aciklama.value = '';
+      if (form.baslik.value === veri.baslik && form.aciklama.value === veri.aciklama) {
+        form.baslik.value = ''; form.aciklama.value = '';
+      }
       gorevler();
     } catch (error) { bildir('Görev oluşturulamadı: ' + error.message, true); }
     form.querySelector('button').disabled = false;
