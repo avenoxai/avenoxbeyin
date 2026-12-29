@@ -25,6 +25,14 @@ class YakalaDocxTest(YakalaCase):
         info = {}
         return yakala.extract(self.vault, yakala.find_card(self.vault, captured['id']), {}, info=info), info, captured['id']
 
+    def test_hash_in_the_inbox_name_survives_attachment_processing(self):
+        (self.vault / 'Inbox#1').mkdir()
+        saved = yakala.capture(self.vault, files=[self.file('plan.txt', 'Plan hazır')])
+        self.assertIn('Inbox#1', saved['path'])
+        row, raw = self.isle(saved['id'])
+        self.assertEqual(row['durum'], 'cikarildi')
+        self.assertIn('Plan hazır', raw)
+
     def test_attachment_display_names_and_fragments_are_not_part_of_the_file_name(self):
         for tail in ('|Kısa ad', '#Özet', '#Özet|Kısa ad'):
             with self.subTest(tail=tail):
