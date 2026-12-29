@@ -84,15 +84,21 @@ class ScratchCleanupTest(unittest.TestCase):
         folder = helpers.ScratchDirectory(prefix='v3-helpers-held-')
         self.addCleanup(folder.cleanup)
         held = PermissionError(13, 'The process cannot access the file')
-        for name, answers, waits in (('nt', [held, held, None], 2), ('nt', [held] * 4, 3), ('posix', [held], 0)):
+        pending = OSError('Directory not empty')
+        pending.winerror = 145
+        other = OSError('Unrelated error')
+        for name, answers, waits in (('nt', [held, held, None], 2), ('nt', [held] * 4, 3), ('posix', [held], 0),
+                                     ('nt', [pending, None], 1), ('nt', [pending] * 4, 3), ('posix', [pending], 0),
+                                     ('nt', [other], 0)):
             with self.subTest(system=name, answers=len(answers)), \
                     mock.patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=answers) as cleanup, \
                     mock.patch.object(helpers.os, 'name', name), mock.patch.object(helpers.time, 'sleep') as sleep:
                 if answers[-1] is None:
                     folder.cleanup()
                 else:
-                    with self.assertRaises(PermissionError):
+                    with self.assertRaises(type(answers[-1])) as raised:
                         folder.cleanup()
+                    self.assertIs(raised.exception, answers[-1])
                 self.assertEqual((cleanup.call_count, sleep.call_count), (len(answers), waits))
 
 
