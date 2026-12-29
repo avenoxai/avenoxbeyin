@@ -29,6 +29,7 @@ except ImportError:  # no beyin_v3_files.py beside this file (interrupted update
 RECORD_FILE = 'scheduled-check.json'
 LOCK_FILE = 'scheduled-check.lock'
 NOTICE_FILE = 'scheduled-notice.json'
+NOTICE_LOCK = 'scheduled-notice.lock'
 REMIND_SECONDS = 7 * 86400
 STEP_TIMEOUT = 900
 NOTIFY_TIMEOUT = 30
@@ -235,6 +236,14 @@ def decide(previous, status, now, found=()):
     return None, False
 
 
+def _notice_lock(state):
+    # Separate from the potentially long sync, doctor and desktop notification.
+    path = Path(state) / NOTICE_LOCK
+    if path.is_symlink():
+        raise OSError(NOTICE_LOCK + ' must be a regular file')
+    return path.open('a+b')
+
+
 def run(vault, state, cli, notify=False, now=None, display=None):
     """Return the run record and scheduler exit code."""
     state = Path(state)
@@ -273,16 +282,8 @@ def run(vault, state, cli, notify=False, now=None, display=None):
         retained = ('told_status', 'told_at', 'told_issues', 'threads_told_at')
         record.update((key, previous[key]) for key in retained if key in previous)
         record['notify'] = bool(notify)
-        waiting = _read(state / NOTICE_FILE) or {}
-        notice = dict(waiting)
         if record['status'] != 'error':
             record['threads'] = thread_counts(vault, state, started)
-            counts = known_thread_counts(record['threads'])
-            if counts and not counts['stale']:
-                notice.pop('threads', None)  # an unsaid reminder that no longer holds
-            elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
-                notice['threads'] = thread_message(counts)
-                record['threads_told_at'] = record['finished_at']
         kind, reminder = decide(previous, record['status'], started, record.get('issues', ()))
         if kind:
             text = message(record['status'], record.get('issues', {}), reminder)
@@ -290,23 +291,38 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             record['told_at'] = record['finished_at']
             known = told_kinds(previous) if kind == 'attention' and not reminder else set()
             record['told_issues'] = sorted(known | set(record['issues']))
-            # The session line is the channel that always works; a recovery takes back an unsaid one.
-            if kind == 'attention':
-                notice['text'] = text
-            else:
-                notice.pop('text', None)
             if notify:
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
-        elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
-            # Keep an unsaid line current without sending another notification or restarting the week.
-            reminder = notice['text'].startswith(REMINDER_PREFIX)
-            notice['text'] = message(record['status'], record['issues'], reminder)
-        if notice != waiting:
-            if 'text' in notice or 'threads' in notice:
-                _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
-            else:
-                remove_file(state / NOTICE_FILE)
+
+        # A session may have taken the old line during the checks. Only refresh
+        # what is still pending, with no claim between the read and the write.
+        with _notice_lock(state) as queue:
+            deadline = time.monotonic() + 2
+            while not _lock(queue):
+                if time.monotonic() >= deadline:
+                    raise OSError('scheduled notice is busy')
+                time.sleep(0.01)
+            waiting = _read(state / NOTICE_FILE) or {}
+            notice = dict(waiting)
+            counts = known_thread_counts(record.get('threads'))
+            if counts and not counts['stale']:
+                notice.pop('threads', None)
+            elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
+                notice['threads'] = thread_message(counts)
+                record['threads_told_at'] = record['finished_at']
+            if kind == 'attention':
+                notice['text'] = text
+            elif kind == 'recovered':
+                notice.pop('text', None)
+            elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
+                reminder = notice['text'].startswith(REMINDER_PREFIX)
+                notice['text'] = message(record['status'], record['issues'], reminder)
+            if notice != waiting:
+                if 'text' in notice or 'threads' in notice:
+                    _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
+                else:
+                    remove_file(state / NOTICE_FILE)
         _write(state / RECORD_FILE, record)
         # A concurrent session may already have claimed this notice.
         result = dict(record, session_notice_pending='text' in (_read(state / NOTICE_FILE) or {}))
@@ -356,9 +372,12 @@ def session_notice(state):
     path = Path(state) / NOTICE_FILE
     claimed = Path(state) / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
     try:
-        if path.is_symlink():
+        if path.is_symlink() or not path.is_file():
             return ''
-        replace_file(path, claimed)
+        with _notice_lock(state) as queue:
+            if not _lock(queue):  # Never delay SessionStart. The line is still queued.
+                return ''
+            replace_file(path, claimed)
     except OSError:
         return ''
     try:
