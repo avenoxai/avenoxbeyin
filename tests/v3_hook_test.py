@@ -891,6 +891,26 @@ class HookInstallerTest(unittest.TestCase):
         gaps = json.loads((self.state / 'receipt-gaps.json').read_text(encoding='utf-8'))
         self.assertEqual(gaps['potential_missing_receipts'], 0)
 
+    def test_stop_reminder_finds_staged_candidates_for_short_session_id(self):
+        from beyin_v3_learning import stage_candidate
+        engine = self.seed()
+        note = self.vault / 'notes/task.md'
+        sid = 'sess-1'
+        self.hook.receipt_reminder({'session_id': sid, 'tool_input': {'file_path': str(note)}},
+                                   self.state, 'claude', 'PostToolUse', vault=self.vault, gate=True)
+        engine.receipt('ev-short-1', 'Güncellendi.\nÖğrenilen: yok', ['notes/task.md'], 'claude', session=sid)
+        stage_candidate(self.state, sid, 'Kalıcı ders adayı', source='notes/task.md', vault=self.vault)
+        self.assertIsNone(self.hook.receipt_reminder({'session_id': sid}, self.state, 'claude', 'Stop',
+                                                     vault=self.vault, gate=True))
+        sid2 = 'sess-2'
+        self.hook.receipt_reminder({'session_id': sid2, 'tool_input': {'file_path': str(note)}},
+                                   self.state, 'claude', 'PostToolUse', vault=self.vault, gate=True)
+        engine.receipt('ev-short-2', 'Güncellendi.\nÖğrenilen: yok', ['notes/task.md'], 'claude', session=sid2)
+        blocked = self.hook.receipt_reminder({'session_id': sid2}, self.state, 'claude', 'Stop',
+                                             vault=self.vault, gate=True)
+        self.assertIsInstance(blocked, dict)
+        self.assertEqual(blocked.get('decision'), 'block')
+
     def test_learning_receipts(self):
         engine = self.seed()
         learned = 'Bitti.\nÖğrenilen: WAL timeout en az 5 sn.'
