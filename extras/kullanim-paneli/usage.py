@@ -148,14 +148,11 @@ def _prepare_store(con):
 
 def _project_name(folder):
     name = folder.name
-    # Claude Code harf ve rakam dışındaki her karakteri tire yapar: ali.kaya, ayşe_k
-    sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).lstrip('-')
-    posix_home = '-' + sanitized_home
-    for prefix in (posix_home + '-', sanitized_home + '-'):
-        if prefix != '-' and name.startswith(prefix):
-            return name[len(prefix):] or folder.name
-    if name in (posix_home, sanitized_home):
-        return 'ev klasörü (~)'
+    # Claude Code harf ve rakam dışındaki her karakteri tire yapar: ali.kaya, ayşe_k. Windows'ta sürücü harfi c de C de olur.
+    home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).lstrip('-')
+    found = home and re.fullmatch('-?' + home + '(-.*)?', name, re.IGNORECASE)
+    if found:
+        return found[1][1:] or name if found[1] else 'ev klasörü (~)'
     if name.startswith('Library-Application-Support-Claude'):
         return 'Claude Desktop scratch'
     if name.startswith(('-private-tmp-', '-tmp-', 'private-tmp-')):

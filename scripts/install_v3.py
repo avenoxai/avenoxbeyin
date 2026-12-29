@@ -530,7 +530,9 @@ def codex_hooks_enabled(text):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        body = re.sub(r"(?m)^hooks\s*=.*$", "hooks = true", body) if re.search(r"(?m)^hooks\s*=", body) else "\nhooks = true\n" + body
+        body, found = re.subn(r"(?m)^([ \t]*)hooks\s*=.*$", r"\1hooks = true", body)
+        if not found:
+            body = "\nhooks = true\n" + body
         edited = text[:section.end()] + body + text[stop:]
     elif before is not None and "features" in before:
         # Dotted keys belong before any table. Verify the edit below, including for inline tables.
@@ -1441,7 +1443,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                   guard=harness == "claude")
         opening_limits = [h.get("additionalContextLimit")
                           for group in hooks.get("SessionStart", []) for h in group.get("hooks", [])
-                          if h.get("command") in (posix, windows)]
+                          if h.get("command") in (posix, windows, *previous)]
         clean_hooks(name, hooks, slots)
         for event in ("SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PreCompact", "SessionEnd"):
             timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
