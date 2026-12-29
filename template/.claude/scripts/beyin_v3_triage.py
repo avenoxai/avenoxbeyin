@@ -305,7 +305,7 @@ def _closed_by_body(lines, closed):
         if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line)):
             continue
         if match[1].lower() == 'status':
-            if match[2] and _status_word({'status': match[2]}) in closed:
+            if _status_word({'status': match[2]}) in closed:
                 return True
         else:
             words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2])))  # the month is no second word
