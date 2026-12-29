@@ -917,6 +917,12 @@ def _build_card_dict(cand):
     return card
 
 
+def positive_examples(success_ids, counter_ids):
+    """A passage listed as a counterexample cannot also establish a success."""
+    counters = set(counter_ids)
+    return [key for key in success_ids if key not in counters]
+
+
 def _adjudicate_candidate(cand, state):
     review = cand["reviews"][-1] if cand["reviews"] else None
     revision = cand["revisions"][-1] if cand["revisions"] else None
@@ -932,7 +938,8 @@ def _adjudicate_candidate(cand, state):
     sources, copies = state.count_distinct_events(cand["source_ids"])
     is_skill = cand["kind"] == "skill"
     skill = cand["skill"]
-    successes, repeats = state.count_distinct_events(cand["success_ids"]) if is_skill else (0, [])
+    positive = positive_examples(cand["success_ids"], cand["counter_ids"])
+    successes, repeats = state.count_distinct_events(positive) if is_skill else (0, [])
     duplicate = bool((copies and sources < 2) or (repeats and successes < 2))
     approved = verdict in ("approve", "plan_conflict") or (verdict == "revise" and decision == "update")
     unresolved = bool(cand["counter_ids"]) and (not approved or (is_skill and not skill["exception"]))
