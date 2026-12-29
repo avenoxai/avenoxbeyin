@@ -151,10 +151,14 @@ def _project_name(folder):
     # Claude Code harf ve rakam dışındaki her karakteri tire yapar: ali.kaya, ayşe_k
     sanitized_home = re.sub(r'[^A-Za-z0-9]', '-', str(Path.home())).lstrip('-')
     posix_home = '-' + sanitized_home
+    case_insensitive = os.name == 'nt' or bool(re.match(r'[A-Za-z]--', sanitized_home))
+    cmp_name = name.casefold() if case_insensitive else name
     for prefix in (posix_home + '-', sanitized_home + '-'):
-        if prefix != '-' and name.startswith(prefix):
+        cmp_prefix = prefix.casefold() if case_insensitive else prefix
+        if prefix != '-' and cmp_name.startswith(cmp_prefix):
             return name[len(prefix):] or folder.name
-    if name in (posix_home, sanitized_home):
+    homes = {posix_home.casefold(), sanitized_home.casefold()} if case_insensitive else {posix_home, sanitized_home}
+    if cmp_name in homes:
         return 'ev klasörü (~)'
     if name.startswith('Library-Application-Support-Claude'):
         return 'Claude Desktop scratch'

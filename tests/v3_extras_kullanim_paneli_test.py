@@ -189,6 +189,14 @@ class UsagePrivacyAndMetricsTest(PanelCase):
                 self.assertLessEqual({'sera', 'ev klasörü (~)'}, names)
                 self.assertFalse([name for name in names if name.startswith(folder)])
 
+    def test_project_name_matches_windows_home_regardless_of_drive_or_case(self):
+        with mock.patch.object(usage.Path, 'home', return_value=Path('C:\\Users\\Ali')):
+            self.assertEqual(usage._project_name(Path('c--Users-Ali-Documents-Proje')), 'Documents-Proje')
+            self.assertEqual(usage._project_name(Path('C--Users-Ali-Documents-Proje')), 'Documents-Proje')
+            self.assertEqual(usage._project_name(Path('c--users-ali')), 'ev klasörü (~)')
+            self.assertEqual(usage._project_name(Path('d--Users-Ali-Proje')), 'd--Users-Ali-Proje')
+            self.assertEqual(usage._project_name(Path('c--Users-Ali2-Proje')), 'c--Users-Ali2-Proje')
+
     def test_session_total_is_not_capped_by_the_list(self):
         for n in range(204):
             write_jsonl(self.projects / 'many' / f'{n}.jsonl',
