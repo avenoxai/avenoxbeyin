@@ -154,3 +154,37 @@ class Monthly(TestCase):
         rendered = strategy.render(strategy.build_report(result,as_of=END,enabled=True))
         self.assertNotIn("curl",rendered)
         self.assertNotIn("powershell",rendered)
+
+    def test_turkish_i_case_folding_deduplicates_goals_events_and_patterns(self):
+        notes = [
+            note(0, "p1", "2026-12-02", "İstanbul ofisi kurulacak. İstanbul bileti alındı. istanbul bileti alındı."),
+            note(1, "p1", "2026-12-03", "istanbul ofisi kurulacak."),
+            note(2, "p2", "2026-12-04", "Ankara planı hazırlandı. istanbul bileti alındı."),
+        ]
+
+        def model(prompt, schema):
+            rows = json.loads(prompt.splitlines()[-1])
+            key = lambda t: next(item["id"] for item in rows if t in item["text"])
+            n0, n1, n2 = key("İstanbul ofisi"), key("istanbul ofisi"), key("Ankara planı")
+            return {
+                "goals": [
+                    {"id": "g1", "note": n0, "target": "İstanbul ofisi kurulacak"},
+                    {"id": "g2", "note": n1, "target": "istanbul ofisi kurulacak"},
+                    {"id": "g3", "note": n2, "target": "Ankara planı hazırlandı"},
+                ],
+                "patterns": [{"id": "r1", "relation": "Aynı adım"}],
+                "events": [
+                    {"goal": "g1", "note": n0, "kind": "progress", "fact": "İstanbul bileti alındı", "pattern": "r1"},
+                    {"goal": "g1", "note": n0, "kind": "progress", "fact": "istanbul bileti alındı", "pattern": ""},
+                    {"goal": "g3", "note": n2, "kind": "progress", "fact": "istanbul bileti alındı", "pattern": "r1"},
+                ],
+            }
+
+        info = {}
+        result = auto.build(notes, END, model, diagnostics=info)
+        self.assertEqual([g["target"] for g in result["goals"]], ["İstanbul ofisi kurulacak", "Ankara planı hazırlandı"])
+        self.assertEqual([e["fact"] for e in result["events"]], ["İstanbul bileti alındı", "istanbul bileti alındı"])
+        self.assertEqual(result["patterns"], [])
+        self.assertEqual(info["invalid_goals"], 1)
+        self.assertEqual(info["invalid_events"], 1)
+        self.assertEqual(info["invalid_patterns"], 1)
