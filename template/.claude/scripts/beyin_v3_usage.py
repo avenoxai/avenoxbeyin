@@ -329,6 +329,10 @@ def record_feedback(state, target, verdict, *, session):
         normalized = target.replace("\\", "/")
         matches = [(note_id, source) for note_id, source in targets.items()
                    if note_id == target or source.replace("\\", "/") == normalized]
+        if not matches and normalized.startswith("./") and not normalized.startswith(".//"):
+            normalized = normalized[2:]
+            matches = [(note_id, source) for note_id, source in targets.items()
+                       if source.replace("\\", "/") == normalized]
         if not matches:  # a decomposed (NFD) file name looks the same as the typed path
             normalized = unicodedata.normalize("NFC", normalized)
             matches = [(note_id, source) for note_id, source in targets.items()
