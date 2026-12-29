@@ -728,6 +728,8 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         (self.vault / "knowledge/Replacement.md").write_text(
             "---\nid: repl-two\nsupersedes: [repl-one]\n---\nTopaz current protocol body\n",
             encoding="utf-8", newline="\n")
+        # An index larger than the opening's budget still gets its count, without reading all of it.
+        self.note("knowledge/Long.md", "long", "x" * u.OPENING_MAX_FLAGGED_BYTES)
         self.ok("sync")
 
         self.assertEqual(self.ok("feedback", "--list")["notes"],
@@ -737,6 +739,8 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         store = self.enterContext(closing(MemoryStore(self.state, self.vault, read_only=True)))
         with patch.object(MemoryStore, "_records", side_effect=AssertionError("read past byte budget")):
             self.assertIsNone(u.flagged_notes(self.state, store, max_notes=8, max_bytes=10))
+            self.assertEqual([item["id"] for item in u.flagged_notes(self.state, store, max_notes=8, max_bytes=10 ** 5)],
+                             ["active-one"])
 
     def test_default_internal_visibility_tracks_injection_citation_and_feedback(self):
         internal, plain, private = "knowledge/InternalGuide.md", "knowledge/PlainDefault.md", "knowledge/PrivateSecret.md"

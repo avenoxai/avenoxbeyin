@@ -375,7 +375,7 @@ OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 @_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
-    """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
+    """Notes with more wrong/stale than ok verdicts that the internal audience may still be given.
 
     With a budget (the SessionStart hint) the result is None, never a partial list, when the
     check would pass max_notes flagged notes, max_bytes of index payload or of live note files
@@ -396,13 +396,13 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     # Only the flagged ids, never the whole index; the usage writer's own filter also applies,
     # so a note renamed to a name the counters refuse is not listed under that name.
     ids = json.dumps(sorted(counts))
-    size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
     with store._connect() as db:
         if max_bytes is None:
             rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?))",
                               (ids,)).fetchall()
         else:
             # One statement, so the measured rows are the fetched rows. octet_length needs SQLite 3.43.
+            size = "octet_length(payload)" if sqlite3.sqlite_version_info >= (3, 43) else "length(CAST(payload AS BLOB))"
             rows = db.execute(
                 f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records "
                 "WHERE id IN (SELECT value FROM json_each(?1))) "
@@ -412,39 +412,30 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
         records = [json.loads(row[0]) for row in rows]
-    from beyin_v3 import RETIRED_STATUSES, ReadBudgetExceeded, _certified_map, _status_word
-    records = [record for record in records if record.get("id") in counts
-               and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)
-               and _status_word(record) not in RETIRED_STATUSES]
-    if not records:
-        return []
+        # The whole index would slow every opening: there, only the notes that replace another are read.
+        newer = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM records WHERE id NOT IN (SELECT value FROM json_each(?)) "
+            "AND NOT instr(payload, ?) AND instr(payload, ?)", (ids, '"supersedes":[]', '"supersedes"'))]
+    from beyin_v3 import ReadBudgetExceeded, _status_allowed
+    replaced = store._superseded_ids(None if max_bytes is None else records + newer)
+    records = [record for record in records if record.get("id") in counts and record["id"] not in replaced
+               and _status_allowed(record, None)
+               and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]
     if max_bytes is not None:
         if store._homepage_dependent(records):
             return None
-        file_bytes = 0
+        size = 0
         for record in records:
             try:
-                file_bytes += (store.vault_root / record["source"]).stat().st_size
+                size += (store.vault_root / record["source"]).stat().st_size
             except (OSError, ValueError):
                 continue  # the bounded read below still covers it
-        if file_bytes > max_bytes:
+        if size > max_bytes:
             return None  # cheap early exit; the read itself is bounded too
     try:
         eligible, _ = store._eligible("internal", records=records, max_read=max_bytes)
     except ReadBudgetExceeded:
         return None  # a note grew after the size check
-    if eligible:
-        if max_bytes is not None:
-            with store._connect() as db:
-                if _certified_map(db) != "independent" and db.execute(
-                        "SELECT 1 FROM records WHERE instr(replace(payload, ?, ''), ?) LIMIT 1",
-                        ('"supersedes":[]', '"supersedes"')).fetchone() is not None:
-                    total = db.execute(f"SELECT coalesce(sum({size}), 0) FROM records").fetchone()[0]
-                    if total > max_bytes:
-                        return None
-        superseded = store._superseded_ids()
-        if superseded:
-            eligible = [record for record in eligible if record["id"] not in superseded]
     return [dict(id=record["id"], source=record["source"], **dict(zip(VERDICTS, counts[record["id"]])))
             for record in sorted(eligible, key=lambda record: record["source"])]
 
