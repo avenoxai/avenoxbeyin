@@ -3029,7 +3029,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
             continue
-        if not card_ids and meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY):
+        if not card_ids and (meta.get('durum') not in (card['meta']['durum'], *AGENT_CARD_BUSY) or
+                             meta.get('durum') == 'cikarildi' and not _page_missing(meta)):
             continue  # another session finished it while earlier cards were extracted
         card = dict(card, meta=meta, body=body)
         raw_write = None
