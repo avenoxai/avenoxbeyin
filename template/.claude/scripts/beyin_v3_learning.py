@@ -61,33 +61,47 @@ def receipt_learning(summary):
     if len(summary) > _REVIEW_RECEIPT_CHARS:
         return 'oversized', ()  # Never interpret a partial label or a clipped example.
     from beyin_v3_companion import _markdown_text, _visible
-    lessons = []
-    kinds = set()
+    standalone, inline = [], []
     summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
     for _, block in _markdown_text(summary):
-        # A label within a multi-line code span or comment is an example.
-        visible = _visible(block)[0] if '\n' in block and ('`' in block or '<' in block) else block
+        visible = _visible(block)[0] if any(mark in block for mark in ('`', '<', '](', '![')) else block
         for line, shown in zip(block.split('\n'), visible.split('\n')):
-            match = _LEARNING_LABEL.match(shown)
-            if not match:
+            standalone.append((line, shown))
+            # Splitting the raw summary first would turn indented examples into prose.
+            if line.lstrip().startswith('>'):
                 continue
-            original = line[match.start(1):].strip()
-            # Comments, emphasis and invisible formatting cannot turn "none" or a template into a lesson.
-            content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
-            content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
-            if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
-                kinds.add('empty_label')
-            elif none := _NO_LEARNING.fullmatch(content):
-                reason = (none['reason'] or '').strip() or none['end'] not in (None, '.', '!')
-                kinds.add('none' if reason else 'bare_none')
-            else:
-                lessons.append(original)
+            # Keep punctuation such as a closing backtick, but require a visible label.
+            cuts = [m for m in _INLINE_LABEL.finditer(line) if shown[m.end()] != '\x00']
+            for index, cut in enumerate(cuts):
+                end = cuts[index + 1].start() if index + 1 < len(cuts) else len(line)
+                inline.append((line[cut.end():end], shown[cut.end():end]))
+    primary = _declarations(standalone)
+    if primary[1] or not inline:
+        return primary
+    fallback = _declarations(inline)
+    return fallback if fallback[1] or primary[0] == 'missing_label' else primary
+
+
+def _declarations(lines):
+    lessons = []
+    kinds = set()
+    for line, shown in lines:
+        match = _LEARNING_LABEL.match(shown)
+        if not match:
+            continue
+        original = line[match.start(1):].strip()
+        # Comments, emphasis and invisible formatting cannot turn "none" or a template into a lesson.
+        content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
+        content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
+        if not content or content.lower().startswith(('<one sentence>', '<tek cümle>')):
+            kinds.add('empty_label')
+        elif none := _NO_LEARNING.fullmatch(content):
+            reason = (none['reason'] or '').strip() or none['end'] not in (None, '.', '!')
+            kinds.add('none' if reason else 'bare_none')
+        else:
+            lessons.append(original)
     if lessons:
         return 'declared', tuple(lessons)
-    if (split := _INLINE_LABEL.sub('\n', summary)) != summary:
-        kind, lessons = receipt_learning(split)  # A split label starts a line, so this happens once.
-        if lessons or not kinds:
-            return kind, lessons
     kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
     return kind, ()
 

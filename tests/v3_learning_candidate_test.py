@@ -408,6 +408,27 @@ class ReceiptTest(LearningCase):
                 with self.subTest(summary=summary):
                     self.assertEqual(learning.receipt_learning(summary), ('declared', (lesson,)))
 
+    def test_an_example_does_not_turn_a_negative_receipt_into_review_work(self):
+        summary = 'Öğrenilen: yok (rutin)\n\n    Done. Learned: example'
+        saved = self.cli('receipt', '--event-id', 'example', '--summary', summary, '--ref', 'notes/a.md')
+        self.assertNotIn('learning', saved)
+        self.assertEqual(self.cli('learn', '--review')['pending'], 0)
+
+    def test_only_inline_labels_in_receipt_prose_can_override_a_negative(self):
+        for example in ('    Done. Learned: example', '\tDone. Learned: example', '> Done. Learned: example',
+                        '~~~\nDone. Learned: example\n~~~', 'Sample `Done. Learned: example`',
+                        'Sample <!-- Done. Learned: example -->'):
+            with self.subTest(example=example):
+                summary = 'Öğrenilen: yok (rutin)\n\n' + example
+                self.assertEqual(learning.receipt_learning(summary), ('none', ()))
+                mixed = summary + '\n\nBitti. Öğrenilen: Önce `sync` çalıştır.'
+                self.assertEqual(learning.receipt_learning(mixed), ('declared', ('Önce `sync` çalıştır.',)))
+
+    def test_visible_inline_lessons_keep_their_own_text_in_order(self):
+        summary = 'Learned: none\nDone. Learned: Keep `Done. Learned: example`. Learned: Check dates.'
+        self.assertEqual(learning.receipt_learning(summary),
+                         ('declared', ('Keep `Done. Learned: example`.', 'Check dates.')))
+
     def test_an_inline_non_lesson_keeps_the_standalone_label_classification(self):
         for label, kind in (('Öğrenilen: yok (rutin düzenleme)', 'none'),
                             ('Öğrenilen: <tek cümle>', 'empty_label')):
