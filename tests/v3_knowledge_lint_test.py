@@ -403,6 +403,17 @@ class ResolveTest(LintVault):
                 report = self.lint({'notes/a.md': text, 'notes/b.md': '[[a]]\n', 'notes/Toplantı (eski).md': '[[a]]\n'})
                 self.assertEqual([link['target'] for link in report['broken_links']], broken)
 
+    def test_a_linked_image_has_two_independent_destinations(self):
+        note = ('[![Map](map.png)](missing.md)\n'
+                '[![](gone.png)](guide.md)\n'
+                '[![Both](absent.png)](other.md)\n')
+        report = self.lint({'a.md': note, 'map.png': b'picture', 'guide.md': '# Guide'})
+        self.assertEqual(report['total_links_count'], 6)
+        self.assertNotIn('guide.md', report['orphans'])
+        self.assertEqual([(r['line'], r['target'], r['type']) for r in report['broken_links']],
+                         [(1, 'missing.md', 'markdown'), (2, 'gone.png', 'embed'),
+                          (3, 'absent.png', 'embed'), (3, 'other.md', 'markdown')])
+
     def test_image_without_alt_text_is_checked_like_a_named_image(self):
         report = self.lint({
             'notes/Plan.md': '# Plan\n![](Şema.png)\n![](<Ekran görüntüsü.png>)\n'
