@@ -37,3 +37,21 @@ class RelatedLimit(VaultFixture):
         self.assertEqual(len(self.related(2)["data"]["hits"]), 2)
         self.assertEqual(len(self.related(1)["data"]["hits"]), 1)
         self.assertTrue(self.broker.guard())
+
+    def test_default_and_oversized_requests_remain_usable(self):
+        for limit in (0, -1, 100):
+            with self.subTest(limit=limit):
+                result = self.related(limit)
+                self.assertEqual(len(result["data"]["hits"]), 2)
+                if limit <= 0:
+                    self.assertNotIn("limit", result["args"])
+                else:
+                    self.assertEqual(result["args"]["limit"], 30)
+        self.assertTrue(self.broker.guard())
+
+    def test_revalidation_repeats_the_limited_query(self):
+        hit, = self.related(1)["data"]["hits"]
+        self.assertTrue(self.broker.guard())
+        name = "Sera" if hit["doc_id"] == self.corpus.search("sabah", 1)[0].doc_id else "Bahce"
+        self.note(f"knowledge/{name}.md", "Program değişti.")
+        self.assertFalse(self.broker.guard())
