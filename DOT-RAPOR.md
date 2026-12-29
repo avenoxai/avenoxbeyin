@@ -111,3 +111,14 @@ Taban: c7c3830be845133dc5e045a31cb926c312e11607. Altı bağımsız Astra 6.2 inc
 **#3584:** Geçici dosyalardaki gereksiz soruları bildirdiğin için teşekkürler. Onay istisnalarını dikkatle değerlendirmek gerekiyor.
 
 **#3593:** Telefon klavyesiyle ilgili ayrıntıyı bildirdiğin için sağ ol. Onay sınırını etkilediği için ayrı inceleyeceğiz.
+
+## 29 Aralık 03:00 UTC karar güncellemesi
+
+Main: 2f6b73472d77e498c54d6acd76142bd68ed62602. #3520 ve #3524 depo sahibi tarafından merge edilmeden kapatıldı. Gerekçeler, ilk red/green testlerimizin kapsamadığı gerçek kullanım karşı örnekleri içeriyor. Bu nedenle iki kabul kararını geri çekiyorum; aşağıdaki eski merge commitleri dal geçmişinde kayıt olarak duruyor, main'e taşınması önerilmiyor. Dalı yeniden yazmadım.
+
+- #3520 | bırak (güncellendi) | bbc3297d6be51210cd03c1df4c038a8524139f51 | Liste içinde başlayan kod bloğu girintisiz kapanırsa gerçek görevler gözden kaçıyor. İlk test bu kullanıcı yazımını kapsamıyordu. Kapanış gerekçesi: https://github.com/avenoxai/avenoxbeyin/pull/3520
+- #3524 | bırak (güncellendi) | 63ab250785282902659e2bfa238765ed1830977d | Aynı becerinin farklı ifadelerle yinelenmesi çok sayıda açık karta dönüşebiliyor. İlk test tekrar varyasyonlarını kapsamıyordu. Kapanış gerekçesi: https://github.com/avenoxai/avenoxbeyin/pull/3524
+
+Yeni kod veya test çalıştırılmadı. İkinci turun on temel PR'ı main'de; üç kapak ve kare hassasiyeti tamamlayıcı commitindeki davranışlar henüz main'de doğrulanmadı. Eski dal bütün olarak birleştirilmemeli; kabul edilen eksik küçük düzeltmeler ayrı değerlendirilmelidir.
+
+Katkıcı yanıt taslakları: #3520 için teşekkürler, girintisiz kapanışla gerçek işlerin kaybolmaması önemli. #3524 için teşekkürler, farklı öneriyi korurken aynı önerinin tekrarlarını da engellemeliyiz. İki kararın da karşı örnekle değiştiğini kaydetmek istedik.
