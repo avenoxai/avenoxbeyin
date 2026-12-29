@@ -713,6 +713,16 @@ class DailySummaryTest(InstalledVault):
         for done in ('Eskisini', 'Kurye', 'Talebi', 'Ödendi'):
             self.assertNotIn(done, pending)
 
+    def test_discarded_bullet_labels_do_not_return_as_plain_steps(self):
+        pending = self.pending('## Active Threads\n'
+            '### İşaretler\n- Next: [x](a.md) simgesini kontrol et\n'
+            '### Görüşme\n- Tarihi seç\n- Next: [X] Eski davet\n- Açık: ~~Kapandı~~\n'
+            '### Ödeme\nNext:\n✅ Havale tamamlandı\n')
+        self.assertIn('[x](a.md) simgesini kontrol et', pending)
+        self.assertIn('Tarihi seç', pending)
+        for done in ('Eski davet', 'Kapandı', 'Havale'):
+            self.assertNotIn(done, pending)
+
     def test_finished_items_below_step_labels_are_not_pending(self):
         pending = self.pending('## Active Threads\n'
             '### İptal\n**Next:**\n- [-] Vazgeçildi\n- [ ] Bankayı ara\n'
