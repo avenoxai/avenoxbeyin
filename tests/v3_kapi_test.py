@@ -68,6 +68,24 @@ def git_init(folder):
 
 
 class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._git_tmp = ScratchDirectory(ignore_cleanup_errors=True)
+        cls._git_template = git_init(Path(cls._git_tmp.name).resolve() / 'repo')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._git_tmp.cleanup()
+        super().tearDownClass()
+
+    def copy_git(self, folder):
+        if not getattr(Base, '_git_template', None):
+            Base._git_tmp = ScratchDirectory(ignore_cleanup_errors=True)
+            Base._git_template = git_init(Path(Base._git_tmp.name).resolve() / 'repo')
+        shutil.copytree(Base._git_template, folder)
+        return folder
+
     def setUp(self):
         self.root = Path(self.enterContext(ScratchDirectory(ignore_cleanup_errors=True))).resolve()
         self.home = self.root / 'home'
@@ -82,7 +100,7 @@ class Base(unittest.TestCase):
         self.vault, self.state = self.root / 'Beyin Kasası', self.root / 'state'
         self.vault.mkdir()
         self.code = self.root / 'kod'
-        self.app = git_init(self.code / 'Örnek app')
+        self.app = self.copy_git(self.code / 'Örnek app')
         (self.app / 'src' / 'iç').mkdir(parents=True)
         self.shown = []
 
@@ -117,7 +135,7 @@ class Base(unittest.TestCase):
 
     def replace_app(self):
         self.app.rename(self.app.with_name('eski'))
-        git_init(self.app)
+        self.copy_git(self.app)
 
 
 class FixtureTest(unittest.TestCase):
@@ -246,7 +264,7 @@ class ResolverTest(Base):
         subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])],
                        check=True, capture_output=True, env=inherited_env())
         cases['clone worktree'] = self.worktree(self.root / 'klon ağacı', cases['clone'])
-        cases['other'] = git_init(self.root / 'başka')
+        cases['other'] = self.copy_git(self.root / 'başka')
         # A submodule's git folder is under the linked .git too, but it is another repository.
         module = self.app / '.git' / 'modules' / 'lib'
         module.mkdir(parents=True)
@@ -395,7 +413,7 @@ class ResolverTest(Base):
         self.assertEqual(path.read_text(encoding='utf-8'), text)
 
     def test_concurrent_writers_lose_no_link(self):
-        folders = [git_init(self.code / ('p' + str(i))) for i in range(8)]
+        folders = [self.copy_git(self.code / ('p' + str(i))) for i in range(8)]
 
         def add(folder):
             entry = self.entry(folder, folder.name)
@@ -408,7 +426,7 @@ class ResolverTest(Base):
 class InstalledBase(Base):
     def setUp(self):
         super().setUp()
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def cli(self, *arguments, code=0, cwd=None, vault=None, env=None, payload=None, process=False):
@@ -1364,7 +1382,7 @@ class BridgeKapiTest(InstalledBase):
         self.cli(*explicit)
         moved = self.root / 'taşınan state'
         shutil.copytree(self.state, moved)
-        done = install(self.vault, moved, self.env)
+        done = install_here(self.vault, moved, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         stale = json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['stale']
         self.assertEqual({(row['harness'], row['reason']) for row in stale},
@@ -1378,7 +1396,7 @@ class BridgeKapiTest(InstalledBase):
         # An uninstall before that repair leaves no hook behind either.
         again = self.root / 'yine taşınan state'
         shutil.copytree(moved, again)
-        self.assertEqual(install(self.vault, again, self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, again, self.env).returncode, 0)
         self.cli('kapi', 'kaldir')
         self.assertEqual(bridge_commands(bridge.global_hook_path('claude')), [])
 
@@ -1467,6 +1485,11 @@ class WindowProviderTest(unittest.TestCase):
 
 
 class UpdateNoticeTest(InstalledBase):
+    def setUp(self):
+        Base.setUp(self)
+        result = install(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_an_unevaluable_bridge_condition_leaves_the_update_successful(self):  # KR1 #13
         import beyin_v3_update as updater
         steps = [{'id': 'kopru', 'text': 'Köprü notu', 'condition': 'bridge_installed'},

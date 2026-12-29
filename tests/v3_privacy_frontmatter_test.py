@@ -23,6 +23,7 @@ import beyin_v3_lint  # noqa: E402
 import beyin_v3_projections  # noqa: E402
 import beyin_v3_sync  # noqa: E402
 import beyin_v3_triage  # noqa: E402
+from v3_in_process import as_text, run_here  # noqa: E402
 from v3_package_helpers import inherited_env  # noqa: E402
 
 
@@ -494,10 +495,10 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         # The hook worker stores the last sync this way; doctor reads it back.
         (self.state / 'hook-health.json').write_text(json.dumps({'at': 1.0, 'worker_pid': 1, 'sync': result}),
                                                      encoding='utf-8', newline='\n')
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
-             'doctor'], capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env(),
-        )
+        proc = as_text(run_here(
+            ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, 'doctor'],
+            ROOT, inherited_env(),
+        ))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         doctor = json.loads(proc.stdout)
         last_sync = doctor['hook-health.json']['sync']
@@ -530,9 +531,9 @@ class PrivacyFrontmatterTest(unittest.TestCase):
                     self.write_note(extra, '---\nprivate: true\n---\nZirkon ALIAS_CANARY.\n')
                 (self.state / 'hook-health.json').write_text(
                     json.dumps({'at': 1.0, 'worker_pid': 1, 'sync': self.engine.sync()}), encoding='utf-8', newline='\n')
-                proc = subprocess.run(
-                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
-                     'doctor'], capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env())
+                proc = as_text(run_here(
+                    ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, 'doctor'],
+                    ROOT, inherited_env()))
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 doctor = json.loads(proc.stdout)
                 human = entry.human_result(doctor, 'doctor', '3.34.0')
@@ -551,11 +552,10 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.write_note('notes/e.md', '---\ntags: [private]\n---\nZirkon ISSUE963_E_CANARY.\n')
         self.write_note('notes/open.md', 'Zirkon ISSUE963_OPEN_CONTROL.\n')
 
-        cli = str(ROOT / 'scripts/beyin_v3.py')
-        sync_proc = subprocess.run(
-            [sys.executable, cli, '--vault', str(self.vault), '--state', str(self.state), 'sync'],
-            capture_output=True, text=True, encoding='utf-8', timeout=60, env=inherited_env(),
-        )
+        cli = ROOT / 'scripts/beyin_v3.py'
+        sync_proc = as_text(run_here(
+            cli, ['--vault', self.vault, '--state', self.state, 'sync'], ROOT, inherited_env(),
+        ))
         self.assertEqual(sync_proc.returncode, 0, sync_proc.stderr)
         sync_out = json.loads(sync_proc.stdout)
         self.assertEqual(sync_out['status'], 'succeeded', sync_out)
@@ -563,10 +563,9 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.assertEqual({w['source'] for w in sync_out['warnings']},
                          {'notes/a.md', 'notes/b.md', 'notes/c.md', 'notes/d.md', 'notes/e.md'})
 
-        ctx_proc = subprocess.run(
-            [sys.executable, cli, '--vault', str(self.vault), '--state', str(self.state), 'context', 'Zirkon'],
-            capture_output=True, text=True, encoding='utf-8', timeout=60, env=inherited_env(),
-        )
+        ctx_proc = as_text(run_here(
+            cli, ['--vault', self.vault, '--state', self.state, 'context', 'Zirkon'], ROOT, inherited_env(),
+        ))
         self.assertEqual(ctx_proc.returncode, 0, ctx_proc.stderr)
         ctx_out = json.loads(ctx_proc.stdout)
         self.assertEqual([r['source'] for r in ctx_out['records']], ['notes/open.md'])
@@ -1151,9 +1150,9 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
             path.write_text(content, encoding='utf-8', newline='\n')
 
     def cli(self, *args):
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
-             *args], capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env())
+        proc = as_text(run_here(
+            ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, *args],
+            ROOT, inherited_env()))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc
 

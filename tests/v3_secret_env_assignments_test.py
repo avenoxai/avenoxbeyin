@@ -13,8 +13,8 @@ import unittest
 from unittest.mock import patch
 
 from v3_secret_stored_values_test import SecretCase
-from v3_in_process import run_here
-from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python, unhurried_advisor
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ScratchDirectory, isolated_env, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -419,7 +419,7 @@ class SecretEnvAssignmentsTest(SecretCase):
 
     def test_installed_note_create_keeps_secrets_out_of_note_and_index(self):
         env = isolated_env(self.root / 'home')
-        installed = install(self.vault, self.state, env)
+        installed = install_here(self.vault, self.state, env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         cli = self.vault / 'beyin.py'
         enabled = run_here(cli, ['preferences', '--secret-filter', 'on'], self.vault, env)
@@ -428,8 +428,8 @@ class SecretEnvAssignmentsTest(SecretCase):
         lines = [f'export {name}="{VALUE}"' for name in NAMES]
         lines += [f'setx TYPESAFE_API_KEY "{VALUE}"', f'os.environ["OPENAI_API_KEY"] = "{VALUE}"',
                   f'KİŞİSEL_API_KEY={VALUE}', f'AWS_SECRET_ACCESS_KEY={VALUE}']
-        created = run_python(cli, ['note-create', '--json'], self.vault, env,
-                             {'source': 'notes/env-assignments.md', 'text': '\n'.join([*lines, code])})
+        created = run_here(cli, ['note-create', '--json'], self.vault, env,
+                           {'source': 'notes/env-assignments.md', 'text': '\n'.join([*lines, code])})
         self.assertEqual(created.returncode, 0, created.stderr)
         result = json.loads(created.stdout)
         self.assertEqual(result['redacted'], len(lines))
@@ -439,7 +439,7 @@ class SecretEnvAssignmentsTest(SecretCase):
         self.assertIn('os.environ[[REDACTED]', stored)
         self.assertIn('KİŞİ[REDACTED]', stored)
         self.assertIn(code, stored)
-        synced = run_python(cli, ['sync'], self.vault, env)
+        synced = run_here(cli, ['sync'], self.vault, env)
         self.assertEqual(synced.returncode, 0, synced.stderr)
         for database in self.state.rglob('*.sqlite3*'):
             self.assertNotIn(VALUE.encode(), database.read_bytes(), database.name)

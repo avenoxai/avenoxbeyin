@@ -17,7 +17,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, run_python, snapshot
 
 KEY = 'AKIA' + 'SYNTHETICKEY0042'
 ENV_LINE = 'AWS_SECRET_ACCESS_KEY=' + 'Synthetic0nlyValue' * 2
@@ -61,7 +62,7 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         cls.vault, cls.state = root / 'vault', root / 'state'
         cls.vault.mkdir()
         cls.env = isolated_env(root / 'home')
-        installed = install(cls.vault, cls.state, cls.env)
+        installed = install_here(cls.vault, cls.state, cls.env)
         if installed.returncode:
             raise AssertionError(installed.stderr.decode('utf-8', errors='replace'))
         # An ordinary project folder next to the vault, as the global bridge sees it.
@@ -81,7 +82,7 @@ class OutsideSecretRefusalTest(unittest.TestCase):
 
     @classmethod
     def run_cli(cls, cwd, *args, payload=None, env=None):
-        done = run_python(cls.vault / 'beyin.py', list(args), cwd, env or cls.env, payload=payload)
+        done = run_here(cls.vault / 'beyin.py', list(args), cwd, env or cls.env, payload=payload)
         stdout, stderr = done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
         text = stdout if stdout.strip() else stderr
         try:
@@ -106,7 +107,7 @@ class OutsideSecretRefusalTest(unittest.TestCase):
         return result
 
     def test_preferences_view_says_outside_writes_with_a_secret_are_refused(self):
-        done = run_python(self.vault / 'beyin.py', ['preferences', '--human'], self.repo, self.env)
+        done = run_here(self.vault / 'beyin.py', ['preferences', '--human'], self.repo, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('Sır süzgeci: kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır '
                       'varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)',
@@ -126,8 +127,8 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             self.assertIn('visibility: private', text)
 
     def test_human_output_names_the_field(self):
-        done = run_python(self.vault / 'beyin.py', ['note-create', '--human'], self.repo, self.env,
-                          payload={'source': 'notes/outside-human.md', 'text': 'Deploy ' + KEY})
+        done = run_here(self.vault / 'beyin.py', ['note-create', '--human'], self.repo, self.env,
+                        payload={'source': 'notes/outside-human.md', 'text': 'Deploy ' + KEY})
         self.assertEqual(done.returncode, 1)
         output = (done.stdout + done.stderr).decode('utf-8')
         self.assertIn('text', output)
@@ -461,8 +462,8 @@ class OutsideSecretRefusalTest(unittest.TestCase):
             root = Path(tmp).resolve()
             vault, state = root / ('vault-' + KEY), root / 'state'
             vault.mkdir()
-            done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', state, 'note-create'],
-                              self.repo, self.env, payload={'source': 'notes/a.md', 'text': 'Temiz.'})
+            done = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', vault, '--state', state, 'note-create'],
+                            self.repo, self.env, payload={'source': 'notes/a.md', 'text': 'Temiz.'})
             self.assertEqual(done.returncode, 1)
             error = json.loads(done.stderr.decode('utf-8'))
             self.assertEqual(error['error'], 'OutsideSecretRefused')
@@ -520,13 +521,13 @@ class PreferenceOnTest(unittest.TestCase):
         cls.vault.mkdir()
         cls.repo.mkdir()
         cls.env = isolated_env(root / 'home')
-        if install(cls.vault, cls.state, cls.env).returncode:
+        if install_here(cls.vault, cls.state, cls.env).returncode:
             raise AssertionError('install failed')
         (cls.vault / 'notes').mkdir(exist_ok=True)
         (cls.vault / 'notes/reference.md').write_text('Synthetic reference.\n', encoding='utf-8')
         for args in (('sync',), ('chat-trace', 'on'), ('mutation-queue', '--enable'),
                      ('preferences', '--secret-filter', 'on')):
-            done = run_python(cls.vault / 'beyin.py', list(args), cls.vault, cls.env)
+            done = run_here(cls.vault / 'beyin.py', list(args), cls.vault, cls.env)
             if done.returncode:
                 raise AssertionError(done.stderr)
 
@@ -540,7 +541,7 @@ class PreferenceOnTest(unittest.TestCase):
         for name, cwd in (('inside', self.vault), ('outside', self.repo)):
             request = make(name)
             argv = [part(name) if callable(part) else part for part in args]
-            done = run_python(self.vault / 'beyin.py', argv, cwd, self.env, payload=request)
+            done = run_here(self.vault / 'beyin.py', argv, cwd, self.env, payload=request)
             text = (done.stdout if done.stdout.strip() else done.stderr).decode('utf-8')
             result = json.loads(text)
             result = {key: result.get(key) for key in
@@ -638,13 +639,13 @@ class FirstCommandTest(unittest.TestCase):
             vault.mkdir()
             repo.mkdir()
             env = isolated_env(root / 'home')
-            self.assertEqual(install(vault, state, env).returncode, 0)
+            self.assertEqual(install_here(vault, state, env).returncode, 0)
             before = tree(vault), tree(state)
-            done = run_python(vault / 'beyin.py', ['mutation-queue', '--enqueue'], repo, env, payload={
+            done = run_here(vault / 'beyin.py', ['mutation-queue', '--enqueue'], repo, env, payload={
                 'action': 'note_create', 'source': 'notes/first.md', 'payload': {'text': 'Ilk ' + KEY}})
             self.assertEqual(done.returncode, 1, done.stdout)
             self.assertIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
-            done = run_python(vault / 'beyin.py', ['note-create'], repo, env, payload={
+            done = run_here(vault / 'beyin.py', ['note-create'], repo, env, payload={
                 'source': 'notes/first.md', 'text': 'Ilk ' + KEY})
             self.assertEqual(done.returncode, 1, done.stdout)
             self.assertEqual((tree(vault), tree(state)), before)
@@ -665,13 +666,13 @@ class PartialRuntimeTest(unittest.TestCase):
             env = isolated_env(root / 'home')
             request = {'source': 'notes/partial.md', 'text': 'Temiz metin.'}
             args = ['--vault', vault, '--state', state, 'note-create']
-            done = run_python(scripts / 'beyin_v3_cli.py', args, repo, env, payload=request)
+            done = run_here(scripts / 'beyin_v3_cli.py', args, repo, env, payload=request)
             self.assertEqual(done.returncode, 1)
             error = json.loads(done.stderr.decode('utf-8'))
             self.assertEqual(error['error'], 'OutsideSecretRefused')
             self.assertIn('beyin_v3_secrets.py) is missing', error['message'])
             # Inside the vault the check does not run: the command fails as it always did here.
-            done = run_python(scripts / 'beyin_v3_cli.py', args, vault, env, payload=request)
+            done = run_here(scripts / 'beyin_v3_cli.py', args, vault, env, payload=request)
             self.assertEqual(done.returncode, 1)
             self.assertNotIn('OutsideSecretRefused', done.stderr.decode('utf-8'))
             self.assertFalse((vault / 'notes/partial.md').exists())
@@ -680,8 +681,8 @@ class PartialRuntimeTest(unittest.TestCase):
                     (['note-edit'], {'source': 'notes/partial.md', 'expected_sha256': None, 'content': 'x'}, 'stdout'),
                     (['receipt', '--event-id', 'partial-r1', '--summary', 'Temiz.', '--ref', 'notes/a.md'], None, 'stderr')):
                 with self.subTest(command=argv[0]):
-                    done = run_python(scripts / 'beyin_v3_cli.py', ['--vault', vault, '--state', state, *argv],
-                                      repo, env, payload=payload)
+                    done = run_here(scripts / 'beyin_v3_cli.py', ['--vault', vault, '--state', state, *argv],
+                                    repo, env, payload=payload)
                     self.assertEqual(done.returncode, 1)
                     error = json.loads(getattr(done, stream).decode('utf-8'))
                     self.assertEqual(error['error'], 'OutsideSecretRefused', error)
