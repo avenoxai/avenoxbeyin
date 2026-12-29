@@ -260,7 +260,9 @@ class Core:
         store = self.store()
         records = store._records()
         superseded = store._superseded_ids(records)
-        tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded]
+        is_form = getattr(self.engine, 'is_task_form', lambda record: False)  # an older core
+        tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded
+                 and not is_form(record)]
         eligible, stale = self._eligible(store, tasks)
         from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order

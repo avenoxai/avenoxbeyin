@@ -692,6 +692,16 @@ def _is_open_task(record):
     return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES
 
 
+_TEMPLATE_FOLDER = _pattern(r'[\W\d_]*(?:templates?|sablon(?:lar)?)')
+
+
+def is_task_form(record):
+    """`📋 Templates/Görev.md` is copied for each new task and is no open work itself. A task there with a day is."""
+    folder, slash, _ = str(record.get("source") or "").partition("/")
+    return bool(slash and _is_task(record) and _TEMPLATE_FOLDER.fullmatch(sensitive_fold(folder))
+                and not iso_date_text(record.get("due_at") or record.get("due")))
+
+
 def is_due_task(record, today=None):
     if not _is_open_task(record):
         return False
@@ -2268,7 +2278,8 @@ class MemoryStore:
         records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
         records = [r for r in records if r.get("id")]  # an odd row costs only itself
         superseded = self._superseded_ids(records)
-        records = [r for r in records if r["id"] not in superseded and (_status_allowed(r, allowed) or _is_open_task(r)) and (
+        records = [r for r in records if r["id"] not in superseded and not is_task_form(r) and (
+            _status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
         due = [r for r in records if is_due_task(r, today)]

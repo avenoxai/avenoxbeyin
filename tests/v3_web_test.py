@@ -1136,6 +1136,13 @@ class WebTaskSummaryTest(WebCase):
         core.run('sync')
         self.assertCountEqual([r['baslik'] for r in core.tasks()['gorevler']], [title for _, title in cases])
 
+    def test_the_form_of_a_task_is_not_on_the_board(self):
+        for source, title in (('📋 Templates/Görev.md', '"{{title}}"'), ('Projeler/teklif.md', 'Teklif')):
+            self.write(source, f'---\nkind: task\nstatus: active\ntitle: {title}\n---\nMetin.\n')
+        core = web.Core(self.vault, self.state, CLI)
+        core.run('sync')
+        self.assertEqual([row['baslik'] for row in core.tasks()['gorevler']], ['Teklif'])
+
     def test_due_aliases_survive_cut_and_ties_use_turkish_alphabet(self):
         words = ['Ada', 'Çilek', 'Demir', 'Işık', 'İzmir', 'Öneri', 'Zeytin']
         for number, title in enumerate(reversed(words)):
