@@ -71,7 +71,7 @@ def _key(text):
 
 def _name_key(text):
     """Project names compare without case, Turkish dotted and dotless i included (İZMİR = izmir)."""
-    return _nfc(text).translate(_I_FOLD).casefold()
+    return _nfc(text).translate(_I_FOLD).casefold().replace('i\u0307', 'i')
 
 
 def _same_place(left, right):

@@ -1487,6 +1487,17 @@ class BridgeTest(BridgeFixture):
         text = bridge.project_context(self.vault, self.state, 'local-project', self.project.name, today_iso='2026-09-02')
         self.assertEqual(text.splitlines()[-2:], ['- Faturayı kes', '- kargo-iadesi'])
 
+    def test_project_context_matches_decomposed_turkish_dotted_i_project_name(self):
+        import beyin_v3_kapi as kapi
+        lowered = 'İzmir'.lower()
+        self.assertEqual(lowered, 'i\u0307zmir')
+        self.assertEqual(kapi._name_key('İzmir'), kapi._name_key(lowered))
+        self.write_manual_context_task('Izmir task', project=lowered)
+        SyncEngine(self.vault, self.state).sync()
+        text = bridge.project_context(self.vault, self.state, 'izmir-id', 'İzmir', today_iso='2026-09-02')
+        self.assertIn('Izmir task', text)
+        self.assertNotIn('bu proje disinda', text)
+
     def test_project_context_status_words_match_vault_due_tasks(self):
         shown = ['active', 'waiting', 'inbox', 'Active', 'WAITING - tedarikci', '  inbox  ', 'INBOX',
                  'İnbox', 'I\u0307nbox', 'aktif', 'Bekliyor', 'BEKLEMEDE - tedarikçi', 'Açık', 'ac\u0327ık']
