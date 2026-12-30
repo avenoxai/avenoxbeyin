@@ -534,6 +534,20 @@ class DedupeLedgerTest(unittest.TestCase):
         self.deliver([other])
         self.assertEqual((self.novel(first), self.novel(other)), ([], []))
 
+    def test_headingless_multi_paragraph_passages_and_truncated_markers_do_not_collide(self):
+        p0 = self.record('a', 'Alpha paragraph about solar panels.\n\n---')
+        p1 = self.record('a', 'Omega paragraph about battery banks.\n\n---')
+        self.assertFalse(dedupe._holds(p0, p1))
+        dedupe.record_delivered(self.state, 'claude', 's', [p0], passages={'a': [p0, p1]})
+        self.assertEqual(self.novel(p1), [p1])
+
+        whole = self.record('b', '# Greenhouse\n\n## Irrigation\n\nOpening note.\n\nValve opens at dawn.')
+        headed = self.record('b', 'Greenhouse > Irrigation\n\nValve opens at dawn.')
+        self.assertTrue(dedupe._holds(whole, headed))
+        self.assertFalse(dedupe._holds(self.record('b', ' [truncated]'), headed))
+        self.assertFalse(dedupe._holds(self.record('b', 'Greenhouse > Irrigation [truncated]'), headed))
+        self.assertFalse(dedupe._holds(self.record('c', '## Section A\n\n---'), self.record('c', '## Section B\n\n---')))
+
     def test_only_a_whole_delivery_holds_back_the_other_windows(self):
         self.deliver([self.record('a', 'first section\n\nsecond section', text_truncated=False),
                       self.record('b', 'first section', text_truncated=True)])

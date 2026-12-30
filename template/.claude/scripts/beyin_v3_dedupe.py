@@ -118,11 +118,23 @@ def _holds(record, passage):
     """A shared heading alone does not count as a delivered passage."""
     from beyin_v3 import CONTEXT_MARKER
     text, shown = str(passage.get('text')), str(record.get('text'))
-    if shown.endswith(CONTEXT_MARKER) and shown.removesuffix(CONTEXT_MARKER) in text:
-        return True  # a cut can fall inside a number
+    head, sep, body = text.partition('\n\n')
+    if shown.endswith(CONTEXT_MARKER):
+        prefix = shown.removesuffix(CONTEXT_MARKER)
+        if prefix and prefix in text and not (sep and '\n' not in head and prefix in head and prefix not in body):
+            return True  # a cut can fall inside a number
+    part = text
+    if sep and body and '\n' not in head:
+        at = shown.rfind(body)
+        if at >= 0:
+            atx = re.match(r'^#{1,6}[ \t]+(.+)', head)
+            title = (atx.group(1) if atx else head.split(' > ')[-1]).strip()
+            before = shown[:at]
+            if (title and title in before) or (atx and not re.search(r'(?m)^#{1,6}[ \t]+\S', before)):
+                part = body
     # "Fiyat 180" does not hold "Fiyat 18".
-    return any(part and part in whole and re.search(r'(?<!\d)' + re.escape(part) + r'(?!\d)', whole)
-               for part, whole in ((text.partition('\n\n')[2] or text, shown), (shown, text)))
+    return any(piece and piece in whole and re.search(r'(?<!\d)' + re.escape(piece) + r'(?!\d)', whole)
+               for piece, whole in ((part, shown), (shown, text)))
 
 
 def receipt_key(receipt):
