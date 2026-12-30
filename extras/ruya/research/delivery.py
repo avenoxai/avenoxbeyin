@@ -186,7 +186,7 @@ def _ruya3_words(s):
 
 
 
-def _ruya3_headings(lines):
+def _ruya3_headings(lines, *, fenced=None):
     """(index, level, title) of each heading. A `# comment` in the frontmatter or in fenced code is none, a #tag neither."""
     import re
     fence,column='',0
@@ -202,7 +202,9 @@ def _ruya3_headings(lines):
                 continue
             # A fence that opened on the line of a list mark (1. ```bash) ends with that item.
             wide=line.expandtabs(4)
-            if not wide.strip() or len(wide)-len(wide.lstrip())>=column:continue
+            if not wide.strip() or len(wide)-len(wide.lstrip())>=column:
+                if fenced is not None:fenced.add(number)
+                continue
             fence=''
         # ```code``` on one line opens nothing: a backtick fence has no backtick after its marks. ~~~old~~~ is struck text.
         opened=re.match(r'(\s*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(?:\[[^\]]\][ \t]+)?(`{3,}(?=[^`]*$)|~{3,}(?!~|.*~~))',line)
@@ -216,11 +218,16 @@ def _ruya3_headings(lines):
             yield number,len(mark[1]),(title if plain[-1:].strip() else plain).strip()
 
 
+class _FencedLine(str):
+    """A local marker only. Keep the same text in snapshot hashes and comparison hits."""
+
+
 def _ruya3_parts(text):
     """Keep the heading context. A moved paragraph under an exception is new."""
     headings=[]
     lines=text.splitlines()
-    marks={number:depth for number,depth,_ in _ruya3_headings(lines)}
+    fenced=set()
+    marks={number:depth for number,depth,_ in _ruya3_headings(lines,fenced=fenced)}
     for number,line in enumerate(lines):
         line=line.strip()
         if not line:continue
@@ -228,7 +235,7 @@ def _ruya3_parts(text):
             depth=marks[number]
             while headings and headings[-1][0]>=depth:headings.pop()
             headings.append((depth,line))
-        yield ' '.join(h[1] for h in headings),line
+        yield ' '.join(h[1] for h in headings),_FencedLine(line) if number in fenced else line
 
 
 def _ruya3_digests(parts,snap):
@@ -416,7 +423,7 @@ def _ruya3_guard(c,vault,state):
                     sentences=re.split(r'[.!?]\s+',line)
                     hard=refusal(heading) or any(refusal(s) for s in sentences)
                     # A status line without a subject belongs only to the innermost heading.
-                    if not hard and re.fullmatch(
+                    if not hard and not isinstance(line,_FencedLine) and re.fullmatch(
                             r'(?i)(?:durum\s*:\s*)?(?:iptal(?: edildi)?|reddedildi|durduruldu|vazgeçildi)\.?',line):
                         title=re.split(r'(?<!\S)#{1,6}\s+',heading)[-1]
                         hard=_ruya3_fold(title)==_ruya3_fold(item['target'])
