@@ -406,3 +406,16 @@ class LastCheckTimeTest(unittest.TestCase):
         shown = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'scripts/beyin_entry.py')], text=True,
                                capture_output=True, encoding='utf-8', env=inherited_env(TZ='Etc/GMT-3'), timeout=60)
         self.assertEqual(shown.stdout.strip(), 'Son kontrol: 2027-01-01 01:00', shown.stderr)  # 22:00 UTC
+
+
+class CompanionOpeningFallbackTest(unittest.TestCase):
+    def test_clipped_opening_without_source_chars_uses_share_fallback(self):
+        entry = load_entry()
+        opening = {'status': 'clipped', 'identity': 'Core.md', 'budget': 8000,
+                   'files': {'Core.md': {'chars': 1000, 'share': 400, 'clipped': True, 'omitted': False}}}
+        lines = entry._human_texts().companion_opening_lines(opening)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('Core.md açılışta yarıdan az görünüyor (bilgi): 1000 karakterin 400 karakteri.', lines[0])
+        bad_chars = {'status': 'clipped', 'identity': 'Core.md', 'budget': 8000,
+                     'files': {'Core.md': {'chars': None, 'share': 400, 'clipped': True, 'omitted': False}}}
+        self.assertEqual(entry._human_texts().companion_opening_lines(bad_chars), [])

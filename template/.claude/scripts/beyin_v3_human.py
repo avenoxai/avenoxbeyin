@@ -528,7 +528,7 @@ def companion_opening_lines(opening):
     files, name = _part(opening, 'files'), opening.get('identity') or 'Core.md'
     identity, threads, journal = (_part(files, file) for file in (name, 'Threads.md', 'Journal.md'))
     known = {'source_chars': identity.get('share', 0), **identity, 'name': name, 'budget': opening.get('budget')}
-    shown, whole = identity.get('source_chars'), identity.get('chars')
+    shown, whole = known.get('source_chars'), identity.get('chars')
     lines = []
     if opening.get('status') == 'warn':
         # When it is omitted, the protected core exhausted the budget before the identity was considered.
@@ -539,7 +539,7 @@ def companion_opening_lines(opening):
             '{name} açılışta çok kırpılıyor (uyarı): {chars:?} karakterin yalnız {source_chars} karakteri görünüyor (bütçe '
             '{budget} karakter). Açılış payını önce Kurallar.md, Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı '
             'kısaltın veya açılış bütçesini gözden geçirin.', known))
-    elif identity.get('clipped') and 2 * shown < whole:
+    elif identity.get('clipped') and isinstance(shown, int) and not isinstance(shown, bool) and isinstance(whole, int) and not isinstance(whole, bool) and 2 * shown < whole:
         lines.append(_say('{name} açılışta yarıdan az görünüyor (bilgi): {chars} karakterin {source_chars} karakteri. Dosyayı '
                           'kısaltın ya da hep görünmesi gereken birkaç maddeyi <!-- beyin:pin --> ile işaretleyin.', known))
     if _positive(identity.get('pinned_omitted')):
