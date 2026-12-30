@@ -537,6 +537,12 @@ def _front_matter(path):
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
         if end is None:
             return None, 'unterminated frontmatter'
+        if not lines[end].startswith('---'):
+            real = next((i for i in range(end + 1, len(lines)) if lines[i].rstrip() == '---'), None)
+            if real is not None:
+                end = real
+            elif len(head) == FRONT_MATTER_READ:
+                return None, 'unterminated frontmatter'
         return parse(''.join(lines[:end + 1]))[0], ''
     except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
         return None, str(exc)
