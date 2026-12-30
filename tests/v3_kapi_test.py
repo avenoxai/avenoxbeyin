@@ -1086,6 +1086,31 @@ class BridgeKapiTest(InstalledBase):
         self.assertFalse(skill.exists())
         self.assertFalse((self.state / kapi.RECORD).exists())
 
+    def test_uninstall_records_bridge_write_error_as_partial_and_continues(self):
+        self.kur('claude', 'codex')
+        self.link(self.app)
+        codex_file = str(bridge.global_hook_path('codex'))
+        real_uninstall = bridge.uninstall_bridge
+
+        def failing_codex(harness, *args, **kwargs):
+            if harness == 'codex':
+                raise PermissionError('read-only hooks.json')
+            return real_uninstall(harness, *args, **kwargs)
+
+        with patch.object(bridge, 'uninstall_bridge', side_effect=failing_codex):
+            first = kapi.uninstall(self.state, self.vault)
+        self.assertEqual(first['status'], 'partial')
+        self.assertIn('claude', first['hooks'])
+        self.assertIn({'harness': 'codex', 'reason': 'unreadable', 'file': codex_file}, first['kept'])
+        self.assertFalse((self.state / kapi.REGISTRY).exists())
+        saved = kapi._read_record(self.state)
+        self.assertEqual(set(saved['hooks']), {'codex'})
+        self.assertEqual(set(saved['profiles']), {'codex'})
+        second = kapi.uninstall(self.state, self.vault)
+        self.assertEqual(second['status'], 'uninstalled')
+        self.assertIn('codex', second['hooks'])
+        self.assertFalse((self.state / kapi.RECORD).exists())
+
     def test_skill_refresh_can_retry_after_a_write_error(self):
         self.kur('claude')
         path = kapi.skill_path('claude')

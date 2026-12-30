@@ -1035,7 +1035,13 @@ def uninstall(state, vault=None):
             if info['roots']:
                 results['kept'].append({'harness': harness, 'reason': 'project_roots'})
                 continue
-            bridge.uninstall_bridge(harness, state=state, vault=vault)
+            try:
+                bridge.uninstall_bridge(harness, state=state, vault=vault)
+            except (OSError, ValueError):
+                results['kept'].append({'harness': harness, 'reason': 'unreadable', 'file': written})
+                pending_hooks[harness] = written
+                pending_profiles[harness] = written
+                continue
             results['hooks'].append(harness)
         for key, digest in _own_skills(record.get('skills', {})).items():
             if key not in active_skills:
