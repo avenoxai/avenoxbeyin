@@ -340,6 +340,11 @@ def output_context(harness, event, text):
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
+# Lines of a private key. Where a passage starts below its BEGIN line, no rule of the filter knows them.
+_KEY_LINES = _pattern(r'(?m)(?:^[ \t>]*(?:(?=\S*[G-Zg-z+/])[A-Za-z0-9+/]{60,76}|[A-Za-z0-9+/]{1,76}={0,2}(?=[ \t]*\n[ \t>]*-----END))'
+                      r'[ \t]*(?:\n|$))+')
+
+
 def screened(text, vault, state, settings=None, harness=None):
     """The last step of every text for a client: with the secret filter on, without the secrets the notes still hold."""
     from beyin_v3_preferences import read
@@ -353,6 +358,9 @@ def screened(text, vault, state, settings=None, harness=None):
         if start >= 0:
             with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
                 found, end = json.JSONDecoder().raw_decode(text, start)
+                for record in found['records']:
+                    if isinstance(record, dict) and record.get('text_truncated') is True:
+                        record['text'] = _KEY_LINES.sub('[REDACTED]\n', str(record.get('text')))
                 parts = [text[:start], found, text[end:]]
         shown = [redact(part, state, preserve_status=True)[0] for part in parts]
         # A mask can be longer than what it covers; the client's own limit stays.
