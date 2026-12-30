@@ -254,3 +254,16 @@ class CorrectionCueTest(unittest.TestCase):
         beyin_v3_retention.sweep_temp_files(self.state)
         self.assertEqual(sorted(path.name for path in self.cues.iterdir()),
                          sorted((marker.name, self.cue_file('session-new2').name)))
+
+    def test_retention_never_removes_correction_cue_optout_markers(self):
+        import beyin_v3_retention
+        self.hook('SessionStart', 'session-opt', '[kaydetme] merhaba', harness='opencode')
+        marker = self.cue_file('session-opt', 'opencode').with_suffix('.optout')
+        self.assertTrue(marker.exists())
+        old = time.time() - 8 * 86400
+        os.utime(marker, (old, old))
+        self.assertEqual(beyin_v3_retention.stale_session_markers(self.state), [])
+        beyin_v3_retention.sweep_session_markers(self.state)
+        self.assertTrue(marker.exists())
+        self.say('session-opt', harness='opencode')
+        self.assertFalse(self.cue_file('session-opt', 'opencode').exists())
