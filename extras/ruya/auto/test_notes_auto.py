@@ -149,6 +149,26 @@ class NoteBoundary(unittest.TestCase):
         self.add("300-Projects/Two/Plan.md","- [ ] Kapı kararı bekliyor. #blocked")  # the state of a task
         self.assertTrue(any("#blocked" in r["text"] for r in self.collect()[0]))
 
+    def test_matching_monthly_goals_stay_with_each_project(self):
+        import monthly_auto
+        import strategy
+        goal = "Hedef teslimden önce kutuları saymak."
+        for path in ("Kuzey/Plan", "Kuzey/Kopya", "Guney/Plan"):
+            self.add("300-Projects/" + path + ".md", goal)
+        notes, links, _ = self.collect("monthly")
+        self.assertTrue(n.guard(*self.args, notes, links))
+
+        def answer(prompt, schema):
+            rows = json.loads(prompt.splitlines()[-1])
+            return dict(goals=[dict(id=row["id"], note=row["id"], target=goal) for row in rows],
+                        events=[], patterns=[])
+
+        data = monthly_auto.build(notes, "2026-12-16", answer)
+        report = strategy.build_report(data, as_of="2026-12-16", enabled=True)
+        self.assertEqual(len({row["project"] for row in report["trajectory"]}), 2)
+        self.assertEqual(len(notes), 2)  # Still only one copy in the northern project.
+        self.assertEqual(len(self.collect("weekly")[0]), 1)
+
     def test_monthly_project_anchor(self):
         self.add("300-Projects/T1/Summary.md","Karar bekliyor, uygulama tamamlanamadı.",generated=True)
         self.add("300-Projects/T1/First.md","Karar bekliyor, teslimat tamamlanamadı.")
