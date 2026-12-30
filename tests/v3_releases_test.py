@@ -139,6 +139,26 @@ class ReleasesTest(ProductCase):
             with self.assertRaisesRegex(releases.ReleaseError, '^network_unavailable$'):
                 releases.request_bytes(releases.OFFICIAL, 1024)
 
+    def test_retry_after_http_date_and_rate_limit_reset_are_parsed_independently(self):
+        import email.utils
+        cases = (
+            {'Retry-After': email.utils.formatdate(1_800_007_200, usegmt=True)},
+            {'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT', 'X-RateLimit-Reset': '1800007200'},
+            {'Retry-After': '7200', 'X-RateLimit-Reset': ''},
+            {'Retry-After': 'nan', 'X-RateLimit-Reset': '1800007200'},
+        )
+        with (patch.object(releases.time, 'time', return_value=1_800_000_000),
+              patch.object(releases.urllib.request, 'build_opener') as builder):
+            opener = builder.return_value.open
+            for headers in cases:
+                with self.subTest(headers=headers):
+                    opener.side_effect = urllib.error.HTTPError(
+                        releases.OFFICIAL, 429, 'rate limit', headers, io.BytesIO())
+                    with self.assertRaises(releases.ReleaseError) as caught:
+                        releases.request_bytes(releases.OFFICIAL, 1024)
+                    self.assertEqual(caught.exception.retry_after, 7200)
+                    self.assertIn('120 dakika sonra yeniden deneyin', caught.exception.beyin_hint)
+
     def test_http_client_exceptions_are_sanitized_and_record_backoff(self):
         import http.client
         with patch.object(releases.urllib.request, 'build_opener') as builder:

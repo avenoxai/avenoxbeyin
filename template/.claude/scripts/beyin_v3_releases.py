@@ -101,6 +101,35 @@ def __getattr__(name):
     return globals()[name]
 
 
+def _retry_after(headers):
+    if not headers:
+        return 0
+    now, delays = time.time(), [0]
+    raw = headers.get('Retry-After')
+    if raw is not None:
+        try:
+            delay = float(raw)
+        except (ValueError, TypeError):
+            delay = None
+            with suppress(ValueError, TypeError, OverflowError):
+                from datetime import timezone
+                from email.utils import parsedate_to_datetime
+                parsed = parsedate_to_datetime(str(raw))
+                if parsed is not None:
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    delay = parsed.timestamp() - now
+        if delay is not None and math.isfinite(delay):
+            delays.append(delay)
+    reset = headers.get('X-RateLimit-Reset')
+    if reset is not None:
+        with suppress(ValueError, TypeError):
+            delay = float(reset) - now
+            if math.isfinite(delay):
+                delays.append(delay)
+    return max(delays)
+
+
 def request_bytes(url, limit, etag=None):
     headers = {'Accept': 'application/vnd.github+json' if url == OFFICIAL else 'application/octet-stream',
                'User-Agent': 'avenoxbeyin-updater'}
@@ -119,13 +148,7 @@ def request_bytes(url, limit, etag=None):
         with exc:
             if exc.code == 304:
                 return None, exc.headers
-            retry = 0
-            with suppress(ValueError, TypeError):
-                delay = max(float(exc.headers.get('Retry-After', 0)),
-                            float(exc.headers.get('X-RateLimit-Reset', 0)) - time.time())
-                if math.isfinite(delay):
-                    retry = delay
-            raise ReleaseError('http_' + str(exc.code), max(0, retry)) from None
+            raise ReleaseError('http_' + str(exc.code), _retry_after(exc.headers)) from None
     except (OSError, http.client.HTTPException):
         raise ReleaseError('network_unavailable') from None
 
