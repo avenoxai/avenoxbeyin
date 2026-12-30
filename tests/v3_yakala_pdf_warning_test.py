@@ -71,7 +71,7 @@ class PdfWarningTest(YakalaCase):
             self.assertEqual(pdf.name in entry.get('not', ''), not repaired)
             warning = yakala.read_card(self.vault / entry['kart'])[0].get('uyari', '')
             self.assertEqual(pdf.name in warning, not repaired)
-            self.assertEqual('uyari:' in card, not repaired)
+            self.assertIn('okunmayan 1 dosya', warning)  # archive.bin stays unread, with the PDF repaired or not
             self.assertEqual('Searchable PDF words' in raw, repaired)
 
     def test_pdf_only_warning_and_retry_do_not_keep_old_raw_reference(self):
