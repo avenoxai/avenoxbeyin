@@ -492,44 +492,20 @@ class ParallelModuleTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
 
     def test_folder_rejects_windows_junction_and_reparse_point(self):
-        import os
-        import stat
-        import subprocess
-        from unittest import mock
-
+        from v3_transaction_root_test import link_directory
+        victim = self.state / 'victim'
+        victim.mkdir()
+        old = victim / 'important.json'
+        old.write_text('{"keep": true}', encoding='utf-8')
+        os.utime(old, (time.time() - 48 * 3600,) * 2)
         markers = self.state / self.module.MARKERS
-        real_lstat = os.lstat
-
-        def fake_lstat(target, *args, **kwargs):
-            if Path(target) == markers:
-                info = mock.Mock()
-                info.st_mode = stat.S_IFDIR
-                info.st_reparse_tag = 0xA0000003
-                return info
-            return real_lstat(target, *args, **kwargs)
-
-        with mock.patch.object(os, 'lstat', fake_lstat):
+        # On Windows a real junction; elsewhere a link that, like a junction, does not say it is one.
+        if not (link_directory(victim, markers, 'junction') or link_directory(victim, markers)):
+            self.skipTest('directory links unavailable')
+        with patch.object(Path, 'is_symlink', lambda path: False):
             self.assertIsNone(self.module._folder(self.state, create=True))
             self.module.touch(self.state, 'claude', 's1')
-        self.assertFalse(markers.exists())
-
-        if os.name == 'nt':
-            victim = self.state.parent / 'victim'
-            victim.mkdir(parents=True, exist_ok=True)
-            old_json = victim / 'important.json'
-            old_json.write_text('{"keep": true}', encoding='utf-8')
-            old_ts = time.time() - 48 * 3600
-            os.utime(old_json, (old_ts, old_ts))
-            subprocess.run(['cmd', '/c', 'mklink', '/J', str(markers), str(victim)],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                self.assertIsNone(self.module._folder(self.state, create=True))
-                self.module.touch(self.state, 'claude', 's1')
-                self.assertTrue(old_json.exists())
-                self.assertEqual([p.name for p in victim.iterdir()], ['important.json'])
-            finally:
-                subprocess.run(['cmd', '/c', 'rmdir', str(markers)], check=False,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual([path.name for path in victim.iterdir()], ['important.json'])
 
 
 if __name__ == '__main__':
