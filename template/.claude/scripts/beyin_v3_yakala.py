@@ -2792,19 +2792,12 @@ def _card_file(vault_root, card, link):
     raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
 
 
-# Exactly one attachment link per line, with or without the bullet. Keep the match anchored.
-_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
+# Exactly one attachment link per line, with or without the bullet or a |display name. Keep the match anchored.
+_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n|]+)(?:\|[^\]\r\n]*)?\]\][ \t]*')
 
 
 def _card_attachment_links(meta, body):
-    def target(link):
-        # Only the stored filename excludes # and |. The inbox can be called Inbox#1.
-        folder, sep, name = link.partition('/' + FILES + '/')
-        if not sep:
-            folder, sep, name = link.rpartition('/')
-        return folder + sep + name.split('|', 1)[0].split('#', 1)[0]
-
-    links = [target(m[1]) for line in _section(body, 'Dosyalar').splitlines()
+    links = [m[1] for line in _section(body, 'Dosyalar').splitlines()
              if (m := _FILES_SECTION_LINK.fullmatch(line.strip()))]
     return links + [item for item in _attached_files(meta) if item not in links]
 

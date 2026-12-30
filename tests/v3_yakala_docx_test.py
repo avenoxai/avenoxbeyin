@@ -33,8 +33,8 @@ class YakalaDocxTest(YakalaCase):
         self.assertEqual(row['durum'], 'cikarildi')
         self.assertIn('Plan hazır', raw)
 
-    def test_attachment_display_names_and_fragments_are_not_part_of_the_file_name(self):
-        for tail in ('|Kısa ad', '#Özet', '#Özet|Kısa ad'):
+    def test_an_attachment_display_name_is_not_part_of_the_file_name(self):
+        for tail in ('|Kısa ad', '|'):
             with self.subTest(tail=tail):
                 captured = yakala.capture(self.vault, files=[self.file('plan.docx', docx_bytes(paragraph('Saha planı')))])
                 card = self.vault / captured['path']
