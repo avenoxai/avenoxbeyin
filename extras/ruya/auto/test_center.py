@@ -291,33 +291,6 @@ class CenterTests(unittest.TestCase):
         self.assertIn("2028-12-24](%s) · Saksı" % (older/"REPORT.md").as_uri(), pages[center.PENDING])
         self.assertEqual(pages[center.PENDING].count("Saksı"), 1)
 
-    def test_missed_first_monthly_check_is_not_a_month_of_waiting(self):
-        now = datetime(2028, 12, 11, 17, tzinfo=timezone.utc)
-        args = dict(self.args, now=now, first={"monthly": date(2028, 12, 1)})
-        page = center.render(**args)[center.HOME]
-        self.assertIn("| Stratejik | Kayıt yok | 2028-12-12 12.30 |", page)
-        self.report()
-        page = center.render(**args)[center.HOME]
-        self.assertIn("| Stratejik | 2028-12-01 12.00 · tamamlandı | 2029-01-01 12.30 |", page)
-
-    def test_monthly_retry_is_due_at_the_next_daily_check(self):
-        folder = self.private / "monthly-2028-12-01"
-        folder.mkdir()
-        now = datetime(2028, 12, 11, 17, tzinfo=timezone.utc)
-        for attempts, first, expected in (
-            (0, date(2028,12,1), "2028-12-12 12.30"),
-            (1, date(2028,12,1), "2028-12-12 12.30"),
-            (2, date(2028,12,1), "2029-01-01 12.30"),
-            (1, date.max, "Plan yok"),
-        ):
-            save(folder / "status.json", dict(mode="monthly", scheduled_for="2028-12-01",
-                 status="failed", attempt=attempts, start="2028-12-11T12:30:00+00:00"))
-            for current in (now, now.replace(day=12, hour=10)):
-                with self.subTest(attempts=attempts, first=first, now=current):
-                    args = dict(self.args, now=current, first={"monthly": first})
-                    page = center.render(**args)[center.HOME]
-                    self.assertIn(f"| Stratejik | 2028-12-11 12.30 · başarısız | {expected} |", page)
-
     def test_failed_status_never_reads_report_or_packet(self):
         self.weekly(status="failed")
         merged = self.all_pages()

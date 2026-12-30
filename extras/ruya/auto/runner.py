@@ -40,8 +40,8 @@ def refresh(now, encoder=None):
     weekly._directory(TRIAL,optional=True)
     TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
     import center
-    # prepare sets both dates even when the user has chosen just one report.
-    first = {mode: day if config.permitted("astra", mode) else date.max for mode, day in FIRST.items()}
+    # The setup writes both dates, also for the report nobody chose.
+    first = {mode:day if config.permitted("astra",mode) else date.max for mode,day in FIRST.items()}
     return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
                           now=now, first=first, encoder=encoder, state=STATE,
                           permitted=lambda:config.permitted("center"))

@@ -154,7 +154,7 @@ def _status(state, active, now):
     return STATUS.get(state, "bilinmiyor")
 
 
-def _next(now, mode, first, retry=False):
+def _next(now, mode, first):
     if first.get(mode) == date.max:
         return "Plan yok"
     day = now.date()
@@ -164,11 +164,10 @@ def _next(now, mode, first, retry=False):
         if datetime.combine(day, hour, now.tzinfo) <= now:
             day += timedelta(days=7)
     else:
-        if not retry:
-            day = day.replace(day=1)
+        day = day.replace(day=1)
         hour = time(12, 30)
         if datetime.combine(day, hour, now.tzinfo) <= now:
-            day = day + timedelta(days=1) if retry else (day + timedelta(days=32)).replace(day=1)
+            day = (day + timedelta(days=32)).replace(day=1)
     return _clock(datetime.combine(max(day, first.get(mode, day)), hour, now.tzinfo))
 
 
@@ -280,8 +279,8 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
         next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
-        scheduled = active and next_time < end and allowed("research") and allowed("astra")
-        upcoming = stamp(next_time) if scheduled else "Plan yok"
+        due = active and next_time < end and allowed("research") and allowed("astra")
+        upcoming = stamp(next_time) if due else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
         runs = c.execute("SELECT id,started,status,summary FROM runs ORDER BY started DESC")
@@ -478,8 +477,6 @@ def _reports(private, project, now, rows, shown):
         summary = f"{_clock(started)} · {_status(state, started, now)}"
         if not rows[title]:
             rows["last" + mode].append(summary)
-        if mode == "monthly" and due == now.date().replace(day=1).isoformat():
-            rows["monthly_retry"].append(state == "failed" and _num(status.get("attempt")) in (0, 1))
         if state != "ok":
             rows[title].append(summary)
             continue
@@ -561,12 +558,9 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
               "Okunana kadar hiçbir not paylaşılmaz, kart ve konu metinleri gizli kalır."
               for part in (cards, topics) if part.survey and part.survey.unread][:1]
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
-    # The daily check can also make the first attempt if the computer was off on the first.
-    monthly_due = (first or {}).get("monthly", date.max) <= now.date().replace(day=1)
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
-        retry = mode == "monthly" and next(iter(rows["monthly_retry"]), monthly_due)
-        due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {}, retry)
+        due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {})
         clock_rows.append(f"| {name} | {last} | {due} |")
 
     def group(title, key, empty="Kayıt yok."):
