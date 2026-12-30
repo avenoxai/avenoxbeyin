@@ -414,3 +414,65 @@ class ContextTimeoutsTest(unittest.TestCase):
         self.log.mkdir()  # the replace is refused on every platform
         hook.record_timeout(self.state)
         self.assertEqual(hook.recent_timeouts(self.state), [])
+
+
+class DeferredLinkGuardTest(unittest.TestCase):
+    def test_deferred_note_rejects_symlink_and_junction_receipt_reminders(self):
+        import hashlib
+        import os
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        tmp = ScratchDirectory(prefix='v3-context-fill-link-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        state, outside = root / 'state', root / 'outside'
+        state.mkdir()
+        outside.mkdir()
+        (state / 'context-fill.json').write_text(
+            json.dumps({'enabled': True, 'first_threshold': 1000}), encoding='utf-8')
+        reminders = state / 'receipt-reminders'
+        reminders.mkdir()
+        digest = hashlib.sha256(b'sess1').hexdigest()
+        planted = outside / (digest + '.pending-context-fill')
+        planted.write_text('PLANTED_OUTSIDE', encoding='utf-8')
+        real_lstat = Path.lstat
+
+        def fake_lstat(candidate, *args, **kwargs):
+            if candidate == reminders:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(candidate, *args, **kwargs)
+
+        with patch.dict(os.environ, {'BEYIN_V3_RECEIPT_REMINDER': 'context'}):
+            with patch.object(Path, 'lstat', fake_lstat):
+                res = cf.context_fill_reminder({'session_id': 'sess1', 'usage': {'input_tokens': 2000}},
+                                               state, 'claude', 'Stop')
+                self.assertEqual(res['decision'], 'block')
+                self.assertFalse((reminders / (digest + '.pending-context-fill')).exists())
+                (reminders / (digest + '.pending-context-fill')).write_text('PLANTED_OUTSIDE', encoding='utf-8')
+                self.assertIsNone(cf.context_fill_reminder({'session_id': 'sess1', 'prompt': 'hello'},
+                                                           state, 'claude', 'UserPromptSubmit'))
+                self.assertTrue((reminders / (digest + '.pending-context-fill')).exists())
+                cf.reset_session_state(state, 'sess1')
+                self.assertTrue((reminders / (digest + '.pending-context-fill')).exists())
+
+            (reminders / (digest + '.pending-context-fill')).unlink()
+            reminders.rmdir()
+            if os.name == 'nt':
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(reminders), str(outside)],
+                               check=True, capture_output=True)
+                self.addCleanup(lambda: reminders.rmdir() if reminders.exists() else None)
+            else:
+                reminders.symlink_to(outside, target_is_directory=True)
+                self.addCleanup(lambda: reminders.unlink() if reminders.is_symlink() else None)
+            cf.reset_session_state(state, 'sess1')
+            self.assertTrue(planted.exists())
+            self.assertIsNone(cf.context_fill_reminder({'session_id': 'sess1', 'prompt': 'hello'},
+                                                       state, 'claude', 'UserPromptSubmit'))
+            self.assertTrue(planted.exists())
+            planted.unlink()
+            res = cf.context_fill_reminder({'session_id': 'sess1', 'usage': {'input_tokens': 2000}},
+                                           state, 'claude', 'Stop')
+            self.assertEqual(res['decision'], 'block')
+            self.assertEqual(list(outside.iterdir()), [])
