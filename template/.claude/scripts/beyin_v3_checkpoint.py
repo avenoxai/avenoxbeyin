@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timezone
+import glob
 import hashlib
 import io
 from itertools import pairwise
@@ -677,7 +678,12 @@ def _ref_paths(vault, ref):
         for key in (lambda path: unicodedata.normalize("NFC", path).casefold(), dir_key):
             wanted = tuple(map(key, names))
             found = found or [Path(file) for file in files if key(file).endswith(wanted)]
-    return [vault / ref, *found]
+    base = [vault / ref]
+    if link and plain:
+        stripped = plain.partition("#")[0].strip().lstrip("/\\")
+        if stripped:
+            base.append(vault / stripped)
+    return [*dict.fromkeys(base), *found]
 
 
 def _withheld_refs(vault, state, refs, seen=()):
@@ -688,7 +694,7 @@ def _withheld_refs(vault, state, refs, seen=()):
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import parse, raw_header_hides
+    from beyin_v3_sync import note_text, parse, raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -708,8 +714,8 @@ def _withheld_refs(vault, state, refs, seen=()):
                     hidden = raw_header_hides(raw)
                     if not hidden and source.casefold().startswith("receipts/") and source not in seen:
                         # sync leaves a .private- marker beside it; the note may have moved since.
-                        hidden = any(path.parent.glob(path.name + ".private-*")) or bool(_withheld_refs(
-                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}), (*seen, source)))
+                        hidden = any(path.parent.glob(glob.escape(path.name) + ".private-*")) or bool(_withheld_refs(
+                            vault, state, _cited_sources({"receipt": parse(note_text(raw))[0]}), (*seen, source)))
             except (OSError, ValueError, RecursionError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:
