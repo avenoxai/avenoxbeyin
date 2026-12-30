@@ -419,6 +419,16 @@ def _vault_relative(vault, path):
         return None
 
 
+def _in_captured_files(vault, relative):
+    import beyin_v3_sync
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    captured = getattr(beyin_v3_sync, '_captured_files', None)
+    if not captured:
+        return False
+    root = Path(vault).resolve()
+    return any(captured(str(root / parent)) for parent in Path(relative).parents[:-1])
+
+
 def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     """(words, over) for one Markdown file, or None when this file is not measured."""
     path = Path(path)
@@ -429,7 +439,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if path.name.casefold() in HANDOFF_NAMES and not enabled(vault):
         return None
     if (relative is None or _excluded(relative, companion_names(vault, state))
-            or _index_excluded(state, vault)(relative)):
+            or _index_excluded(state, vault)(relative) or _in_captured_files(vault, relative)):
         return None
     try:
         text = note_text(path.read_bytes())
@@ -586,7 +596,8 @@ def touch_log(state, vault, payload):
     rows = []
     for path in edited_paths(payload, limit=None):
         relative = _vault_relative(vault, path)
-        if relative is None or '/' not in relative or _excluded(relative, companions) or skipped(relative):
+        if (relative is None or '/' not in relative or _excluded(relative, companions)
+                or skipped(relative) or _in_captured_files(vault, relative)):
             continue  # a root-level file has no folder to promote
         rows.append('%d\t%s\n' % (int(time.time()), _ROW_BREAKS.sub(' ', relative)))
     if not rows:

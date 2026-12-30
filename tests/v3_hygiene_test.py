@@ -498,6 +498,26 @@ class InboxReportTest(HygieneCase):
         self.cli('preferences', '--note-language', 'en')
         self.assertFalse(self.cli('preferences', '--note-language=').get('note_language'))
 
+    def test_file_over_cap_and_touch_log_skip_yakala_captured_files(self):
+        cases = ['yakala/dosyalar/captured.md', 'gelen/dosyalar/captured.md']
+        (self.vault / 'gelen/.ham').mkdir(parents=True, exist_ok=True)
+        (self.vault / 'gelen/dosyalar').mkdir(parents=True, exist_ok=True)
+        (self.vault / 'gelen/dosyalar/.gitignore').write_text('*\n', encoding='utf-8')
+        body = 'kelime ' * 600
+        for rel in cases:
+            with self.subTest(path=rel):
+                target = self.vault / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body, encoding='utf-8')
+                payload = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(target)}}
+                self.assertIsNone(hygiene.file_over_cap(self.vault, target, state=self.state))
+                self.assertEqual(hygiene.hook_cap_warning(self.vault, payload, harness='claude', state=self.state), '')
+                hygiene.touch_log(self.state, self.vault, payload)
+        log = self.state / 'touch-log.tsv'
+        logged = log.read_text(encoding='utf-8') if log.exists() else ''
+        for rel in cases:
+            self.assertNotIn(rel, logged)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
