@@ -153,6 +153,30 @@ class QuestionTest(SearchCase):
                 self.config.write_text(json.dumps({'strict_exclude': excluded, 'strict_keep': kept}), encoding='utf-8')
                 self.assertEqual(sorted(self.sources(query, strict=True)), sorted(f'{folder}/not.md' for folder in left))
 
+    def test_strict_keep_matches_turkish_dotless_i_and_nfd_symmetrically(self):
+        kept = 'Işık/kamu/not.md'
+        hidden = 'Işık/gizli/not.md'
+        receipt = 'receipts/rcpt-1.md'
+        self.ingest('kept', 'Quartz rollback amber switch.', kept)
+        self.ingest('hidden', 'Quartz rollback violet switch.', hidden)
+        self.ingest('rcpt', 'Quartz rollback cobalt switch.', receipt)
+        cases = (
+            (['ışık/'], ['Işık/kamu/']),
+            (['Işık/'], ['ışık/kamu/']),
+            ([unicodedata.normalize('NFD', 'Işık/')], [unicodedata.normalize('NFD', 'Işık/kamu/')]),
+            (['ışık/', 'receipts/'], ['Işık/kamu/', 'receipts/']),
+        )
+        for excluded, strict_keep in cases:
+            with self.subTest(excluded=excluded, strict_keep=strict_keep):
+                self.config.write_text(json.dumps({
+                    'strict_exclude': excluded,
+                    'strict_keep': strict_keep,
+                }, ensure_ascii=False), encoding='utf-8')
+                found = self.sources('quartz rollback switch', strict=True)
+                self.assertIn(kept, found)
+                self.assertNotIn(hidden, found)
+                self.assertNotIn(receipt, found)
+
     def test_explicit_and_automatic_search(self):
         for query in ('is the budget approved', 'screenshot problem and deploy calendar'):
             self.assertIn('daily/2026-09-11.md', self.sources(query))
