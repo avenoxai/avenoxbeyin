@@ -12,8 +12,9 @@ import json
 import math
 import os
 from pathlib import Path
-import time
 import re
+import stat
+import time
 import uuid
 try:
     from beyin_v3_files import remove_file, sqlite_uri, write_file
@@ -72,9 +73,19 @@ def receipt_session(session_id):
     return hashlib.sha256(str(session_id).encode()).hexdigest()[:24]
 
 
+def _is_redirected(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
 def _folder(state, create=False, name=MARKERS):
     folder = Path(state) / name
-    if folder.is_symlink():
+    if _is_redirected(folder):
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
