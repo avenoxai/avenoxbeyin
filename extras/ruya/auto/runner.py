@@ -164,19 +164,16 @@ def knowledge_check(fact):
 
 def covered(end):
     """How many days of notes no weekly report has seen, and when the last one read the chat. Four weeks at most."""
-    days, span = None, 7
+    days,first=None,7
     for back in range(7,29,7):
         try:
             last=load(PRIVATE/f"weekly-{end-timedelta(days=back)}"/"status.json")
-            # Even if the first run failed, its week still belongs in the next report.
-            if last["status"] in ("failed","running","ok"):
-                span = min(28, back+7)
+            first=min(back+7,28) # also the week of a first run that failed
             if last["status"]!="ok": continue
             days=days or back
             if last["counts"]["chat_status"]=="ok": return days,last["start"]
         except (ValueError,LookupError,TypeError): continue # no such report, or one nobody can read
-    since = datetime.combine(end-timedelta(days=span), time(12), TZ).isoformat() if span>7 else None
-    return days or span,since
+    return days or first,datetime.combine(end-timedelta(days=first),time(12),TZ).isoformat()
 
 
 def inputs(mode, end, now):
