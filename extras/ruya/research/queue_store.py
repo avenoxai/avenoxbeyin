@@ -89,6 +89,7 @@ def capture(c,vault,home,baseline=None):
     return docs,snapshot
 
 def card(p,refs,docs,vault):
+    from research import _text_hash
     kind=p['kind']
     if kind not in TYPES:raise ValueError('kind')
     target=p['target_id']
@@ -109,7 +110,8 @@ def card(p,refs,docs,vault):
         # contain locally substituted names, so retain their verified coordinates.
         if not ref.get('doc_id') and ref['text'].strip() not in '\n'.join(lines[a-1:b]):
             raise ValueError('wrong evidence range')
-        evidence.add(digest(' '.join(ref['text'].casefold().split())))
+        evidence.add(_text_hash(ref['text']))
+        # Keep proof compatible with decisions already stored.
         proof.add((ident in p['counter_ids'],digest(' '.join(ref['text'].casefold().split()))))
         r=dict(path=path,start=a,end=b,source_hash=sha,role='Hedef' if ident==target else
                'Karşı örnek' if ident in p['counter_ids'] else 'Dayanak')
