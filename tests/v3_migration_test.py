@@ -172,6 +172,26 @@ class CutoverTest(MigrationCase):
                 self.assertEqual((self.state / 'v3-install.json').read_text(encoding='utf-8'), content)
                 self.assertEqual(runner.read_text(encoding='utf-8'), 'user-owned runner\n')
 
+    def test_an_unreadable_install_manifest_is_not_called_invalid(self):
+        content = '{"files": {}, "kept_legacy": []}'
+        self.install_manifest(content)
+        manifest, read_text = (self.state / 'v3-install.json').resolve(), Path.read_text
+
+        def refused(path, *args, **kwargs):
+            if path == manifest:
+                raise PermissionError(13, 'Permission denied', str(path))
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', refused):
+            self.assert_blocked('v3-install.json cannot be read: access denied')
+        self.assertEqual(manifest.read_text(encoding='utf-8'), content)
+        with self.guard() as plan:  # readable again: nothing to repair
+            self.assertNotIn('kept_legacy', plan)
+
+    def test_a_folder_in_place_of_the_install_manifest_is_still_invalid(self):
+        (self.state / 'v3-install.json').mkdir(parents=True)
+        self.assert_blocked('invalid v3-install.json')
+
 
 class LegacyWriterTest(MigrationCase):
     """V2 flush holds flush-<key>.lock from before it writes "inflight" until its terminal state. A guard
