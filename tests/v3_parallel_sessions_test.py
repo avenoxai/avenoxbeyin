@@ -491,6 +491,46 @@ class ParallelModuleTest(unittest.TestCase):
                                          'local', budget_chars=1000), ('local', False))
                 self.assertEqual(path.read_bytes(), before)
 
+    def test_folder_rejects_windows_junction_and_reparse_point(self):
+        import os
+        import stat
+        import subprocess
+        from unittest import mock
+
+        markers = self.state / self.module.MARKERS
+        real_lstat = os.lstat
+
+        def fake_lstat(target, *args, **kwargs):
+            if Path(target) == markers:
+                info = mock.Mock()
+                info.st_mode = stat.S_IFDIR
+                info.st_reparse_tag = 0xA0000003
+                return info
+            return real_lstat(target, *args, **kwargs)
+
+        with mock.patch.object(os, 'lstat', fake_lstat):
+            self.assertIsNone(self.module._folder(self.state, create=True))
+            self.module.touch(self.state, 'claude', 's1')
+        self.assertFalse(markers.exists())
+
+        if os.name == 'nt':
+            victim = self.state.parent / 'victim'
+            victim.mkdir(parents=True, exist_ok=True)
+            old_json = victim / 'important.json'
+            old_json.write_text('{"keep": true}', encoding='utf-8')
+            old_ts = time.time() - 48 * 3600
+            os.utime(old_json, (old_ts, old_ts))
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(markers), str(victim)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.assertIsNone(self.module._folder(self.state, create=True))
+                self.module.touch(self.state, 'claude', 's1')
+                self.assertTrue(old_json.exists())
+                self.assertEqual([p.name for p in victim.iterdir()], ['important.json'])
+            finally:
+                subprocess.run(['cmd', '/c', 'rmdir', str(markers)], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
 
 if __name__ == '__main__':
     unittest.main()
