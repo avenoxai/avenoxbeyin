@@ -114,6 +114,7 @@ class Flow(unittest.TestCase):
                 view=r.inputs("weekly",self.now.date(),self.now+r.timedelta(days=late))[2]
                 return notes.call_args.kwargs["days"],[float(m["text"].split()[0]) for m in view["messages"]]
             self.assertEqual(reach(),(7,[6.5,2]))  # the first report
+            self.assertEqual(reach(late=1),(7,[6.5,2]))
             # There is no earlier successful scan to tell us how far back to look.
             with patch.object(r,"PRIVATE",self.dest/"first"):
                 r.PRIVATE.mkdir()
@@ -601,6 +602,7 @@ class Flow(unittest.TestCase):
         self.assertIn(proposal["action"], report)
         with patch.object(r.ozet, "tam_suzgec", return_value=True):
             self.assertEqual(center._label(proposal["topic"]), proposal["topic"])
+        self.assertIsNone(r.weekly_auto.MARKUP.search("Issue #42 kapanışı"))
 
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
