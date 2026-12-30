@@ -478,10 +478,9 @@ def _reports(private, project, now, rows, shown):
         summary = f"{_clock(started)} · {_status(state, started, now)}"
         if not rows[title]:
             rows["last" + mode].append(summary)
+        if mode == "monthly" and due == now.date().replace(day=1).isoformat():
+            rows["monthly_retry"].append(state == "failed" and _num(status.get("attempt")) in (0, 1))
         if state != "ok":
-            if (mode == "monthly" and state == "failed" and _num(status.get("attempt")) in (0, 1)
-                    and due == now.date().replace(day=1).isoformat()):
-                rows["monthly_retry"].append(due)
             rows[title].append(summary)
             continue
         fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz öneri")) if mode == "weekly" else (
@@ -562,9 +561,11 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
               "Okunana kadar hiçbir not paylaşılmaz, kart ve konu metinleri gizli kalır."
               for part in (cards, topics) if part.survey and part.survey.unread][:1]
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
+    # The daily check can also make the first attempt if the computer was off on the first.
+    monthly_due = (first or {}).get("monthly", date.max) <= now.date().replace(day=1)
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
-        retry = mode == "monthly" and bool(rows["monthly_retry"])
+        retry = mode == "monthly" and next(iter(rows["monthly_retry"]), monthly_due)
         due = "Durduruldu" if (private / "DUR").exists() else _next(now, mode, first or {}, retry)
         clock_rows.append(f"| {name} | {last} | {due} |")
 
