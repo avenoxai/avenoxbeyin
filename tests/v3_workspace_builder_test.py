@@ -298,6 +298,59 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertTrue(info['rules_exist'])
         self.assertTrue(all(item['exists'] for item in info['sources_detail']))
 
+    def test_workspace_path_rejects_directory_junction(self):
+        import os
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        workspaces.create_workspace(self.vault, 'ws1')
+        alias = self.vault / 'alias_dir'
+        alias.mkdir()
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            if os.fspath(path) == str(alias):
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch('beyin_v3_workspaces.os.lstat', side_effect=fake_lstat):
+            with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
+                workspaces.plan_workspace(self.vault, 'beta', sources=['alias_dir'])
+            with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
+                workspaces.connect_source(self.vault, 'ws1', 'alias_dir')
+
+        if os.name == 'nt':
+            alias.rmdir()
+            outside = self.base / 'outside_junc'
+            outside.mkdir()
+            kasa = self.vault / 'Kasa'
+            kasa.mkdir()
+            alias_out = self.vault / 'alias_out'
+            alias_kasa = self.vault / 'alias_kasa'
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(alias_out), str(outside)], check=True, capture_output=True)
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(alias_kasa), str(kasa)], check=True, capture_output=True)
+            self.addCleanup(lambda: alias_out.rmdir() if alias_out.exists() else None)
+            self.addCleanup(lambda: alias_kasa.rmdir() if alias_kasa.exists() else None)
+            for name in ('alias_out', 'alias_kasa'):
+                with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
+                    workspaces.plan_workspace(self.vault, 'beta', sources=[name])
+                with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
+                    workspaces.create_workspace(self.vault, 'beta', sources=[name])
+                with self.assertRaisesRegex(ValueError, 'remain inside the vault'):
+                    workspaces.connect_source(self.vault, 'ws1', name)
+
+    def test_workspace_path_rejects_regular_file_parent(self):
+        workspaces.create_workspace(self.vault, 'ws1')
+        (self.vault / 'plain.txt').write_text('not a directory\n', encoding='utf-8')
+        for call in (
+            lambda: workspaces.plan_workspace(self.vault, 'beta', sources=['plain.txt/sub']),
+            lambda: workspaces.create_workspace(self.vault, 'beta', sources=['plain.txt/sub']),
+            lambda: workspaces.connect_source(self.vault, 'ws1', 'plain.txt/sub'),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+
     def test_binding_failure_rolls_back_scaffold_and_manifest(self):
         original = dict(folders={}, shared_unscoped=False)
         self.scopes.write_text(json.dumps(original), encoding='utf-8')

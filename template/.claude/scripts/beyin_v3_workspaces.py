@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import unicodedata
 import uuid
 
@@ -59,6 +60,16 @@ def _now():
 
 def _source_key(value):
     return _scope_key(_scope_path(value))
+
+
+def _is_redirected(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
 
 def _locked(vault_root):
@@ -417,13 +428,15 @@ def _workspace_path(vault_root, relative, planned=None, *, existing=False):
                 matches = [entry.name for entry in entries if _scope_key(entry.name) == key]
         except FileNotFoundError:
             matches = []
+        except NotADirectoryError:
+            raise ValueError(f"workspace path parent is not a directory: {relative}") from None
         if len(matches) > 1:
             raise ValueError(f"ambiguous workspace path: {relative}")
         prefix = (current, key)
         name = matches[0] if matches else planned.get(prefix, requested)
         planned[prefix] = name
         current = current / name
-        if current.is_symlink():
+        if _is_redirected(current):
             raise ValueError("workspace paths must remain inside the vault without symbolic links")
         parts.append(name)
     folder = "/".join(parts)
