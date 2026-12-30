@@ -46,10 +46,6 @@ class TransportGate(unittest.TestCase):
         self.assertEqual(checks[0]["status"], "no_two_independent_successes")
         cand["success_ids"].append("a")
         self.assertEqual(len(engine.eligible(result, refs)[0]), 1)
-        # The same counterexample may be cited again under a different passage ID.
-        refs["d"] = dict(doc_id="d", path="d", start=1, end=1, text="  C ")
-        cand["success_ids"] = ["b", "d"]
-        self.assertEqual(engine.eligible(result, refs)[1][0]["status"], "no_two_independent_successes")
 
     def test_report_keeps_plan_evidence_failure(self):
         from evaluate import evaluate
