@@ -1746,14 +1746,10 @@ def knowledge_freshness(vault, db, now=None):
     excluded = _excluded_keys(db) if db is not None else (frozenset(), frozenset())
     latest_mtime = latest_source = None
     for root in DISTILLATION_ROOTS:
-        root_dir = vault / root
-        if _path_redirected(root_dir) or not root_dir.is_dir():
-            continue
-        for path in sorted(root_dir.rglob('*')):
+        for path in sorted((vault / root).rglob('*')):
             relative = path.relative_to(vault).as_posix()
-            if (not _plain_vault_file(vault, relative) or inside_nested_checkout(vault, path) or
-                    not is_distilled_note(relative) or path_excluded(relative, *excluded) or
-                    '/.' in relative or any(map(_archive, relative.split('/')[1:-1]))):
+            if (not _plain_vault_file(vault, relative) or not is_distilled_note(relative) or
+                    path_excluded(relative, *excluded) or '/.' in relative or any(map(_archive, relative.split('/')[1:-1]))):
                 continue
             try:
                 mtime = path.stat().st_mtime
