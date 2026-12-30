@@ -410,12 +410,8 @@ APP_JS = r"""
   async function gorevler() {
     try { gorevVerisi = await api('/api/gorevler'); }
     catch (error) {
-      gorevVerisi = null;
-      bosalt($('proje-filtre'));
-      bosalt($('proje-onerileri'));
-      $('gorev-notu').textContent = '';
-      bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message }));
-      return;
+      gorevVerisi = null;  // the project filter must not bring the old tasks back over the error
+      bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message })); return;
     }
     const projeler = Array.from(new Set(gorevVerisi.gorevler.map(function (g) { return g.proje; }).filter(Boolean))).sort();
     const filtre = $('proje-filtre'); const onceki = filtre.value;

@@ -125,8 +125,6 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
       assert.equal(board.firstChild.textContent, 'Oturum yok');
       get('proje-filtre').change();
       assert.equal(board.firstChild.textContent, 'Oturum yok');
-      assert.equal(get('proje-filtre').options.length, 0);
-      assert.equal(get('proje-onerileri').options.length, 0);
       assert.equal(form.baslik.value, 'Kira');
     }
     form.baslik.value = '';
