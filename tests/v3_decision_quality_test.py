@@ -278,6 +278,14 @@ class DecisionQualityTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'prior_not_current_or_in_scope'):
             assess_memory(self.store, self.proposal(row, prior_record_ids=['other']), project='demo', transport=self.transport)
         self.assertFalse(self.calls)
+    def test_memory_auto_prior_discovery_skips_ineligible_truncated_candidates(self):
+        row = self.note('target', 'Quartz deployment rollback procedure.')
+        self.note('truncated_prior', 'Quartz deployment rollback history.', text_truncated=True)
+        result = assess_memory(self.store, self.proposal(row), project='demo')
+        self.assertEqual(result['status'], 'advisory_only')
+        self.assertEqual(result['diagnostics'], ['semantic_off'])
+        with self.assertRaisesRegex(ValueError, 'prior_not_current_or_in_scope'):
+            assess_memory(self.store, self.proposal(row, prior_record_ids=['truncated_prior']), project='demo')
     def test_memory_local_only_evidence_and_prior_do_not_leave(self):
         row = self.note('target', remote_allowed=False); self.config()
         result = assess_memory(self.store, self.proposal(row), project='demo', transport=self.transport)

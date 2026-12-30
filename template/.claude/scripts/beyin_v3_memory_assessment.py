@@ -49,7 +49,7 @@ def _assess(store, proposal, *, project, transport):
     if prior_ids is None:
         evidence_ids = {r['id'] for r in refs}
         prior_ids = [r['id'] for r in store.candidates(proposal['claim'], project=project, strict=True, limit=8)
-                     if r['id'] not in evidence_ids][:4]
+                     if r['id'] not in evidence_ids and r['id'] in eligible][:4]
     if (not isinstance(prior_ids, list) or len(prior_ids) > 4 or
             any(not isinstance(ident, str) or ident not in eligible for ident in prior_ids) or
             len(set(prior_ids)) != len(prior_ids)):
