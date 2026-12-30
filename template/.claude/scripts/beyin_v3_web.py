@@ -135,25 +135,17 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 
 
 def _snippet(text, query, width=240):
-    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
-    folded_chars, offsets = [], []
-    for index, char in enumerate(text):
-        if char == '\u0307' and folded_chars and folded_chars[-1] in ('i', 'I'):
-            continue
-        folded_chars.append(char.translate(_TURKISH_FOLD))
-        offsets.append(index)
-    folded = ''.join(folded_chars)
-    query = ' '.join(unicodedata.normalize('NFC', query).split())
-    folded_query = re.sub(r'(?i)i\u0307', 'i', query.translate(_TURKISH_FOLD))
-    words = [word for word in re.findall(r'\w+', folded_query) if len(word) >= 2]
+    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split())).replace('i\u0307', 'i')  # 'İ'.lower()
+    folded = text.translate(_TURKISH_FOLD)
+    query = ' '.join(unicodedata.normalize('NFC', query).split()).replace('i\u0307', 'i')
+    words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
     match = None
-    for word in (folded_query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
-        if not word:
-            continue
-        match = re.search(re.escape(word), folded, re.IGNORECASE)
+    for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
+        # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
+        match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
         if match:
             break
-    start = max(0, offsets[match.start()] - width // 3) if match else 0
+    start = max(0, match.start() - width // 3) if match else 0
     start = min(start, max(0, len(text) - width))
     piece = text[start:start + width]
     return ('…' if start else '') + piece + ('…' if start + width < len(text) else '')
@@ -305,10 +297,9 @@ class Core:
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
 
     def record(self, ident):
-        record = self._visible(ident)
+        record = self.shown([self._visible(ident)])[0]
         if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
-        record = self.shown([record])[0]
         text = str(record.get('text') or '')
         return {'id': record['id'], 'baslik': _title(record), 'kaynak': record.get('source'),
                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
@@ -328,10 +319,9 @@ class Core:
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)
-        shown_items = self.shown(result.get('items', []))
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
-                  'gizlenen': item.get('refs_withheld') or {}} for item in shown_items]
+                  'gizlenen': item.get('refs_withheld') or {}} for item in self.shown(result.get('items', []))]
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
 
     def review(self):
@@ -351,14 +341,13 @@ class Core:
         drafts = [r for r in eligible
                   if str(_status_value(r) or '').strip().casefold() in ('taslak', 'draft', 'proposed')]
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
-        drafts = self.shown(drafts)
         taslaklar = [{
             'id': r['id'],
             'baslik': _title(r),
             'kaynak': r.get('source'),
             'durum': _text(_status_value(r)),
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
-        } for r in drafts]
+        } for r in self.shown(drafts)]
         tasks = triage_res.get('tasks') or {}
         threads = triage_res.get('threads') or {}
         return {
