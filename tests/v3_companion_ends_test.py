@@ -443,6 +443,21 @@ class ThreadOverviewTest(unittest.TestCase):
             with self.subTest(line=line[-20:], size=size):
                 self.assertEqual(companion.cut_line(line, size), line[:size])
 
+    def test_steps_below_bullet_label_passes_above_column(self):
+        for name, indent in (('four spaces', '    '), ('tab', '\t')):
+            with self.subTest(indent=name):
+                body = f'- **Sonraki adım:**\n\n{indent}- Girintili adım\n- İlgisiz kardeş madde\n'
+                text = '## Active Threads\n### Konu\n' + body
+                overview = companion.thread_overview(text)
+                self.assertIn('Girintili adım', overview)
+                self.assertNotIn('İlgisiz kardeş madde', overview)
+        empty_label = '## Active Threads\n### Konu\n- **Sonraki adım:**\n\n- İlgisiz kardeş madde\n'
+        self.assertNotIn('İlgisiz kardeş madde', companion.thread_overview(empty_label))
+        for plain_label in ('**Sonraki adım:**', 'Sonraki adım:'):
+            with self.subTest(label=plain_label):
+                plain = f'## Active Threads\n### Konu\n{plain_label}\n- Normal adım\n'
+                self.assertIn('- Normal adım', companion.thread_overview(plain))
+
 
 class ContinuityQuestionTest(unittest.TestCase):
     def test_returning_after_a_break_is_a_continuity_question(self):
