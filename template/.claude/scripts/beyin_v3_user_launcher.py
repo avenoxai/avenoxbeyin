@@ -403,6 +403,8 @@ def manage_locked(vault, opt, directory, config, report):
         client = opt.client or data['default']
         if opt.permission != 'inherit' and opt.permission not in MODES.get(client, {}):
             raise ValueError(f'{client} bu izin seçimini desteklemiyor')
+        if not isinstance(data.get('permissions', {}), dict):
+            raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
         data.setdefault('permissions', {})[client] = opt.permission
     if opt.add_path:
         data['add_path'] = True
@@ -462,8 +464,12 @@ def entry(vault, argv):
         if argv[:1] == ['launcher']:
             return manage(vault, argv[1:])
         _, config = directories()
+        if config.is_symlink():
+            raise ValueError('Mevcut ayar dosyası korundu: ' + str(config))
         with about(config):
             data = json.loads(config.read_text(encoding='utf-8-sig'))
+            if not isinstance(data, dict):
+                raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
             bound = data['vault']
         if not same_vault(bound, vault):  # the folder, not its name: macOS opens it under other spellings
             raise ValueError('Komut başka kasaya bağlı')
@@ -474,7 +480,13 @@ def entry(vault, argv):
             client = argv[0] if argv else data['default']
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')
-        mode = data.get('permissions', {}).get(client, 'inherit')
+        with about(config):
+            permissions = data.get('permissions', {})
+            if not isinstance(permissions, dict):
+                raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
+            mode = permissions.get(client, 'inherit')
+            if not isinstance(mode, str):
+                raise ValueError('Kullanıcı ayarı okunamadı: ' + str(config))
         flags = [] if mode == 'inherit' else MODES[client][mode]
         executable = native(client)
         args = [*flags, *argv[1:]]

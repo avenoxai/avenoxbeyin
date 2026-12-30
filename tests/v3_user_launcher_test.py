@@ -643,6 +643,49 @@ class WindowsNpmLauncherTest(unittest.TestCase):
             ul.register_windows_path(reg_empty, target, {'had_registry_path': True}, cfg, remove=True)
             self.assertEqual(reg_empty.value, r'C:\Windows\System32;')
 
+    def test_entry_rejects_damaged_config_and_symlink_without_traceback(self):
+        import io
+        from contextlib import redirect_stderr
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3_user_launcher as ul
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault = root / 'vault'
+            bin_dir = root / 'bin'
+            vault.mkdir()
+            bin_dir.mkdir()
+            config = root / 'beyin-launcher.json'
+
+            with patch.object(ul, 'directories', return_value=(bin_dir, config)), \
+                    patch.object(ul.subprocess, 'call', side_effect=AssertionError('subprocess called')):
+                for raw in (
+                    '["GIZLIMETIN"]',
+                    json.dumps({'vault': str(vault), 'default': 'claude', 'permissions': None}),
+                    json.dumps({'vault': str(vault), 'default': 'claude', 'permissions': {'claude': ['bad']}}),
+                ):
+                    with self.subTest(raw=raw):
+                        config.write_text(raw, encoding='utf-8')
+                        err = io.StringIO()
+                        with redirect_stderr(err):
+                            rc = ul.entry(vault, [])
+                        self.assertEqual(rc, 1)
+                        self.assertIn('Beyin launcher:', err.getvalue())
+                        self.assertNotIn('GIZLIMETIN', err.getvalue())
+
+                target = root / 'other-config.json'
+                target.write_text(json.dumps({'vault': str(vault), 'default': 'claude'}), encoding='utf-8')
+                config.unlink()
+                try:
+                    config.symlink_to(target)
+                except OSError:
+                    return
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = ul.entry(vault, ['doctor'])
+                self.assertEqual(rc, 1)
+                self.assertIn('Mevcut ayar dosyası korundu', err.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()
