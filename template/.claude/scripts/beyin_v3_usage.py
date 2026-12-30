@@ -373,6 +373,22 @@ OPENING_MAX_FLAGGED_NOTES = 64
 OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 
 
+def _supersedes_needs_full_graph(subset):
+    """True when a non-ID supersedes link resolves to one record in a subset and could be ambiguous in full."""
+    from beyin_v3 import _link_index, _replacement_links, _supersedes_key, _supersedes_matches, _trusted_record
+    trusted = [record for record in subset if isinstance(record, dict) and _trusted_record(record)]
+    by_id, by_path, by_name = _link_index(trusted)
+    for record in trusted:
+        origin = record.get("source", "")
+        for raw in _replacement_links(record):
+            key = _supersedes_key(raw)
+            if key in by_id:
+                continue
+            if len(_supersedes_matches(raw, by_id, by_path, by_name, origin)) == 1:
+                return True
+    return False
+
+
 @_names_database
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still be given.
@@ -412,12 +428,24 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
                 return None
             rows = [(payload,) for n, payload in rows if n is None]
         records = [json.loads(row[0]) for row in rows]
-        # The whole index would slow every opening: there, only the notes that replace another are read.
-        newer = [json.loads(row[0]) for row in db.execute(
-            "SELECT payload FROM records WHERE id NOT IN (SELECT value FROM json_each(?)) "
-            "AND NOT instr(payload, ?) AND instr(payload, ?)", (ids, '"supersedes":[]', '"supersedes"'))]
+        graph_records = None
+        if max_bytes is not None:
+            # The whole index would slow every opening: there, only the notes that replace another are read first.
+            newer = [json.loads(row[0]) for row in db.execute(
+                "SELECT payload FROM records WHERE id NOT IN (SELECT value FROM json_each(?)) "
+                "AND NOT instr(payload, ?) AND instr(payload, ?)", (ids, '"supersedes":[]', '"supersedes"'))]
+            graph_records = records + newer
+            if _supersedes_needs_full_graph(graph_records):
+                all_rows = db.execute(
+                    f"WITH total(n) AS (SELECT coalesce(sum({size}), 0) FROM records) "
+                    "SELECT n, NULL FROM total UNION ALL SELECT NULL, payload FROM records, total WHERE n <= ?1",
+                    (max_bytes,),
+                ).fetchall()
+                if next(n for n, _ in all_rows if n is not None) > max_bytes:
+                    return None
+                graph_records = [json.loads(payload) for n, payload in all_rows if n is None]
     from beyin_v3 import ReadBudgetExceeded, _status_allowed
-    replaced = store._superseded_ids(None if max_bytes is None else records + newer)
+    replaced = store._superseded_ids(graph_records)
     records = [record for record in records if record.get("id") in counts and record["id"] not in replaced
                and _status_allowed(record, None)
                and isinstance(record.get("source"), str) and not _is_private_or_sensitive(record)]

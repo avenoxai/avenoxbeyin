@@ -767,6 +767,33 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertNotIn("priv-note", rows)
         self.assertEqual([vals for nid, vals in rows.items() if nid != "int-explicit"], [(1, 1, 0, 0, 0)])
 
+    def test_budgeted_flagged_notes_does_not_falsely_drop_note_on_ambiguous_supersedes(self):
+        plan_a = "notes/a/plan.md"
+        plan_b = "notes/b/plan.md"
+        plan_new = "notes/new.md"
+        self.note(plan_a, "plan-a", "Granite docking timetable alpha protocol")
+        self.note(plan_b, "plan-b", "Basalt harbor timetable beta protocol")
+        (self.vault / plan_new).write_text(
+            "---\nid: plan-new\nsupersedes: [plan]\n---\nUpdated plan replacement note.\n",
+            encoding="utf-8", newline="\n",
+        )
+        self.ok("sync")
+        self.assertIn(plan_a, self.hook("sess-amb", "a-1", "Granite docking timetable alpha"))
+        self.ok("feedback", plan_a, "wrong", CLAUDE_CODE_SESSION_ID="sess-amb")
+
+        store = self.enterContext(closing(MemoryStore(self.state, self.vault, read_only=True)))
+        self.assertEqual([item["id"] for item in u.flagged_notes(self.state, store)], ["plan-a"])
+        self.assertEqual(
+            [item["id"] for item in u.flagged_notes(self.state, store, max_notes=8, max_bytes=10 ** 5)],
+            ["plan-a"],
+        )
+        self.assertIn("wrong or stale more often than ok: 1", self.hook("sess-open-amb", "o-1", "", event="SessionStart"))
+
+        self.note("knowledge/Long.md", "long", "x" * u.OPENING_MAX_FLAGGED_BYTES)
+        self.ok("sync")
+        with patch.object(MemoryStore, "_records", side_effect=AssertionError("whole index read")):
+            self.assertIsNone(u.flagged_notes(self.state, store, max_notes=8, max_bytes=10 ** 5))
+
 
 if __name__ == "__main__":
     unittest.main()
