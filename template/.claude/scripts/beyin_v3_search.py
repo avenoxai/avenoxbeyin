@@ -746,7 +746,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                            for forms in (*words[word], fixes.get(word, ()))))
     said = _fold(query).strip(" .!?") if automatic and len(words) > 3 else None
     size, at, named, held, later, top = 24 if dotted or doubts or asked else 8, 0, set(), 0, [], 0
-    while at < len(found) and (limit is None or len(chosen) < limit):
+    while at < len(found) and (limit is None or len(chosen) < limit or limit and statuses is None and all(
+            _is_closed_task(row[1]) for row in chosen)):  # an open note goes before them, wherever it stands
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
                 and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
