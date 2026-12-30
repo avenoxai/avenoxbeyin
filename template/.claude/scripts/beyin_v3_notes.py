@@ -505,10 +505,11 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
     for ref in refs:
         try:
             path = engine._path(ref, existing=existing)
-        except ValueError:
+            resolved_relative = path.resolve().relative_to(engine.root).as_posix()
+        except (ValueError, OSError, RuntimeError):
             raise ValueError('evidence ref must be an existing vault source') from None
         relative = path.relative_to(engine.root).as_posix()
-        if sensitive_source(relative):
+        if sensitive_source(relative) or sensitive_source(resolved_relative):
             raise ValueError('evidence ref is under a sensitive directory excluded from the memory index')
         if existing:
             identity = engine._source_identity(path)

@@ -554,6 +554,48 @@ class NoteRetryJournalTest(NoteFixture):
         self.assertEqual(victim.read_text(encoding='utf-8'), 'keep')
         self.assertTrue((directory / ('b' * 64 + '.json')).is_symlink())
 
+    def test_evidence_refs_rejects_resolved_sensitive_directory_aliases(self):
+        import subprocess
+        from unittest import mock
+        secret = self.engine.root / 'Secrets/plan.md'
+        secret.parent.mkdir(parents=True, exist_ok=True)
+        secret.write_text('top secret\n', encoding='utf-8')
+        alias = self.engine.root / 'alias_dir/plan.md'
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        alias.write_text('alias\n', encoding='utf-8')
+        real_resolve = Path.resolve
+
+        def fake_resolve(path, *args, **kwargs):
+            if path == alias:
+                return real_resolve(secret, *args, **kwargs)
+            return real_resolve(path, *args, **kwargs)
+
+        for existing in (True, False):
+            with self.subTest(mocked=True, existing=existing), mock.patch.object(Path, 'resolve', fake_resolve):
+                with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                    beyin_v3_notes.evidence_refs(self.engine, ['alias_dir/plan.md'], existing=existing)
+
+        if os.name == 'nt':
+            junc = self.vault / 'alias_junc'
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(junc), str(secret.parent)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                with self.subTest(junction=True):
+                    with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                        beyin_v3_notes.evidence_refs(self.engine, ['alias_junc/plan.md'])
+                    with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                        self.engine.note_create('notes/new.md', 'body', evidence_refs=['alias_junc/plan.md'])
+            finally:
+                subprocess.run(['cmd', '/c', 'rmdir', str(junc)], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            creds = self.vault / 'Credentials/creds.md'
+            creds.parent.mkdir(parents=True, exist_ok=True)
+            creds.write_text('secret\n', encoding='utf-8')
+            if (self.vault / 'CREDEN~1/creds.md').exists():
+                with self.subTest(short_name=True):
+                    with self.assertRaisesRegex(ValueError, 'sensitive directory'):
+                        beyin_v3_notes.evidence_refs(self.engine, ['CREDEN~1/creds.md'])
+
 
 if __name__ == '__main__':
     unittest.main()
