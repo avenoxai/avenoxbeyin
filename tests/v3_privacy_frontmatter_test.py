@@ -32,7 +32,7 @@ from v3_in_process import as_text, run_here  # noqa: E402
 from v3_package_helpers import inherited_env  # noqa: E402
 
 
-class PrivacyFrontmatterTest(unittest.TestCase):
+class PrivacyCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='beyin-privacy-frontmatter-')
         self.addCleanup(self.tmp.cleanup)
@@ -55,6 +55,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
     def snapshot_ids(self, audience='internal'):
         return [r['source'] for r in self.engine.store.snapshot_context(audience=audience, limit=20)['records']]
 
+
+class PrivacyFrontmatterTest(PrivacyCase):
     def test_visibility_key_and_value_casing_normalized_without_leaking_or_dropping(self):
         cases = [
             ('notes/cap-key.md', '---\nVisibility: private\n---\nZirkon CAP_KEY_CANARY.\n', 'private'),
@@ -1357,7 +1359,7 @@ CLIPPER_HEAD = ('---\ntur: "yakala"\ndurum: "{durum}"\nbaslik: "Nebula"\nurl: "h
                 'arac: "web-clipper"\nvisibility: "internal"\n---\n')
 
 
-class PrivacyTrustMarkersTest(PrivacyFrontmatterTest):
+class PrivacyTrustMarkersTest(PrivacyCase):
     def seed(self, relative, content):
         return self.write_note(relative, content)
 

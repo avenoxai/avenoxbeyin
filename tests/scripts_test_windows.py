@@ -560,8 +560,9 @@ class ScriptsTest(unittest.TestCase):
         daily_path = self.daily / "2026-08-20.md"
         daily_path.write_text("kalıcı günlük", encoding="utf-8")
         log_before = (self.knowledge / "log.md").read_text(encoding="utf-8")
-        self.assertEqual(self._run_compile().returncode, 0)
-        self.assertEqual(self._run_compile().returncode, 0)
+        for _ in range(2):
+            result = self._run_compile()
+            self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self._stub_calls("sonnet")), 1)
         self.assertNotEqual((self.knowledge / "log.md").read_text(encoding="utf-8"), log_before)
         state = self._json(self.state / "compile-state.json")

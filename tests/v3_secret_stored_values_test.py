@@ -14,9 +14,8 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_in_process import as_text, run_here
-from v3_in_process import install_here
-from v3_package_helpers import inherited_env, isolated_env
+from v3_in_process import as_text, install_here, run_here
+from v3_package_helpers import inherited_env, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -921,7 +920,8 @@ class HiddenTextTest(SecretCase):
         for name, text in forms.items():
             with self.subTest(form=name):
                 payload = {'source': f'notes/{name}.md', 'text': 'Token notu\n\n' + text + '\n'}
-                done = run_here(ROOT / 'scripts/beyin_v3.py', args, outside, env, payload)
+                run = run_python if name == 'escape' else run_here  # one of them as an agent starts it
+                done = run(ROOT / 'scripts/beyin_v3.py', args, outside, env, payload)
                 self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn(b'secret', done.stderr)
                 self.assertFalse((self.vault / 'notes' / f'{name}.md').exists())
@@ -936,8 +936,9 @@ class HiddenTextTest(SecretCase):
             ('hf_' + 'A' * 34 + '\u2060B', '[REDACTED]\u2060B'), (NORM_ENCODED, NORM_ENCODED),
         )):
             with self.subTest(number=number):
-                done = run_here(self.vault / 'beyin.py', ['note-create', '--json'], self.vault, env,
-                                {'source': f'notes/cli-{number}.md', 'text': value})
+                run = run_here if number else run_python
+                done = run(self.vault / 'beyin.py', ['note-create', '--json'], self.vault, env,
+                           {'source': f'notes/cli-{number}.md', 'text': value})
                 self.assertEqual(done.returncode, 0, done.stderr)
                 result = json.loads(done.stdout)
                 self.assertEqual(result['redacted'], int(value != expected))
