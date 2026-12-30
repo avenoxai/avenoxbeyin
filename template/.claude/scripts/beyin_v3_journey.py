@@ -14,7 +14,7 @@ import unicodedata
 from beyin_v3 import CLOSED_TASK_STATUSES, _status_word, _trusted_record, effective_visibility
 from beyin_v3_companion import _CLOSED_THREADS
 from beyin_v3_compact import DATE as _WRITTEN_DATE_RE, MONTHS as _MONTH_NAMES, _frontmatter_end, archive_directory
-from beyin_v3_hygiene import companion_names, fold, iso_date_text
+from beyin_v3_hygiene import companion_names, fold
 from beyin_v3_projections import (
     _hidden_ref_sources, _local_zone, _receipt_instant, _withheld_view_receipts,
     external_work_reason, is_distilled_note, is_receipt_view_source,
@@ -49,7 +49,8 @@ _ISO_STAMP_RE = re.compile(
     r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?'
     r'(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?'
 )
-_DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{2})([-/.])(\d{2})\2(\d{4})(?!\d)')
+_SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
+_DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?!\d)')
 _INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)([0-9]{4})-([0-9]{2})-([0-9]{2})(?!\d)')
 
 _NOTE_DATE_KEYS = (
@@ -75,12 +76,15 @@ def _verifiable_date(raw) -> date | None:
         return None
     text = raw.strip()
     try:
+        if _ISO_DAY_RE.fullmatch(text):
+            return date.fromisoformat(text)
         if _ISO_STAMP_RE.fullmatch(text):
             stamp = datetime.fromisoformat(text.replace('Z', '+00:00'))
             return (stamp if stamp.tzinfo is None else stamp.astimezone(_local_zone())).date()
-        day = iso_date_text(text)
-        if day and _ISO_DAY_RE.fullmatch(day):
-            return date.fromisoformat(day)
+        if match := _SLASH_YMD_RE.fullmatch(text):
+            return date(int(match[1]), int(match[2]), int(match[3]))
+        if match := _DAY_FIRST_RE.fullmatch(text):
+            return date(int(match[4]), int(match[3]), int(match[1]))
     except (ValueError, OverflowError, OSError):
         pass
     return None
