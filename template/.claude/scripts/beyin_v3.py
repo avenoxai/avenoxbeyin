@@ -2676,14 +2676,10 @@ def _locate_matching_passage(text, query, project=None, reach=0):
     return None
 
 
-def _clip_to(record, citation, room, query=None, project=None):
-    """Fit a prefix or a window around the best match. Only the text varies during bisection."""
-    text = record["text"]
-    clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
-    remaining = room - len(_json(clipped)) - len(_json(citation))
-    span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
+def _clip_window(text, span, remaining):
+    """Return source offsets for a contiguous window within the JSON allowance."""
     low, high = 0, min(len(text), remaining)
-    best = ""  # Admission reserved at least the marker and the minimum excerpt.
+    best = (0, 0)
     while low <= high:
         length = (low + high) // 2
         start = 0
@@ -2697,9 +2693,29 @@ def _clip_to(record, citation, room, query=None, project=None):
         window = text[start:start + length]
         # The two quotes and the truncation marker are already in clipped.
         if len(_json(window)) - 2 <= remaining:
-            best, low = window, length + 1
+            best, low = (start, start + length), length + 1
         else:
             high = length - 1
+    return best
+
+
+def _clip_to(record, citation, room, query=None, project=None, ranked=None):
+    """Keep the local match and, when space allows, a distant passage that ranked the note."""
+    text = record["text"]
+    clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
+    remaining = room - len(_json(clipped)) - len(_json(citation))
+    span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
+    start, end = _clip_window(text, span, remaining)
+    best = text[start:end]
+    if ranked and span and (ranked[1] <= start or end <= ranked[0]):
+        from beyin_v3_evidence import render_spans
+        # Reserve the ranked passage and the escaped gap without displacing the local block.
+        extra = text[slice(*ranked)]
+        available = remaining - (len(_json(extra + "\n\n[…]\n\n")) - 2)
+        if extra.strip() and extra not in best and available >= TOP_CONTEXT_TEXT:
+            left, right = _clip_window(text, span, available)
+            if right - left >= TOP_CONTEXT_TEXT and left <= span[0] and span[1] <= right:
+                best, _ = render_spans(record, [("", left, right), ("", *ranked)])
     clipped["text"] = best + CONTEXT_MARKER
     return clipped
 
@@ -2887,7 +2903,7 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
 
 
 def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None, project=None,
-                 share="top", scores=None, list_mode=False):
+                 share="top", scores=None, list_mode=False, ranked=None):
     """Reserve each admitted note's minimum excerpt, including metadata and citation.
     Top protects a larger first excerpt and spends the rest in rank order. Balanced
     divides the surplus evenly unless one result dominates or the excerpts are too short.
@@ -2927,7 +2943,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             first, second = admitted[:2]
             same_query = not isinstance(query, dict) or query[first.record["id"]] == query[second.record["id"]]
             if same_query and _dominant_top_score(first.score, second.score):
-                return pack_context(records, limit, budget_chars, stale_count, query, project)
+                return pack_context(records, limit, budget_chars, stale_count, query, project, ranked=ranked)
         even, remainder = _fair_share((item.full - item.room for item in admitted), spare)
         for item in admitted:
             item.room += even
@@ -2939,7 +2955,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             # Below that, a narrow budget or a wide --limit cuts every source to a stub and the best
             # one loses the window top mode keeps for it, so balanced behaves as top instead.
             if item.room < item.full and item.room < _clipped_size(item, BALANCED_MIN_TEXT):
-                return pack_context(records, limit, budget_chars, stale_count, query, project)
+                return pack_context(records, limit, budget_chars, stale_count, query, project, ranked=ranked)
     else:
         for item in admitted:
             extra = min(spare, item.full - item.room)
@@ -2953,7 +2969,8 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         record, citation, size = item.record, item.citation, item.full
         if size > room:
             wording = query[record["id"]] if isinstance(query, dict) else query
-            record = _clip_to(record, citation, room, query=wording, project=project)
+            record = _clip_to(record, citation, room, query=wording, project=project,
+                              ranked=ranked.get(record["id"]) if ranked else None)
             size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)
