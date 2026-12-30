@@ -2649,17 +2649,15 @@ def _locate_matching_passage(text, query, project=None, reach=0, near=None):
             blocks = [(head, max(start, near[0]), min(end, near[1])) for head, start, end in blocks if start < near[1] and near[0] < end]
         if not blocks:
             return None
-        vocabulary = _tokens(text)
+        # One pass: the words of the blocks are the words to choose from, and a long note is not read twice.
+        held = [words(head + ' ' + text[start:end] if head else text[start:end]) for head, start, end in blocks]
+        vocabulary = set().union(*held)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
-
-        def overlap(value):
-            tokens = words(value)
-            return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
         best_score = 0
         best_span = None
-        for head, start, end in blocks:
-            score = overlap(head + ' ' + text[start:end] if head else text[start:end])
+        for (_, start, end), tokens in zip(blocks, held):
+            score = sum(term in tokens or roots.get(term) in tokens for term in terms)
             if score > best_score:
                 best_score = score
                 best_span = (start, end)
