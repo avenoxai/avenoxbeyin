@@ -745,7 +745,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    said = _fold(query).strip(" .!?") if automatic and len(words) > 3 else None
+    said = automatic and len(words) > 3 and re.compile(  # - (20:00) Ben: "the question", and nothing else on that line
+        r"(?m)^[\W\d_]*(?:\w+:\W*)?" + re.escape(_fold(query).strip(" .!?")) + r"[\W\d_]*$")
     size, at, named, held, later, top = 24 if dotted or doubts or asked else 8, 0, set(), 0, [], 0
     while at < len(found) and (limit is None or len(chosen) < limit or limit and statuses is None and all(
             _is_closed_task(row[1]) for row in chosen)):  # an open note goes before them, wherever it stands
@@ -788,7 +789,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 break
             if alone and not _stands(alone, wanted, fresh[id]) or not current(fresh[id]):
                 continue
-            if said and not chosen and said in _fold(fresh[id]["text"][slice(*passages(fresh[id])[number])]):
+            if said and not chosen and said.search(_fold(fresh[id]["text"][slice(*passages(fresh[id])[number])])):
                 limit = min(limit, 2)  # a diary that repeats the question measures no other note: the best of those comes too
             else:
                 line, top = 0 if score >= line or not called else line, top or score
