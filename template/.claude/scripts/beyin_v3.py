@@ -2646,18 +2646,19 @@ def _locate_matching_passage(text, query, project=None, reach=0):
         blocks = split_blocks(text)
         if not blocks:
             return None
-        vocabulary = _tokens(text)
+        # One pass: the words of the note are those of its blocks, and a long note is not read twice.
+        words = [_tokens(head + ' ' + text[start:end] if head else text[start:end]) for head, start, end in blocks]
+        vocabulary = set().union(*words)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
 
-        def overlap(value):
-            tokens = _tokens(value)
+        def overlap(tokens):
             return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
         best_score = 0
         best_span = None
         cases = _case_hits(text, query, len(terms))
-        for head, start, end in blocks:
-            score = overlap(head + ' ' + text[start:end] if head else text[start:end])
+        for (head, start, end), tokens in zip(blocks, words):
+            score = overlap(tokens)
             score += (len(terms) + 1) * any(start <= case[0] < end for case in cases)
             if score > best_score:
                 best_score = score

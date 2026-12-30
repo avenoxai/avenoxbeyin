@@ -52,6 +52,15 @@ class SearchTest(unittest.TestCase):
         with closing(sqlite3.connect(self.store.state_dir / core.INDEX)) as db, db:
             return [db.execute(statement).fetchall() for statement in statements]
 
+    def test_long_note_is_tokenized_once_when_it_is_cut(self):
+        text = '\n\n'.join(f'## Gün {i}\nMarket listesi, yürüyüş ve akşam notu {i}.' for i in range(400))
+        text += '\n\n## Karar\nOrkide sulama işinde gübre yerine KOD7000 seçildi.'
+        read, tokens = [], runtime._tokens
+        with patch.object(runtime, '_tokens', side_effect=lambda value: read.append(len(value)) or tokens(value)):
+            start, end, _ = runtime._locate_matching_passage(text, 'orkide sulama')
+        self.assertIn('KOD7000', text[start:end])
+        self.assertLess(sum(read), 1.5 * len(text))
+
     def test_plain_candidates_use_indexed_passages(self):
         self.assertEqual(core.fill(self.store), 0)
         with patch.object(core, "passages", wraps=core.passages) as split:
