@@ -243,7 +243,7 @@ def _validate(data, schema, path):
 
 
 def _normalize_text(text: str) -> str:
-    return _SPACE_RE.sub(" ", text.strip()).casefold()
+    return _SPACE_RE.sub(" ", text.strip()).casefold().replace("\u0307", "")
 
 
 def distinct_events(records):
@@ -277,9 +277,7 @@ def distinct_events(records):
 
 
 def _text_hash(text: str) -> str:
-    # Case folding leaves a combining dot after the i of Turkish İ.
-    evidence = _normalize_text(text).replace("i\u0307", "i")
-    return hashlib.sha256(evidence.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(_normalize_text(text).encode("utf-8")).hexdigest()[:16]
 
 
 def _sanitize_untrusted_text(text: str, *, max_len: int = 1200) -> str:
