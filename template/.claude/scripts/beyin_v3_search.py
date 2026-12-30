@@ -938,7 +938,10 @@ def context_for(store, harness, query, project=None, audience="internal", status
                 days = _DATED.finditer(text if word in held else record["text"])
                 forms = [day[0] for day in days if word in _folded_identifiers(day[0])][:1]
             around[record["id"]] += "".join(" " + form for form in sorted(forms))
-        around[record["id"]] = (around[record["id"]], *(spans[at] for at in (number, second) if at is not None))
+        near = [spans[at] for at in (number, second) if at is not None]
+        if near[1:] and abs(number - second) == 1:  # a heading can end one passage and its text open the next
+            near = [(min(near)[0], max(near)[1])]
+        around[record["id"]] = (around[record["id"]], *near)
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
