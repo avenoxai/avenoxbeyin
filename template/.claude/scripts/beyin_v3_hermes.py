@@ -286,7 +286,7 @@ RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
 def _runtime_pin_bytes(vault):
     """Bound the runtime pin read and refuse pipes and devices, including after open."""
     import stat
-    path = os.path.join(vault, ".beyin-runtime.json")
+    path = os.path.join(os.path.expanduser(os.fspath(vault)), ".beyin-runtime.json")
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise OSError(".beyin-runtime.json normal bir dosya degil")
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -300,7 +300,8 @@ def _runtime_pin_bytes(vault):
 
 
 def _runtime(vault):
-    runtime = Path(vault) / ".beyin-runtime.json"
+    vault = Path(vault).expanduser()
+    runtime = vault / ".beyin-runtime.json"
     try:
         data = json.loads(_runtime_pin_bytes(vault).decode("utf-8-sig"))
     except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
@@ -507,11 +508,16 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
 
 def register(ctx, vault=None, state=None):
     vault = vault or os.environ.get("BEYIN_VAULT")
-    if not vault or not (Path(vault) / ".beyin-runtime.json").is_file():
+    if not vault:
+        return  # An unmounted or uninstalled vault must leave Hermes fully usable.
+    vault_path = Path(vault).expanduser()
+    if not (vault_path / ".beyin-runtime.json").is_file():
         return  # An unmounted or uninstalled vault must leave Hermes fully usable.
     try:
+        resolved_state = Path(state).expanduser().resolve() if state else _runtime(vault_path)
         cwd_reader = getattr(ctx, "session_cwd", None)
-        hooks = make_hooks(vault, state, session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
+        hooks = make_hooks(vault_path, resolved_state,
+                           session_cwd=(lambda: ctx.session_cwd()) if callable(cwd_reader) else None,
                            submission_cwd=getattr(ctx, "submission_cwd", None),
                            is_viewer_submission=getattr(ctx, "is_viewer_submission", None))
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -520,7 +526,7 @@ def register(ctx, vault=None, state=None):
         return
     for name, hook in hooks.items():
         ctx.register_hook(name, hook)
-    record_local_context(state or _runtime(vault), callable(getattr(ctx, "is_viewer_submission", None))
+    record_local_context(resolved_state, callable(getattr(ctx, "is_viewer_submission", None))
                          and callable(getattr(ctx, "submission_cwd", None)))
 
 

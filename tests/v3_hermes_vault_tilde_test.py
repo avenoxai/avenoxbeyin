@@ -67,6 +67,44 @@ class HermesVaultTildeTest(unittest.TestCase):
     def test_missing_tilde_vault_stays_silent(self):
         self.assertEqual(self.register('~/olmayan-kasa'), set())
 
+    def test_register_expands_tilde_vault_and_state_and_guards_runtime_errors(self):
+        marker = self.state / self.hermes.LOCAL_CONTEXT_FILE
+        ctx = FakeCtx()
+        with chdir(self.cwd):
+            self.hermes.register(ctx, vault='~/Beyin Vault')
+        self.assertEqual(set(ctx.hooks), {'pre_llm_call', 'on_session_finalize'})
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.cwd / '~').exists())
+
+        marker.unlink()
+        ctx_env = FakeCtx()
+        with chdir(self.cwd), patch.dict(os.environ, {'BEYIN_VAULT': '~/Beyin Vault'}):
+            self.hermes.register(ctx_env)
+        self.assertEqual(set(ctx_env.hooks), {'pre_llm_call', 'on_session_finalize'})
+        self.assertTrue(marker.is_file())
+
+        marker.unlink()
+        ctx_state = FakeCtx()
+        with chdir(self.cwd):
+            self.hermes.register(ctx_state, vault=str(self.vault), state='~/state')
+        self.assertEqual(set(ctx_state.hooks), {'pre_llm_call', 'on_session_finalize'})
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.cwd / '~').exists())
+
+        calls = []
+
+        def once_runtime(v):
+            calls.append(v)
+            if len(calls) > 1:
+                raise ValueError('second _runtime call should not happen')
+            return self.state
+
+        ctx_once = FakeCtx()
+        with patch.object(self.hermes, '_runtime', side_effect=once_runtime):
+            self.hermes.register(ctx_once, vault=str(self.vault))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(set(ctx_once.hooks), {'pre_llm_call', 'on_session_finalize'})
+
 
 if __name__ == '__main__':
     unittest.main()
