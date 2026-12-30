@@ -208,6 +208,8 @@ def _windows_open(path, new):
             fd = msvcrt.open_osfhandle(handle, os.O_APPEND)
         except BaseException:
             kernel.CloseHandle(handle)
+            if new:
+                remove_file(path)
             raise
     finally:
         kernel.LocalFree(wanted)
@@ -215,6 +217,8 @@ def _windows_open(path, new):
         info = os.fstat(fd)
     except BaseException:
         os.close(fd)
+        if new:
+            remove_file(path)
         raise
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
@@ -232,19 +236,15 @@ def _open_state(path, new):
         return fd, _posix_state(fd)
     except BaseException:
         os.close(fd)
+        if new:
+            remove_file(path)
         raise
 
 
 def open_private_new(path):
     """fd of a new file that only this user can open; FileExistsError when the path exists; ValueError
     (and no file left) where the platform cannot prove it."""
-    try:
-        fd, state = _open_state(path, new=True)
-    except FileExistsError:
-        raise
-    except BaseException:
-        remove_file(path)  # created by this call, then its check failed
-        raise
+    fd, state = _open_state(path, new=True)
     if state != PRIVATE:
         os.close(fd)
         remove_file(path)

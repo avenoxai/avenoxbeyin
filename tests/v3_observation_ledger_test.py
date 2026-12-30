@@ -707,6 +707,36 @@ class OwnerOnlyLedgerTest(EngineCase):
                 self.observations.open_private_new(target)
         self.assertFalse(target.exists())
 
+    def test_pre_creation_error_in_open_private_new_preserves_existing_ledger(self):
+        self.add()
+        ledger = self.state / LEDGER
+        before = ledger.read_bytes()
+        if os.name == 'nt':
+            with mock.patch.object(self.observations, '_windows_open', side_effect=PermissionError('access denied')):
+                with self.assertRaises(PermissionError):
+                    self.observations.open_private_new(ledger)
+                self.assertTrue(ledger.exists())
+                self.assertEqual(ledger.read_bytes(), before)
+                with self.assertRaises(ValueError):
+                    self.add(text=OTHER_TEXT, quote=OTHER_QUOTE)
+        else:
+            real_open = os.open
+
+            def fail_ledger(path, flags, *args, **kwargs):
+                if Path(path) == ledger and (flags & os.O_CREAT):
+                    raise PermissionError('access denied')
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(os, 'open', side_effect=fail_ledger):
+                with self.assertRaises(PermissionError):
+                    self.observations.open_private_new(ledger)
+                self.assertTrue(ledger.exists())
+                self.assertEqual(ledger.read_bytes(), before)
+                with self.assertRaises(ValueError):
+                    self.add(text=OTHER_TEXT, quote=OTHER_QUOTE)
+        self.assertTrue(ledger.exists())
+        self.assertEqual(ledger.read_bytes(), before)
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'the POSIX ACL attribute is read with listxattr on Linux')
     def test_no_row_is_written_when_the_acl_cannot_be_read(self):
         with mock.patch.object(os, 'listxattr', side_effect=OSError(errno.EIO, 'simulated read error')), \
