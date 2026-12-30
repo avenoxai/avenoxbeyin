@@ -271,6 +271,15 @@ class DocxContentTest(unittest.TestCase):
                          {'state': 'partial', 'text': 'Kontrol paragrafı\n\nÜrün | Ocak\nElma | 30\n\nSon paragraf',
                           'issues': ['unsupported_content']})
 
+    def test_body_level_bookmarks_and_proofing_markers_keep_ready_state(self):
+        markers = ('<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/>'
+                   '<w:proofErr w:type="spellStart"/><w:proofErr w:type="spellEnd"/>')
+        body = paragraph('Merhaba') + markers + paragraph('Dünya')
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'ready', 'text': 'Merhaba\n\nDünya', 'issues': []})
+        self.assertEqual(extract_docx(docx_bytes(paragraph('Merhaba') + '<w:customXml/>')),
+                         {'state': 'partial', 'text': 'Merhaba', 'issues': ['unsupported_body_block']})
+
 class CopiedCliDocxTest(CopiedCliCase):
     def capture_and_process(self):
         captured = self.command('ekle', self.file('müşteri-raporu.docx', docx_bytes(paragraph('Şifre değil, Müşteri özeti'))))
