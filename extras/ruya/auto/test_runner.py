@@ -196,20 +196,59 @@ class Flow(unittest.TestCase):
         scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0))
         self.now=datetime(2027,1,1,12,30,tzinfo=r.TZ)
         blocked=RuntimeError("Canlı Codex kotası bilinmiyor")
-        def run(**session):
+        def run(guard=None,**session):
             with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},None,[],None,scope)), \
-                 patch.object(r.notes_auto,"guard",return_value=True),self.session({"monthly","astra"}), \
+                 patch.object(r.notes_auto,"guard",side_effect=guard,return_value=True),self.session({"monthly","astra"}), \
                  patch.multiple(r.modelio,**session):
                 result=r.execute("monthly","run",self.now)
                 return result["status"],result["attempt"]
         lost=MagicMock(side_effect=RuntimeError("Codex stopped or timed out"))
         for _ in range(3):
             self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
+        # A thread may be open even though turn/start was never sent.
+        for checks,quota in ((None, [50, None]), ([False], []), ([True, True, False], [50, 50])):
+            result = run(guard=checks, remaining=MagicMock(side_effect=quota))
+            self.assertEqual(self.sent, [])
+            self.assertEqual(result, ("failed", 0))
         self.assertEqual(run(_ask=lost),("failed",1))
         self.assertEqual(run(remaining=lambda:None),("failed",1))
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(lost.call_count,2)
+
+    def test_a_period_can_recover_after_two_empty_scans(self):
+        now = datetime(2027, 1, 3, 12, 30, tzinfo=r.TZ)
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        scope = dict(notes_scan=dict(eligible_passages=1, source_read_errors=0),
+                     chat_status="FileNotFoundError", messages_seen=0, eligible_messages=0)
+        note = dict(id="n1", date="2026-12-30", project="p1", text="Vana ölçümü tamamlandı.")
+        for mode in ("monthly", "weekly"):
+            notes = []
+            reader = MagicMock(stats=[dict(seconds=1)])
+            reader.ask.return_value = (dict(goals=[], events=[], patterns=[]) if mode=="monthly"
+                                       else dict(candidates=[], audit=[]))
+            sample = (notes, {"n1":{"path":"x.md"}}, view if mode=="weekly" else None, [], None, dict(scope))
+            with self.subTest(mode=mode), patch.object(r, "inputs", return_value=sample), \
+                 patch.object(r.notes_auto, "guard", return_value=True), patch.object(r.modelio, "Session", return_value=reader):
+                empty = [r.execute(mode, "run", now) for _ in range(2)]
+                reader.ask.assert_not_called()
+                notes.append(note)
+                later = r.execute(mode, "run", now)
+                self.assertEqual((later["status"], later["attempt"]), ("ok", 1))
+                self.assertEqual([item["attempt"] for item in empty], [0, 0])
+                reader.ask.assert_called_once()
+
+    def test_blocked_repair_still_counts_the_first_paid_turn(self):
+        notes = [dict(id="n1", date="2026-12-10", project="p1", text="İkinci sera için ölçüm tamamlandı.")]
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        sample = (notes, {}, view, [], None, dict(chat_status="ok", messages_seen=0, eligible_messages=0))
+        # A malformed answer triggers a second request. Only that request fails its final quota check.
+        with patch.object(r, "inputs", return_value=sample), patch.object(r.notes_auto, "guard", return_value=True), \
+             self.session({"weekly", "astra"}), patch.object(r.modelio, "remaining", side_effect=[50, 50, 50, None]), \
+             patch.object(r.modelio, "_ask", return_value=({}, {}, "t")) as send:
+            result = r.execute("weekly", "run", self.now)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual((result["status"], result["attempt"]), ("failed", 1))
 
     def test_stop(self):
         (self.dest/"DUR").touch()

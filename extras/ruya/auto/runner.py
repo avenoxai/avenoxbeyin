@@ -244,18 +244,22 @@ def run_review(mode,end,now,dest,*,probe=False):
         scope["guard"]=guard()
         return scope
     def ask(prompt,schema):
-        if not guard(): raise PermissionError("authorization changed")
         reader=modelio.Session(mode,None)
         reader.guard=guard
         reader.permitted=permitted
         try:
+            if not guard(): raise PermissionError("authorization changed")
             with reader:
                 result=reader.ask(prompt,schema)
                 elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
                 return result
         except Exception as exc:
-            exc.unsent=not elapsed and reader.thread is None # it never reached the model
+            exc.unsent=not elapsed and not reader.turn_started
             raise
+    def no_sources(calls):
+        error = RuntimeError(f"no {mode} sources")
+        error.unsent = calls == 0
+        return error
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:permitted("weekly_jev"))
@@ -263,7 +267,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                  or scope["messages_seen"]>scope["eligible_messages"])
         packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
         scope.update(checked["coverage"])
-        if not elapsed: raise RuntimeError("no weekly sources")
+        if not elapsed: raise no_sources(scope["attempts"])
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
         summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
                      uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
@@ -289,7 +293,7 @@ def run_review(mode,end,now,dest,*,probe=False):
     else:
         info={}
         data=monthly_auto.build(notes,end.isoformat(),ask,diagnostics=info,knowledge_check=knowledge_check)
-        if not elapsed: raise RuntimeError("no monthly sources")
+        if not elapsed: raise no_sources(info["calls"])
         scope.update(info)
         if PROJECT.is_dir():
             data["weeks"]=weekly.history(PROJECT,PRIVATE/"history",enabled=True)
