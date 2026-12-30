@@ -17,7 +17,7 @@ read from: a passage whose row is another one by now is never delivered.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import math
@@ -908,6 +908,20 @@ def _originals(chosen):
     return [row for row in chosen if not copied(row[1]["source"])]
 
 
+def _hide_halves(store, result, around):
+    """With the secret filter on, hide what a cut left of a key: no pattern knows half of one."""
+    screen = store.task_screen()
+    for shown, record in zip(result["records"], result.sources):
+        text, reach = record["text"], len(shown["text"]) + 4000  # a private key has about 3300 characters
+        near = list(dict.fromkeys(text[max(0, start - reach):end + reach] for start, end in around[record["id"]][1:]))
+        if not shown.get("text_truncated") or (whole := screen(near)) is near:
+            continue
+        head, body, tail = re.fullmatch(r"(?s)(\.\.\.)?(.*?)(\.\.\.| \[truncated\])?", shown["text"]).groups("")
+        body = re.sub(r"\S+", lambda word: word[0] if word[0] == "[…]" or any(word[0] in part for part in whole) else "[REDACTED]",
+                      screen([body])[0])
+        shown["text"] = head + re.sub(r"\[REDACTED\](?:\s+\[REDACTED\])+", "[REDACTED]", body) + tail
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
                 strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
                 term_dictionary=False, write=True):
@@ -947,6 +961,8 @@ def context_for(store, harness, query, project=None, audience="internal", status
     else:
         result = pack_context(records, limit, budget_chars, stale, query=around, project=project, share=share,
                               scores=[row[0] for row in chosen])
+    with suppress(AttributeError):  # an older core (interrupted update) screens no list
+        _hide_halves(store, result, around)
     for key, words, found in zip(("corrected_terms", "also_corrected_terms"), (query, also), fixes) if explicit else ():
         if spelled := _corrections(words, found, [r for r in result["records"] if wording[r["id"]] == words]):
             result[key] = spelled

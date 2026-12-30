@@ -507,6 +507,24 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.hook.screened('kilit 1907 ' * 40 + 'SON', self.vault, self.state, harness='claude'),
                          'kilit [REDACTED] ' * 40 + 'SON')
 
+    def test_a_passage_that_starts_inside_a_private_key_shows_none_of_its_lines(self):
+        engine = self.seed()
+        rows = [hashlib.sha512(b'%d' % row).hexdigest()[:62] + '/z' for row in range(24)] + ['Qm9vdHN0cmFw' * 2 + '==']
+        digest = hashlib.sha256(b'surum').hexdigest()
+        note = self.vault / 'knowledge/kuvars.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text('\n\n'.join(['# Sunucu', 'Bakım pazar sabahı yapılır. ' * 60,
+                                     '\n'.join(['-----BEGIN RSA PRIVATE KEY-----', *rows, '-----END RSA PRIVATE KEY-----']),
+                                     f'Kuvars yedekleri bu anahtarla alınır.\n\n{digest}', 'Fatura ay başında gelir. ' * 60]), encoding='utf-8')
+        engine.sync()
+        for number, setting in enumerate(('false', 'true')):
+            (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": %s}' % setting, encoding='utf-8')
+            text = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', session_id=f'k{number}',
+                                    prompt='Kuvars yedekleri nasıl alınır?'))['hookSpecificOutput']['additionalContext']
+            self.assertIn('Kuvars yedekleri bu anahtarla', text)
+            self.assertIn(digest, text)  # a checksum is no key
+            self.assertEqual(any(row in text for row in rows), setting == 'false', text)
+
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
         engine = self.seed()
