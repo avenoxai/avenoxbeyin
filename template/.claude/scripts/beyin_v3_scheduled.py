@@ -277,12 +277,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
         if record['status'] != 'error':
             record['threads'] = thread_counts(vault, state, started)
             counts = known_thread_counts(record['threads'])
-            disabled = False
-            if record['threads'].get('status') == 'off':
-                # A held switch (e.g. an incomplete settings file) is not an opt-out.
-                from beyin_v3_parts import read_switches
-                disabled = 'seed/companion' in read_switches(vault)['off']
-            if disabled or (counts and not counts['stale']):
+            if record['threads']['status'] == 'off' or counts and not counts['stale']:
                 notice.pop('threads', None)  # an unsaid reminder that no longer holds
             elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
                 notice['threads'] = thread_message(counts)
