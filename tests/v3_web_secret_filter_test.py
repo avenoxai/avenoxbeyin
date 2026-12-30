@@ -94,6 +94,38 @@ class WebSecretFilterTests(unittest.TestCase):
             core.sync()
             self.assertIn(SECRET_TOK, answer(core, core.record, 'n1')[1]['metin'])
 
+    def test_record_receipts_and_review_redact_secrets_before_truncation(self):
+        from beyin_v3_sync import SyncEngine
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, state = Path(tmp) / 'vault', Path(tmp) / 'state'
+            (vault / 'notes').mkdir(parents=True)
+            state.mkdir()
+            (vault / 'notes' / 'long.md').write_text(
+                f'---\nid: long1\nvisibility: internal\n---\n\n' + 'B' * 19980 + ' ' + SECRET_TOK + '\n',
+                encoding='utf-8',
+            )
+            (vault / 'notes' / 'draft.md').write_text(
+                f'---\nid: d1\nstatus: taslak\nvisibility: internal\n---\n\n' + 'C' * 180 + ' ' + SECRET_TOK + '\n',
+                encoding='utf-8',
+            )
+            engine = SyncEngine(vault, state)
+            self.addCleanup(engine.store.close)
+            engine.sync()
+            engine.receipt('rcpt-trunc', 'D' * 1980 + ' ' + SECRET_TOK, ['notes/long.md'], 'claude')
+            core = web.Core(vault, state)
+            core.run('preferences', '--secret-filter', 'on')
+            prefix = SECRET_TOK[:15]
+            for handler, *arguments in (
+                (core.record, 'long1'),
+                (core.review,),
+                (core.receipts,),
+            ):
+                with self.subTest(handler=handler.__name__):
+                    status, payload = answer(core, handler, *arguments)
+                    self.assertEqual(status, 200, payload)
+                    serialized = json.dumps(payload, ensure_ascii=False)
+                    self.assertNotIn(prefix, serialized)
+
 
 if __name__ == '__main__':
     unittest.main()
