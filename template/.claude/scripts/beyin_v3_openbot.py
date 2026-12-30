@@ -292,8 +292,9 @@ def _plan(vault, workspaces, changes, db):
 
 
 def plan_openbot_bridge(vault, roots, openbot_db=None, *, home=None, replace=False):
-    workspaces, changes = _prepare(vault, roots, home, False, replace)
-    return _plan(vault, workspaces, changes, openbot_db)
+    vault_path = None if vault is None else Path(vault).expanduser().resolve()
+    workspaces, changes = _prepare(vault_path, roots, home, False, replace)
+    return _plan(vault_path, workspaces, changes, openbot_db)
 
 
 def _stage(change, payload, cleanup):
