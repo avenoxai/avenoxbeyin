@@ -449,6 +449,8 @@ APP_JS = r"""
     event.preventDefault();
     const istek = ++sonAramaIstek;
     onizlemeler.delete('onizleme');
+    $('onizleme-baslik').textContent = 'Önizleme';
+    $('onizleme').textContent = '';
     const sorgu = $('arama-sorgu').value.trim();
     const liste = bosalt($('arama-sonuclari'));
     if (sorgu.length < 2) { liste.append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }

@@ -85,6 +85,24 @@ async function test() {
   await flush();
   assert.equal(preview.textContent, 'Kayıt seçin…', 'preview completed after leaving the panel');
 
+  // After opening a result, a different search must not keep that note beside an empty list.
+  const search = query => {
+    get('arama-sorgu').value = query;
+    get('arama-formu').events.get('submit')({ preventDefault() {} });
+    return next('./api/ara?q=' + query);
+  };
+  respond(search('fatura'), { sonuclar: [{ id: 'jan', baslik: 'Ocak', ozet: 'Fatura' }] });
+  await flush();
+  get('arama-sonuclari').children[0].events.get('click')();
+  respond(next('./api/kayit?id=jan'), { baslik: 'Ocak', kaynak: 'ocak.md', metin: 'Ocak faturası' });
+  await flush();
+  assert.equal(get('onizleme').textContent, 'Ocak faturası');
+  respond(search('tatil'), { sonuclar: [] });
+  await flush();
+  assert.match(get('arama-sonuclari').text(), /Sonuç yok/);
+  assert.equal(get('onizleme').textContent, '');
+  assert.equal(get('onizleme-baslik').textContent, 'Önizleme');
+
   navigate('#gozden-gecir');
   const rejected = next(route);
   navigate('#arama');
