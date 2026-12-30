@@ -1024,6 +1024,35 @@ class CrashTest(Base):
                 self.assertEqual(path.read_bytes(), crlf)
                 self.assertEqual(len(self.copies(path.parent.name)), differs)
 
+    def test_conflict_copy_strips_alternate_remote_allowed_and_trusted_spellings(self):
+        from beyin_v3_sync import parse
+        note = self.vault / 'notes/local.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text('---\ntitle: Local\nremote_allowed: false\ntrust: untrusted\n---\nSecret local body\n', encoding='utf-8')
+        self.enqueue('note_update', 'notes/local.md', {
+            'text': 'Updated body',
+            'expected_hash': '0' * 64,
+            'metadata': {'remote-allowed': True, 'remoteAllowed': True, 'trusted': True},
+        })
+        self.replay(conflicts=1)
+        copy, = self.copies('notes')
+        raw = (self.vault / copy).read_text(encoding='utf-8')
+        raw_meta = json.loads(raw.split('---')[1])
+        meta, _ = parse(raw)
+        self.assertIs(raw_meta['remote_allowed'], False)
+        self.assertEqual(raw_meta['trust'], 'untrusted')
+        self.assertIs(meta['remote_allowed'], False)
+        self.assertEqual(meta['trust'], 'untrusted')
+        for forbidden in ('remote-allowed', 'remoteAllowed', 'trusted'):
+            self.assertNotIn(forbidden, raw_meta)
+            self.assertNotIn(forbidden, meta)
+        kept = mutation._keep_privacy(
+            {'title': 'Local', 'remote-allowed': True, 'remoteAllowed': True, 'trusted': True},
+            [{'remote_allowed': False, 'trust': 'untrusted'}],
+            unknown=False,
+        )
+        self.assertEqual(kept, {'title': 'Local', 'remote_allowed': False, 'trust': 'untrusted'})
+
     def test_note_create_replay_reports_source_disappearing_before_read(self):
         path = (self.vault / 'notes/disappearing.md').resolve()
         path.write_bytes(b'Existing note\n')

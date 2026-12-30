@@ -285,12 +285,16 @@ def _keep_privacy(metadata, sources, *, unknown):
         marks.setdefault("remote_allowed", False)
     if not marks:
         return metadata
-    if "visibility" in marks:
+    if "visibility" in marks or "remote_allowed" in marks:
         from beyin_v3 import normalize_privacy_metadata
         metadata = normalize_privacy_metadata(metadata)[0]
-    # One canonical key per marked field: a `Remote_Allowed: true` beside it must not read as a second answer.
+    from beyin_v3 import _privacy_name
+    marked_names = {_privacy_name(key) for key in marks}
+    # One canonical key per marked field: a `Remote_Allowed: true` or `remote-allowed: true` beside it must not read as a second answer.
     metadata = {key: value for key, value in metadata.items()
-                if not (isinstance(key, str) and key not in marks and _fold_policy(key) in marks)}
+                if not (isinstance(key, str) and key not in marks
+                        and (_fold_policy(key) in marks or _privacy_name(key) in marked_names
+                             or ("trust" in marks and _fold_policy(key) == "trusted")))}
     metadata.update(marks)
     return metadata
 
