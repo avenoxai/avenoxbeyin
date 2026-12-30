@@ -144,30 +144,43 @@ def _read_scopes(vault_root, *, write=False):
             or not isinstance(data.get("shared_unscoped", False), bool)):
         raise ValueError("project scopes changed while reading; retry")
 
-    sources = {}
+    entries, seen, blocked = [], {}, set()
     for folder, project in data.setdefault("folders", {}).items():
         try:
             source = _scope_path(folder)
             if not isinstance(project, str) or not project.strip():
                 raise ValueError("project scope names must be non-empty strings")
-            sources.setdefault(project, []).append(source)
+            key = _scope_key(source)
+            if seen.setdefault(key, project) != project:
+                blocked.add(key)
+                raise ValueError(f"folder assigned to multiple projects: {source}")
+            entries.append((key, source, project))
         except ValueError as exc:
             if write:
                 label = projects._scope_entry_label(folder)
                 raise ValueError(f"{exc}: {label} in {projects.PROJECT_SCOPES_FILE}; "
                                  "fix it or run project-scope prune") from None
+    sources = {}
+    for key, source, project in entries:
+        if key not in blocked:
+            sources.setdefault(project, []).append(source)
     return data, sources
 
 
 def _owner(folders, folder, required=None):
     """(stored spelling, project) of the binding for this folder, or (None, None)."""
     key = _source_key(folder)
-    for name, owner in folders.items():
-        if _source_key(name) == key:
-            if required is not None and owner != required:
+    matches = [(name, owner) for name, owner in folders.items() if _source_key(name) == key]
+    if not matches:
+        return None, None
+    owners = {owner for _, owner in matches}
+    if required is not None:
+        for _, owner in matches:
+            if owner != required:
                 raise ValueError(f"source folder {folder} is already assigned to workspace {owner}")
-            return name, owner
-    return None, None
+    if len(owners) > 1:
+        raise ValueError(f"source folder {folder} is assigned to multiple workspaces")
+    return matches[0]
 
 
 def _edit_bindings(vault_root, workspace_id, sources, *, remove):
@@ -179,11 +192,14 @@ def _edit_bindings(vault_root, workspace_id, sources, *, remove):
     folders = data["folders"]
     changed = []
     for folder in sources:
-        name, owner = _owner(folders, folder, required=None if remove else workspace_id)
+        _, owner = _owner(folders, folder, required=None if remove else workspace_id)
         if remove:
             if owner != workspace_id:
                 continue
-            del folders[name]
+            key = _source_key(folder)
+            matched = [name for name, current in folders.items() if _source_key(name) == key]
+            for name in matched:
+                del folders[name]
         elif owner == workspace_id:
             continue
         else:

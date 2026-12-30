@@ -285,6 +285,36 @@ class WorkspacesTest(WorkspaceCase):
         self.assertEqual((report['status'], report['folders']), ('ok', {'projects/app': 'app'}))
         self.assertNotIn('unsupported_keys', report['warnings'])
 
+    def test_duplicate_same_workspace_spellings_are_all_removed_on_disconnect(self):
+        (self.vault / 'Projeler/Alpha').mkdir(parents=True)
+        workspaces.create_workspace(self.vault, 'ws1')
+        self.scopes.write_text(json.dumps({
+            'folders': {'Projeler/Alpha': 'ws1', 'projeler/alpha': 'ws1'},
+            'shared_unscoped': False,
+        }), encoding='utf-8')
+        workspaces.disconnect_source(self.vault, 'ws1', 'Projeler/Alpha')
+        self.assertEqual(json.loads(self.scopes.read_text(encoding='utf-8'))['folders'], {})
+        self.assertEqual(workspaces.read_workspaces(self.vault)['ws1']['sources'], [])
+
+    def test_conflicting_duplicate_folder_spellings_are_blocked(self):
+        (self.vault / 'Projeler/Alpha').mkdir(parents=True)
+        (self.vault / 'Projeler/Beta').mkdir(parents=True)
+        workspaces.create_workspace(self.vault, 'ws1')
+        workspaces.create_workspace(self.vault, 'ws2')
+        raw = json.dumps({
+            'folders': {'Projeler/Alpha': 'ws1', 'projeler/alpha': 'ws2'},
+            'shared_unscoped': False,
+        }).encode('utf-8')
+        self.scopes.write_bytes(raw)
+        view = workspaces.read_workspaces(self.vault)
+        self.assertEqual(view['ws1']['sources'], [])
+        self.assertEqual(view['ws2']['sources'], [])
+        with self.assertRaises(ValueError):
+            workspaces.disconnect_source(self.vault, 'ws1', 'Projeler/Alpha')
+        with self.assertRaises(ValueError):
+            workspaces.connect_source(self.vault, 'ws1', 'Projeler/Beta')
+        self.assertEqual(self.scopes.read_bytes(), raw)
+
 
 BAD_ENTRIES = [('/Users/someone/elsewhere', 'beta'), ('./notes/beta', 'beta'), ('notes/../beta', 'beta'),
                ('notes/beta', ['beta']), ('notes/beta', {'id': 'beta'}), ('notes/beta', '')]
