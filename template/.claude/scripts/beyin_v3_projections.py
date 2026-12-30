@@ -1748,7 +1748,7 @@ def knowledge_freshness(vault, db, now=None):
     for root in DISTILLATION_ROOTS:
         for path in sorted((vault / root).rglob('*')):
             relative = path.relative_to(vault).as_posix()
-            if (path.is_symlink() or not path.is_file() or not is_distilled_note(relative) or
+            if (not _plain_vault_file(vault, relative) or not is_distilled_note(relative) or
                     path_excluded(relative, *excluded) or '/.' in relative or any(map(_archive, relative.split('/')[1:-1]))):
                 continue
             try:
