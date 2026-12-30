@@ -125,7 +125,7 @@ def extract_docx(raw):
             blocks = []
             size = 0
             for block in inside(body):
-                if block.tag == W + 'sectPr':
+                if block.tag in (W + 'sectPr', W + 'bookmarkStart', W + 'bookmarkEnd', W + 'proofErr'):
                     continue
                 if block.tag == W + 'p':
                     line = ''.join(runs(block))
