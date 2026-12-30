@@ -1048,7 +1048,7 @@ def _receipt_session(event, session):
 def _has_conflict_markers(text):
     """Code fences are not skipped: a real conflict inside one must not reach context, and a quoted example
     costs only a visible warning."""
-    lines = iter(text.splitlines())
+    lines = iter(text.lstrip('\ufeff').splitlines())
     return (any(line.startswith('<<<<<<<') for line in lines)
             and any(line.rstrip() == '=======' for line in lines)
             and any(line.startswith('>>>>>>>') for line in lines))
