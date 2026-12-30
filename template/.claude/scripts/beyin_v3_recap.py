@@ -45,11 +45,12 @@ _NEXT_LINE = (
 # Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
-# A list item at the margin that is not done and opens with neither a date nor a bold label.
+# An unchecked item can start with a date. Without a box, skip dated updates but keep times like 14.30.
 _FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
-_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
-               r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:(?:19|20)?\d\d(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
-               r'(?:\[ \][ \t]+)?(\S.*)')
+_LOG_DATE = (r'\W*(?:\d{4}-\d\d-|\d\d?[./](?:(?:(?:19|20)\d\d|0[1-9]|1[0-2])(?!\d)|\d[./])'
+             r'|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4})')
+_PLAIN_ITEM = (r'[-*+][ \t]+(?:\[ \][ \t]+|(?!' + _FINISHED_ITEM + r'|' + _LOG_DATE +
+               r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)))(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
