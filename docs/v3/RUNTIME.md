@@ -87,6 +87,7 @@ python3 beyin.py context "Kombi bakımı ne zaman" --also "boiler service"
 Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8.000 karakter döner (`--limit`, `--budget-chars`). `--no-sync` var olan indeksi okur, hiçbir şey yazmaz.
 
 - **İkinci ifade.** `--also` aynı soruyu başka kelimelerle de sorar. Uzun ifade yalnız daha çok kelime taşıdığı için öne geçmez; ikisinin de bulduğu not biraz öne geçer. İki ifade farklı çalışma alanları adlandırıyorsa `--project` ver. `--file` ve `--jev` ile kullanılamaz.
+- **Kesik alıntı.** Kayıtta `text_truncated: true` varsa aradığın cevap notta olup alıntıda olmayabilir; notu `note-read` ile aç. Cevap birkaç nota dağılıyorsa her parçayı ayrı ara, `--also` çağrı başına bir ifade alır.
 - **Eksik kelimeler.** `unmatched_terms`, dönen kayıtlarda geçmeyen soru kelimeleridir (`--also` için `also_unmatched_terms`). Konunun kasada olmadığını kanıtlamaz: kırpma, sonuç sınırı, gizlilik süzgeci veya eş anlamlı da neden olabilir.
 - **Soru kalıpları.** `--strip-fillers` Türkçe soru kalıplarını aramadan çıkarır; `--jev` ile kullanılmaz.
 - **Ekler ve numaralar.** `kiram`, `annemin`, `evimiz` notta `kira`, `anne`, `ev` diye de aranır. `2025/733` dosya adındaki `2025-733` ve `2025_733` yazımını da bulur.
