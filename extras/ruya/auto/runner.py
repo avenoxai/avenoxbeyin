@@ -91,6 +91,10 @@ def problem(exc):
     return dict(error=type(exc.__cause__ or ValueError()).__name__,mesaj=str(exc))
 
 
+class NoSources(RuntimeError):
+    unsent=True # an empty scan costs nothing, so notes that arrive later still get their report
+
+
 @contextmanager
 def lock(folder, tries=1):
     path = folder / "runner.lock"
@@ -256,10 +260,6 @@ def run_review(mode,end,now,dest,*,probe=False):
         except Exception as exc:
             exc.unsent=not elapsed and not reader.turn_started
             raise
-    def no_sources(calls):
-        error = RuntimeError(f"no {mode} sources")
-        error.unsent = calls == 0
-        return error
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:permitted("weekly_jev"))
@@ -267,7 +267,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                  or scope["messages_seen"]>scope["eligible_messages"])
         packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
         scope.update(checked["coverage"])
-        if not elapsed: raise no_sources(scope["attempts"])
+        if not elapsed: raise NoSources("no weekly sources")
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
         summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
                      uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
@@ -293,7 +293,7 @@ def run_review(mode,end,now,dest,*,probe=False):
     else:
         info={}
         data=monthly_auto.build(notes,end.isoformat(),ask,diagnostics=info,knowledge_check=knowledge_check)
-        if not elapsed: raise no_sources(info["calls"])
+        if not elapsed: raise NoSources("no monthly sources")
         scope.update(info)
         if PROJECT.is_dir():
             data["weeks"]=weekly.history(PROJECT,PRIVATE/"history",enabled=True)
