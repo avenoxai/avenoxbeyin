@@ -547,7 +547,8 @@ def lint_vault(vault_root, folder=None, *, state=None):
             elif selected:
                 # A visible dotted note wins over attachments. Hidden targets count but never create edges.
                 hidden = markdown and key in withheld["by_rel"]
-                if not hidden and Path(target).suffix and not target.lower().endswith(".md"):
+                # An exact Markdown path can also name a file without an extension (e.g. LICENSE).
+                if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
                     exact = key if markdown else None
                     if _attachment_exists(vault_index, target, source, exact):
                         continue
