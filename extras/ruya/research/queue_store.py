@@ -3,7 +3,7 @@ import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
 from ruya_files import rename_file,write_file
-from repeat_review import topic_words as _phrase
+from repeat_review import phrase as _phrase
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
 OPEN=('ready','small','hold','offered')
@@ -127,10 +127,8 @@ def card(p,refs,docs,vault):
         sources.append(r)
     if len(evidence)<2:raise ValueError('duplicate evidence')
     target_text=clean(p['target'])
-    # Plain chat titles exclude #, but a C# lesson must not look like a C lesson.
-    title=re.sub(r'(?i)\bc#(?![^\W\d_])','C Sharp',target_text)
     item=dict(kind=kind,target=target_text,reason=clean(p['reason']),action=clean(p['action']),
-              title=re.sub(r"[^\w .,()'’+/-]",' ',title)[:85],refs=sources,
+              title=re.sub(r"(?<!\w)#|[^\w .,()'’+/#-]",' ',target_text)[:85],refs=sources,
               important=bool(p.get('important') or kind=='skill'),policy=_ruya3_policy(vault))
     if p.get('scope','').strip():item['scope']=clean(p['scope'])
     names=[Path(r['path']).stem.casefold() for r in sources]
@@ -291,7 +289,7 @@ def display(c,vault,home):
             group=detail.get('group')
             label=(' · '+group) if group and re.fullmatch('[0-9a-f]{16}',group) else ''
             title=item.get('title','')
-            if re.fullmatch(r"[\w .,()'’+/-]{1,85}",title):
+            if re.fullmatch(r"[\w .,()'’+/#-]{1,85}",title):
                 try:label+=' · '+render(clean(title))
                 except ValueError:pass
             reviews.append('- '+k+label+' · '+_ruya3_labels()[reason])

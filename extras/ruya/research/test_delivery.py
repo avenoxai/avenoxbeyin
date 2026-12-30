@@ -749,7 +749,7 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.publish()['published'], 0)
         message = self.call()
         self.assertIn('C++ eğitimi', message)
-        self.assertIn('C Sharp eğitimi', message)
+        self.assertIn('C# eğitimi', message)
 
     def test_legacy_oppositions(self):
         for i,(first,second) in enumerate([('al','alma'),('ertele','iptal et'),('aç','kapat')]):
