@@ -2694,7 +2694,7 @@ def _holds_link(line, link):
         return False
     first = re.search(r'https?://', line, re.I)
     starts = [first.start()] if first else []
-    starts += [found.end() for found in re.finditer(r'\]\(<?|\s', line)]  # a line can hold two addresses
+    starts += [found.end() for found in re.finditer(r'[\s(<]', line)]  # a line can hold two addresses
     return any(line.startswith(link, at) and re.match(r'[:,.;!?*_]*(?:[\s)>\]]|$)', line[at + len(link):]) for at in starts)
 
 

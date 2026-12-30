@@ -9,18 +9,20 @@ from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
 
 class RecaptureAddressTest(YakalaCase):
     def test_ayni_maddedeki_ikinci_adres_yeniden_yazilmaz(self):
-        url = 'https://example.com/sayfa'
         a, b, c = ('https://example.org/' + name for name in 'abc')
-        first = yakala.capture(self.vault, url=url, extra_urls=[a, b])
-        path = self.vault / first['path']
-        line = f'- {a} ile {b} karşılaştırılacak.'
-        text = path.read_text(encoding='utf-8').replace(f'- {a}\n- {b}\n', line + '\n')
-        path.write_text(text, encoding='utf-8', newline='\n')
-        yakala.capture(self.vault, url=url, extra_urls=[c])
-        meta, body = yakala.read_card(path)
-        self.assertEqual(meta['ek_urller'], [a, b, c])
-        self.assertIn(line + '\n- ' + c + '\n', body)
-        self.assertEqual(body.count(b), 1)
+        for index, line in enumerate((f'- {a} ile {b} karşılaştırılacak.', f'- {a} (eskisi {b})', f'- {a}, yenisi <{b}>',
+                                      f'- {a} ({b})')):
+            with self.subTest(line=line):
+                url = f'https://example.com/sayfa-{index}'
+                first = yakala.capture(self.vault, url=url, extra_urls=[a, b])
+                path = self.vault / first['path']
+                text = path.read_text(encoding='utf-8').replace(f'- {a}\n- {b}\n', line + '\n')
+                path.write_text(text, encoding='utf-8', newline='\n')
+                yakala.capture(self.vault, url=url, extra_urls=[c])
+                meta, body = yakala.read_card(path)
+                self.assertEqual(meta['ek_urller'], [a, b, c])
+                self.assertIn(line + '\n- ' + c + '\n', body)
+                self.assertEqual(body.count(b), 1)
 
     def test_diger_adresin_icindeki_metin_bagimsiz_baglanti_sayilmaz(self):
         link = 'https://example.org/b'
