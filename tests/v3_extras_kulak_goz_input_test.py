@@ -313,6 +313,35 @@ class MediaInputFfmpegTest(Base):
         frames = kg.kare_cikar(video, [3.0], self.root / "kareler", cevre=0.04)  # frame by frame at 25 fps
         self.assertEqual(len({f["dosya"] for f in frames}), 3)
 
+    def test_a_video_without_sound_gets_a_blank_track_and_the_model_is_told(self):
+        video, probe = self.root / "sessiz.mp4", shutil.which("ffprobe")
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=50", "-c:v", "mpeg4", video)
+        sound = "This video has no sound"
+        for clock in (False, True):
+            with self.subTest(clock=clock):
+                setting = {**self.TWO_SLICES, "saat": clock}
+                plan = kg.hazirla(video, self.root / "is", "video", setting, sessiz=True)
+                self.assertEqual(len(plan["dilimler"]), 2)
+                for part in plan["dilimler"]:
+                    info = kg.kaynak_bilgisi(Path(plan["klasor"]) / part["dosya"], probe)
+                    self.assertTrue(info["video"] and info["ses"])
+                    self.assertAlmostEqual(info["sure"], 30, delta=1.1)
+                    self.assertIn(sound, kg.istem_kur("Watch.", part["dosya"], plan, part))
+        # Slices made before this had no sound track and the same settings: they are made again.
+        saved = Path(plan["klasor"]) / "plan.json"
+        old = json.loads(saved.read_text(encoding="utf-8"))
+        del old["imza"]["sessiz"]
+        saved.write_text(json.dumps(old), encoding="utf-8")
+        with patch.object(kg, "_ffmpeg", side_effect=RuntimeError("encoded again")), self.assertRaises(RuntimeError):
+            kg.hazirla(video, self.root / "is", "video", setting, sessiz=True)
+        # Past the end of the picture the blank track is all there is: the slice is still empty.
+        late = self.root / "gec.mp4"
+        self.ffmpeg(*kg._video_dilim_komutu("ffmpeg", video, 60, 30, kg.AYAR_VIDEO, late, ses=False)[4:])
+        self.assertTrue(kg._dilim_bos(probe, late, "video", ses=False))
+        heard = self.picture_and_sound("sesli.mp4", 5, 4)
+        plan = kg.hazirla(heard, self.root / "is2", "video", sessiz=True)
+        self.assertNotIn(sound, kg.istem_kur("Watch.", "dilim-01.mp4", plan, plan["dilimler"][0]))
+
     def picture_and_sound(self, name, fps, sound):
         video = self.root / name
         self.ffmpeg("-f", "lavfi", "-i", f"testsrc=s=96x64:r={fps}:d=4", "-f", "lavfi", "-i", f"sine=d={sound}",

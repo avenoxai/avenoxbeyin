@@ -8,6 +8,30 @@ from unittest.mock import patch
 from v3_yakala_helpers import NO_TOOLS, YakalaCase, offline_completeness, yakala
 
 class RecaptureAddressTest(YakalaCase):
+    def test_ayni_maddedeki_ikinci_adres_yeniden_yazilmaz(self):
+        a, b, c = ('https://example.org/' + name for name in 'abc')
+        for index, line in enumerate((f'- {a} ile {b} karşılaştırılacak.', f'- {a} (eskisi {b})', f'- {a}, yenisi <{b}>',
+                                      f'- {a} ({b})')):
+            with self.subTest(line=line):
+                url = f'https://example.com/sayfa-{index}'
+                first = yakala.capture(self.vault, url=url, extra_urls=[a, b])
+                path = self.vault / first['path']
+                text = path.read_text(encoding='utf-8').replace(f'- {a}\n- {b}\n', line + '\n')
+                path.write_text(text, encoding='utf-8', newline='\n')
+                yakala.capture(self.vault, url=url, extra_urls=[c])
+                meta, body = yakala.read_card(path)
+                self.assertEqual(meta['ek_urller'], [a, b, c])
+                self.assertIn(line + '\n- ' + c + '\n', body)
+                self.assertEqual(body.count(b), 1)
+
+    def test_diger_adresin_icindeki_metin_bagimsiz_baglanti_sayilmaz(self):
+        link = 'https://example.org/b'
+        for other in ('https://example.org/a?next=' + link, 'https://example.org/a ' + link + '/alt'):
+            with self.subTest(other=other):
+                before = '## Ek bağlantılar\n\n- ' + other + '\n'
+                self.assertEqual(yakala._update_links(before, 'Ek bağlantılar', [link], []),
+                                 before + '- ' + link + '\n\n')
+
     def test_popup_keeps_the_selected_timestamp_on_an_existing_video_card(self):
         first = 'https://youtu.be/aaaaaaaaaaa?t=60'
         second = 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=900'
@@ -208,6 +232,17 @@ class BlockListCardTest(YakalaCase):
         body = yakala._update_links(body, yakala.LOCAL_LINKS, [], meta['ek_urller_yerel'])
         self.assertIn('## ' + yakala.LOCAL_LINKS + '\n\nParolası Ayşe’de.\n', body)
         self.assertNotIn('http://10.', body)
+
+    def test_yeniden_yakalama_liste_cevresindeki_markdown_bosluklarini_korur(self):
+        url, a, b = 'https://example.com/sayfa', 'https://example.org/a', 'https://example.org/b'
+        first = yakala.capture(self.vault, url=url, extra_urls=[a])
+        path = self.vault / first['path']
+        head = '## Ek bağlantılar\n\n    örnek komut\n\n  - ' + a
+        tail = '\n\nKarşılaştırma notu.  \n\n## Sonra\n\nDevam.\n'
+        text = path.read_text(encoding='utf-8').replace('## Ek bağlantılar\n\n- ' + a, head + tail)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        yakala.capture(self.vault, url=url, extra_urls=[b])
+        self.assertIn(head + '\n- ' + b + tail, yakala.read_card(path)[1])
 
     def test_a_new_link_goes_below_the_note_of_the_last_one(self):
         a, b, c = ('https://example.org/' + name for name in 'abc')
