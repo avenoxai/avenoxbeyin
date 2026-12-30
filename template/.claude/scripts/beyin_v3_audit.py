@@ -638,7 +638,7 @@ def audit_memory(
                 raise ValueError("audit target is in an index-excluded folder")
             if inside_nested_checkout(vault, target_path):
                 raise ValueError("audit target is inside a nested git repository")
-            checked = _auditable(given, target_rel)
+            checked = None if given.is_symlink() else _auditable(target_path, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
             target_candidate = _candidate(target_path, target_rel, *checked, _screen(vault, state))

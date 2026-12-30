@@ -316,6 +316,25 @@ class MemoryAuditorTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.audit(target_file='knowledge/alias.md', min_shared=3)
 
+    def test_captured_file_target_with_parent_traversal_is_refused(self):
+        self._public_twin()
+        captured = self.vault / 'yakala' / 'dosyalar' / 'captured.md'
+        captured.parent.mkdir(parents=True)
+        (captured.parent / 'sub').mkdir()
+        captured.write_text("---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzyakalagizli\n", encoding='utf-8')
+        for target in ('yakala/dosyalar/captured.md', 'yakala/dosyalar/sub/../captured.md'):
+            with self.subTest(target=target), self.assertRaises(ValueError) as caught:
+                self.audit(target_file=target, min_shared=3)
+            self.assertNotIn('zzyakala', str(caught.exception))
+        alias = self.vault / 'alias'
+        try:
+            alias.symlink_to(captured.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return
+        with self.assertRaises(ValueError) as caught:
+            self.audit(target_file='alias/captured.md', min_shared=3)
+        self.assertNotIn('zzyakala', str(caught.exception))
+
     def test_turkish_status_flip_is_found_in_stemmed_text(self):
         """The #372 example in real Turkish spelling, with no frontmatter status to lean on."""
         (self.knowledge / 'baglanti-1.md').write_text(
