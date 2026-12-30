@@ -447,6 +447,20 @@ class ProjectOfFolderOrQuestionTest(ScopeFixture):
             self.assertEqual(resolve_project_from_query(self.vault, 'alfa-repo testleri'), 'alfa-repo')
         self.assertIn("skipped project scope entry '../alfa-repo'", err.getvalue())
 
+    def test_blocked_scope_under_project_parent_does_not_leak_parent_or_disk_name(self):
+        self.folder('Projeler/Parent/Sub', 'Projeler/Dup')
+        ext_dup = self.outside('Dup')
+        self.scopes({
+            'Projeler/Parent': 'parent-proj',
+            'Projeler/Parent/Sub': '',
+            'Projeler/Dup': 'dup-a',
+            'projeler/dup': 'dup-b',
+        })
+        self.assertIsNone(self.active(self.vault / 'Projeler/Parent/Sub'))
+        self.assertIsNone(self.active(self.vault / 'Projeler/Dup'))
+        self.assertIsNone(self.active(ext_dup))
+        self.assertIsNone(resolve_project_from_query(self.vault, 'Dup durumu'))
+
     def test_external_folder_takes_the_vaults_own_spelling(self):
         finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
         tried = 0

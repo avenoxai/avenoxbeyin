@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import unicodedata
 
-from beyin_v3 import PROJECT_SCOPES_FILE, _scope_folder_exists, _scope_key, _scope_path, record_scope
+from beyin_v3 import BLOCKED_SCOPE, PROJECT_SCOPES_FILE, _scope_folder_exists, _scope_key, _scope_path, record_scope
 try:
     from beyin_v3_preferences import read_settings_bytes
 except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
@@ -355,6 +355,9 @@ def resolve_active_project(vault, cwd):
             for folder in parents:
                 target = vault_root / folder / _vault_spelling(vault_root / folder, cand)
                 if target.is_dir() and not target.is_symlink():
+                    rel = target.relative_to(vault_root).as_posix()
+                    if scopes and record_scope({"source": rel + "/"}, scopes) is BLOCKED_SCOPE:
+                        continue
                     return target.name
         return None
 
@@ -363,6 +366,8 @@ def resolve_active_project(vault, cwd):
         # A trailing slash includes the working directory itself in the engine's scope check. A folder
         # named only by a skipped entry never takes its parent's project.
         project = record_scope({"source": rel_path + "/"}, scopes)
+        if project is BLOCKED_SCOPE:
+            return None
         if isinstance(project, str):
             return project
 
@@ -432,7 +437,10 @@ def _collect_known_projects(vault_root):
             for cand in p_dir.iterdir():
                 if not cand.is_dir() or cand.is_symlink():
                     continue
-                rel = _scope_key(cand.relative_to(vault_root).as_posix())
+                rel_raw = cand.relative_to(vault_root).as_posix()
+                if scopes and record_scope({"source": rel_raw + "/"}, scopes) is BLOCKED_SCOPE:
+                    continue
+                rel = _scope_key(rel_raw)
                 if rel not in folders:
                     folders[rel] = cand.name
                     key = _scope_key(cand.name)
