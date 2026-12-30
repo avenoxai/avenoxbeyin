@@ -87,6 +87,21 @@ class LinkCardPageMetadataTest(YakalaCase):
         self.isle_page(saved['id'], page)
         self.assertNotIn(CANARY, card.read_text(encoding='utf-8'))
 
+    def test_http_fallback_replaces_only_the_url_title(self):
+        for name, expected in ((None, 'Bahçe rehberi'), ('Kendi başlığım', 'Kendi başlığım')):
+            with self.subTest(name=name):
+                url = 'https://example.com/' + ('custom' if name else 'plain')
+                saved = yakala.capture(self.vault, url=url, title=name, state=self.state)
+                html = '<html><head><title> Bahçe\nrehberi </title></head><body><p>' + 'Fidan seçimi. ' * 30 + '</p></body></html>'
+                with patch.object(yakala, '_safe_network_url', return_value=None), \
+                        patch.object(yakala, '_fetch_html', return_value=html):
+                    entry = self.isle(saved['id'], dict(NO_TOOLS), state=self.state)[0]
+                self.assertEqual(entry['yontem'], 'http')
+                self.assertEqual(entry['baslik'], expected)
+                meta, body = sync.parse((self.vault / saved['path']).read_text(encoding='utf-8'))
+                self.assertEqual(meta['baslik'], expected)
+                self.assertIn('# ' + expected, body)
+
     def test_users_own_author_site_and_date_stay_on_the_card(self):
         saved = yakala.capture(self.vault, url='https://example.com/kendi', why='', state=self.state)
         card = self.vault / saved['path']

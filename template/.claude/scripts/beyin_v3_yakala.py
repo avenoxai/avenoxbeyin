@@ -2627,6 +2627,8 @@ def via_stdlib(url, info=None):
     if len(re.sub(r'[\s\x01\x02]+', ' ', text)) <= 200:
         return None
     title = ' '.join(parser.title.split())  # a heading is one line
+    if title and info is not None:
+        info['title'] = _page_meta(title)
     return ((('# ' + title + '\n\n') if title else '') + text).translate(_KEPT)
 
 
