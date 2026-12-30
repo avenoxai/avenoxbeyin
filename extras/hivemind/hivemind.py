@@ -601,12 +601,8 @@ def cek(kovan):
     for _ in range(DENEME):
         sonuc = git(kovan, "fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin",
                     "+refs/heads/%s:%s" % (dal(kovan), UZAK), izin=True)
-        # Başka bir hivemind komutu (nöbetçi, bekleyen 'oku') aynı anda indiriyor olabilir:
-        # git <=2.52 "cannot lock ref", git 2.53+ toplu ref güncellemesi "fetching ref ... failed: reference already exists" yazar.
-        if not sonuc.returncode or (
-            "cannot lock ref" not in sonuc.stderr
-            and ("fetching ref %s failed: reference already exists" % UZAK) not in sonuc.stderr
-        ):
+        # Başka bir hivemind komutu (nöbetçi, bekleyen 'oku') aynı anda indirdi; git 2.53 bunu "fetching ref" ile söyler.
+        if not any(ileti in sonuc.stderr for ileti in ("cannot lock ref", "fetching ref")):
             break
     if sonuc.returncode:
         if "couldn't find remote ref" not in sonuc.stderr:
