@@ -123,7 +123,7 @@ def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
         prefix = unicodedata.normalize('NFC', cdir.rstrip('/')) + '/'
         if rel.startswith(prefix):
             sub = rel[len(prefix):]
-            if sub in _COMPANION_STRUCTURAL_FILES or sub.startswith(('Arşiv/', 'Arsiv/', 'Archive/')):
+            if sub in _COMPANION_STRUCTURAL_FILES or fold(sub.partition('/')[0]) in ('arsiv', 'archive'):
                 return True
     return False
 

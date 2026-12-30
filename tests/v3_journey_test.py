@@ -355,6 +355,16 @@ class CountsTest(JourneyCase):
         self.assertIn('Aylik kayit sayilari', done.stdout.decode('ascii'))
         self.assertIn('2026-09', done.stdout.decode('ascii'))
 
+    def test_archive_folder_of_the_companion_counts_no_notes_in_any_case(self):
+        for name in ('Arşiv', 'arşiv', 'ARSIV', 'archive'):
+            with self.subTest(name):
+                folder = self.threads.parent / name
+                self.write(f'🔮 850-Companion/{name}/old-note.md', '---\ncreated: 2026-08-10\n---\nEski.\n')
+                self.output('sync')
+                self.assertEqual(self.run_json('journey', '--json')['totals']['notes'], 0)
+                (folder / 'old-note.md').unlink()
+                folder.rmdir()
+
 
 class PublicationTest(JourneyCase):
     def publish(self, *options):

@@ -465,6 +465,13 @@ class SecretWriteTest(SecretCase):
             self.engine._protect_metadata(payload)
         self.assertEqual(self.engine._protect_metadata({'facts': counts}), ({'facts': counts}, 0))
 
+    def test_a_count_file_left_empty_by_a_full_disk_counts_as_none(self):
+        import beyin_v3_secret_health as secret_health
+        (self.state / 'secret-filter.sqlite3').write_bytes(b'')
+        self.assertEqual(secret_health.health(self.state), {'total': 0, 'last_count': 0, 'last_at': None})
+        secret_health.record(self.state, 2)
+        self.assertEqual(secret_health.health(self.state)['total'], 2)
+
 
 def _spellings(kind, value):
     """What one item can match, casefolded, when that is only a few fixed spellings. Otherwise None."""

@@ -43,7 +43,7 @@ def record(state, count):
 
 def health(state):
     path = Path(state) / 'secret-filter.sqlite3'
-    if not path.exists():
+    if not path.exists() or not path.stat().st_size:  # a full disk leaves the new file empty
         return {'total': 0, 'last_count': 0, 'last_at': None}
     if path.is_symlink() or not path.is_file():
         raise ValueError('secret filter health database must be a regular file')
