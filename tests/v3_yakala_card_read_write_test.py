@@ -67,6 +67,37 @@ class YakalaCardReadWriteTest(YakalaCase):
             self.assertIn('Yakalanan 1 kaynak bekliyor', notice.session_notice(self.vault, self.state))
         self.assertRaises(ValueError, yakala.find_card, self.vault, 'bagli', self.state)
 
+    def test_linked_or_junctioned_inbox_directory_is_not_read(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        outside = self.root / 'outside-inbox'
+        outside.mkdir()
+        (outside / 'secret-card.md').write_text(card('secret-card'), encoding='utf-8')
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if Path(path) == self.inbox:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        with patch.object(os, 'lstat', fake_lstat):
+            self.assertEqual(notice.session_notice(self.vault, self.state), '')
+            self.assertEqual(yakala.session_notice(self.vault, self.state), '')
+            self.assertEqual(yakala.pending(self.vault, self.state), 0)
+            self.assertEqual(yakala.cards(self.vault, self.state), [])
+
+        (self.inbox / 'gercek.md').unlink()
+        self.inbox.rmdir()
+        try:
+            self.inbox.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            return
+        self.assertEqual(notice.session_notice(self.vault, self.state), '')
+        self.assertEqual(yakala.session_notice(self.vault, self.state), '')
+        self.assertEqual(yakala.pending(self.vault, self.state), 0)
+        self.assertEqual(yakala.cards(self.vault, self.state), [])
+
     def test_unterminated_escaped_value_is_parsed_in_linear_time(self):
         # A frontmatter value that opens a string and never closes it must cost one pass, like
         # json.loads itself: every full-card reader parses every inbox note before it checks the type.

@@ -1209,13 +1209,30 @@ def _inbox_cards(folder, names=()):
             yield {'path': path, 'id': path.stem, 'meta': meta, 'body': body}
 
 
+def _safe_inbox(vault, state=None):
+    relative = find_inbox(vault, state)
+    path = Path(vault)
+    for part in relative.split('/'):
+        path = path / part
+        try:
+            if path.is_symlink() or (getattr(os.lstat(path), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
+                    not path.is_dir():
+                return None
+        except OSError:
+            return None
+    return path
+
+
 def cards(vault, state=None, folder=None):
-    return list(_inbox_cards(Path(folder) if folder else inbox(vault, state)))
+    target = Path(folder) if folder else _safe_inbox(vault, state)
+    return list(_inbox_cards(target)) if target is not None else []
 
 
 def find_card(vault, card_id, state=None):
-    for card in _inbox_cards(inbox(vault, state), (card_id,)):
-        return card
+    folder = _safe_inbox(vault, state)
+    if folder is not None:
+        for card in _inbox_cards(folder, (card_id,)):
+            return card
     raise ValueError('Kart bulunamadi: ' + str(card_id))
 
 
@@ -1231,7 +1248,9 @@ def _card_head_status(head):
 
 
 def pending(vault, state=None):
-    folder, count = inbox(vault, state), 0
+    folder, count = _safe_inbox(vault, state), 0
+    if folder is None:
+        return 0
     try:
         names = os.listdir(folder)
     except OSError:  # not there, not readable or a drive that is away: nothing to announce
@@ -3187,8 +3206,19 @@ def session_notice(vault, state=None):
     # Read only card heads: no worker spawn, network, or polling from SessionStart.
     count = active = approval = 0
     relative = find_inbox(vault, state)
-    folder = Path(vault) / relative
-    if folder.is_dir():
+    folder = Path(vault)
+    safe = True
+    for part in relative.split('/'):
+        folder = folder / part
+        try:
+            if folder.is_symlink() or (getattr(os.lstat(folder), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
+                    not folder.is_dir():
+                safe = False
+                break
+        except OSError:
+            safe = False
+            break
+    if safe:
         for path in folder.glob('*.md'):
             try:
                 # A link, pipe or device under a card name is skipped before any read.

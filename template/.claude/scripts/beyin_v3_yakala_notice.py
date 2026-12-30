@@ -210,8 +210,19 @@ def session_notice(vault, state=None):
     # Read only card heads: no worker spawn, network, or polling from SessionStart.
     count = active = approval = 0
     relative = find_inbox(vault, state)
-    folder = Path(vault) / relative
-    if folder.is_dir():
+    folder = Path(vault)
+    safe = True
+    for part in relative.split('/'):
+        folder = folder / part
+        try:
+            if folder.is_symlink() or (getattr(os.lstat(folder), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
+                    not folder.is_dir():
+                safe = False
+                break
+        except OSError:
+            safe = False
+            break
+    if safe:
         for path in folder.glob('*.md'):
             try:
                 # A link, pipe or device under a card name is skipped before any read.
