@@ -124,4 +124,34 @@ Beş PR için yalnız statik değerlendirme; #4132 ve #4142 metadata, diğer ü�
 
 **#4166:** Sorgu sayısını ölçtüğün için teşekkürler. Kullanıcı tarafındaki süre etkisini ve eski kayıtların davranışını ayrı görmek isterim.
 
-Toplam 131 karar, 46 kabul (42 main, 4 bu dal), 85 bırak.
+23:00 turu sonunda 131 karar, 46 kabul (42 main, 4 bu dal), 85 bırak.
+
+
+## 30 Aralık 00:00 turu
+
+Main aynı, 10 yeni açık PR; 7 kapsam dışı, 3 ekler. #4041, #4065, #4103 eski head ile açık. #4089 katkıcı head güncellendi; aynı PR'ın tamamlayıcı değişikliği alındı. #4049 yeni head `8861dfcb7e7db997a33b97f82e99bd39a90920d0`; önceki kanıt/karar sınırı kapsamında bırak sürüyor, yeni test yok.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #4089 | önceki kabul güncellendi | 422ff42c412503bb90be9eb18a16bd50a7e8c1bd (merge); 971b651a9c2e6a14541c1709af08b60e43f4ee21 (yeni katkıcı head) | Bilgisayar ayın ilk günlük kontrolünde kapalıysa merkez bir sonraki ayı değil sonraki günlük kontrolü göstermeli. Yalnız takvim görünümü. |
+| #4167 | bırak | 4e74c40d9cb028b1d562c0d8c79f478d93e6eb74 | 24 test dosyasını 13'e taşıyan büyük konsolidasyon, işlevsel kullanıcı düzeltmesi değil; mevcut katkıcı testleriyle çakışma ve keşif kapsamı ayrı incelenmeli. |
+| #4171 | bırak | 9f9afbb5a626ace8de94f6f28f082400d2e896a9 | Projeler arası aylık bağlam tekilleştirmesini değiştiriyor; kaynak kapsamı ve bütçe etkisi ayrıca doğrulanmalı. |
+| #4173 | bırak | bb45840c1696e4ca53c8f125a019d9472def10a8 | Kartın iptal ve görünürlük kararını değiştiriyor. Karar/kanıt sınırı ayrı inceleme gerekli. |
+
+### Testler
+
+- Exact main ve önceki birleşik dal üzerinde yeni #4089 yalnız test yaması: `test_center.CenterTests.test_missed_first_monthly_check_is_not_a_month_of_waiting` RED iki ağaçta da (sonraki ay görünüyor). Test yamaları geri alındı, iki ağaç temiz.
+- Yeni #4089 head ile birleşik ağaç: önceki turdaki 15 test + yeni test: 16/16 GREEN. Linux Python 3.12.16, Git 2.56.1, sentetik yerel test; gerçek model/servis yok. Diff --check temiz, uzak ağaç yerelde test edilenle aynı. Tam CI yok.
+- Yeni üç bırak statik; #4173 ve #4167 metadata, #4171 kod yaması. Yeni test yok.
+
+### Katkıcı yanıt taslakları
+
+**#4089:** Ayın ilk kontrolü kaçtığında oluşan takvim hatasını da yakaladığın için sağ ol. Tamamlayıcı düzeltme hem önceki hem yeni testlerden geçti.
+
+**#4167:** Test düzenine gösterdiğin emek için teşekkürler. Daha geniş test taşıma işini ayrı incelemeye bırakıyorum.
+
+**#4171:** Aynı hedefin iki projeye ait olabileceğini düşündüğün için sağ ol. Aylık kaynak seçiminin kapsamını ayrıca doğrulayalım.
+
+**#4173:** Açık iptal satırını fark ettiğin için teşekkürler. Eski kartların görünürlük kararını ayrı inceleyelim.
+
+Toplam 134 karar, 46 kabul (42 main, 4 bu dal), 88 bırak. #4089 yeni head aynı kabulün güncellemesidir.
