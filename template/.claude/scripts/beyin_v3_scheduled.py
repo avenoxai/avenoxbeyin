@@ -63,9 +63,9 @@ def _read(path):
             data = stream.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             return None
-        value = json.loads(data.decode('utf-8'))
+        value = json.loads(data.decode('utf-8').removeprefix('\ufeff'))
         return value if isinstance(value, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 

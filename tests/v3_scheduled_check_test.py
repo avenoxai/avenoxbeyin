@@ -91,6 +91,24 @@ class CliTest(unittest.TestCase):
         shown = self.doctor()
         self.assertEqual((shown['status'], shown['finished_at'], shown['age_hours']), ('ok', record['finished_at'], 0))
 
+    def test_single_utf8_bom_accepted_and_double_bom_rejected_in_scheduled_json(self):
+        BOM = b'\xef\xbb\xbf'
+        self.state.mkdir(parents=True, exist_ok=True)
+        check_file = self.state / 'scheduled-check.json'
+        notice_file = self.state / 'scheduled-notice.json'
+        check_raw = json.dumps({
+            'schema': 1, 'status': 'ok', 'finished_at': '2026-01-01T00:00:00Z', 'notify': False,
+        }).encode('utf-8')
+        notice_raw = json.dumps({
+            'schema': 1, 'at': '2026-01-01T00:00:00Z', 'text': 'Beyin: test - ayrinti: beyin.py doctor',
+        }).encode('utf-8')
+        check_file.write_bytes(BOM + check_raw)
+        notice_file.write_bytes(BOM + notice_raw)
+        self.assertEqual(scheduled.doctor(self.state)['status'], 'ok')
+        self.assertIn('Beyin: test - ayrinti: beyin.py doctor', scheduled.session_notice(self.state))
+        check_file.write_bytes(BOM + BOM + check_raw)
+        self.assertEqual(scheduled.doctor(self.state)['status'], 'unreadable')
+
     def test_needs_attention_exits_four_and_a_usage_error_keeps_two(self):
         (self.vault / 'notes/b.md').write_text('---\n{"id": "a"}\n---\nSame id, other text.\n', encoding='utf-8')
         ran = self.cli('scheduled-check')
