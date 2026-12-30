@@ -1024,6 +1024,50 @@ class CrashTest(Base):
                 self.assertEqual(path.read_bytes(), crlf)
                 self.assertEqual(len(self.copies(path.parent.name)), differs)
 
+    def test_task_create_replay_rejects_non_tasks_source_and_junctions(self):
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        existing = self.vault / 'notes/existing.md'
+        existing.parent.mkdir(parents=True, exist_ok=True)
+        existing.write_text('Existing note\n', encoding='utf-8')
+        meta = {'id': 't-non-tasks', 'title': 'Invalid', **TASK}
+        self.enqueue('task_create', 'notes/existing.md', {'text': 'Task text', 'metadata': meta})
+        outcome = self.replay(failed=1)['mutations'][0]
+        self.assertEqual(outcome['status'], 'failed')
+        self.assertIn('tasks/', outcome['error'])
+        self.assertEqual(self.copies('notes'), [])
+
+        real_notes = self.vault / 'real_notes'
+        real_notes.mkdir(exist_ok=True)
+        (self.vault / 'tasks/sub').mkdir(parents=True, exist_ok=True)
+        matching_meta = {'id': 't-junc', 'title': 'Junc Task', **TASK}
+        self.sync.task_create('tasks/sub/t1.md', 'Junc body', dict(matching_meta))
+        junc_path = (self.vault / 'tasks/sub').resolve()
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            if Path(path) == junc_path:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(path, *args, **kwargs)
+
+        self.enqueue('task_create', 'tasks/sub/t1.md', {'text': 'Junc body', 'metadata': matching_meta})
+        with patch('beyin_v3_mutation.os.lstat', side_effect=fake_lstat):
+            outcome = self.replay(failed=1)['mutations'][0]
+        self.assertEqual(outcome['status'], 'failed')
+
+        if os.name == 'nt':
+            target_file = real_notes / 't2.md'
+            (self.vault / 'tasks/sub/t1.md').rename(target_file)
+            (self.vault / 'tasks/sub').rmdir()
+            link = self.vault / 'tasks/sub'
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(real_notes)], check=True, capture_output=True)
+            self.addCleanup(lambda: link.rmdir() if link.exists() else None)
+            self.enqueue('task_create', 'tasks/sub/t2.md', {'text': 'Junc body', 'metadata': matching_meta})
+            outcome = self.replay(failed=1)['mutations'][0]
+            self.assertEqual(outcome['status'], 'failed')
+
     def test_note_create_replay_reports_source_disappearing_before_read(self):
         path = (self.vault / 'notes/disappearing.md').resolve()
         path.write_bytes(b'Existing note\n')

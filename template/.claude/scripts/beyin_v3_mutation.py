@@ -650,6 +650,10 @@ def _apply(engine, mut):
     path = engine._path(source)
     if action in ('note_create', 'note_update'):
         path = source_path(engine, source)
+    elif action == 'task_create':
+        if not source.startswith('tasks/') or not source.endswith('.md'):
+            raise ValueError('task-create source must be a tasks/ Markdown path')
+        _unlinked_below(path, engine.root)
     if action in ('note_create', 'note_update', 'task_create') and path.is_file():
         try:
             parse(_present_bytes(path).decode('utf-8'))
