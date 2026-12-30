@@ -25,6 +25,7 @@ from beyin_v3 import (
     _status_word,
     _trusted_record,
     _link_keys,
+    _path_redirected,
     _scope_key,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
@@ -105,18 +106,6 @@ def _scan_error(_error):
     raise OSError('audit source scan failed') from None
 
 
-def _is_link_info(info) -> bool:
-    """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
-    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_reparse_tag', 0) or 0) & 0x20000000)
-
-
-def _is_link(path: Path) -> bool:
-    try:
-        return _is_link_info(os.lstat(path))
-    except OSError:
-        return False
-
-
 def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
     """(metadata, body) when a note may appear in the report, else None.
 
@@ -125,14 +114,14 @@ def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
     file (it is as private as its card), frontmatter the engine can parse, visibility public
     or internal (missing means internal) and a trusted record.
     """
-    if (_is_link(path) or sensitive_source(rel_path)
-            or any(_captured_files(parent) or _is_link(parent) for parent in path.parents[:rel_path.count('/')])):
+    if (path.is_symlink() or sensitive_source(rel_path)
+            or any(map(_captured_files, path.parents[:rel_path.count('/')]))):
         return None
     try:
         info = os.lstat(path)
         # Only a regular file is a note, as for sync and lint: opening a named pipe, device
         # or socket with a .md name would block the scan, so it is skipped like a non-note.
-        if _is_link_info(info) or not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
             return None
         text = path.read_bytes().decode('utf-8-sig')  # sync refuses a note in another encoding
         meta, body = _parse_note(text.replace('\r\n', '\n').replace('\r', '\n'))
@@ -409,7 +398,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
                    if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
                            or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
                            or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)
-                           or _is_link(root_path / d)
+                           or _path_redirected(root_path / d)  # os.walk enters a Windows junction
                            or os.path.lexists(root_path / d / '.git'))]  # a checkout, left out as sync does
 
         for f in files:

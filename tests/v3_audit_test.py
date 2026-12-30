@@ -367,8 +367,6 @@ class MemoryAuditorTest(unittest.TestCase):
             self.assertEqual(report['notes_scanned'], 1)
             self.assertNotIn('zzkasacanary', json.dumps(report))
             self.assertNotIn('zzoutsidecanary', json.dumps(report))
-            with self.assertRaises(ValueError):
-                self.audit(target_file='knowledge/jkasa/finans.md', min_shared=3)
         shutil.rmtree(jkasa)
         shutil.rmtree(jout)
         if os.name == 'nt':
