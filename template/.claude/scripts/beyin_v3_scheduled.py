@@ -297,6 +297,9 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             if notify:
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
+        elif record['status'] == 'needs_attention' and isinstance(notice.get('text'), str):
+            # Refresh the unsaid line without sending a new toast or resetting the weekly interval.
+            notice['text'] = message(record['status'], record['issues'], '(hatirlatma)' in notice['text'])
         if notice != waiting:
             if 'text' in notice or 'threads' in notice:
                 _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
@@ -351,9 +354,15 @@ def session_notice(state):
     path = Path(state) / NOTICE_FILE
     claimed = Path(state) / ('.scheduled-notice-' + str(os.getpid()) + '-' + str(time.monotonic_ns()))
     try:
-        if path.is_symlink():
+        lock = Path(state) / LOCK_FILE
+        if path.is_symlink() or not path.is_file() or lock.is_symlink():
             return ''
-        replace_file(path, claimed)
+        # A check may be updating the outstanding line. Leave it for the next opening
+        # instead of consuming a snapshot the writer can put back.
+        with lock.open('a+b') as handle:
+            if not _lock(handle):
+                return ''
+            replace_file(path, claimed)
     except OSError:
         return ''
     try:
