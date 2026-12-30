@@ -65,8 +65,8 @@ def receipt_learning(summary):
     kinds = set()
     summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
     for _, block in _markdown_text(summary):
-        # A label within a multi-line code span or comment is an example.
-        visible = _visible(block)[0] if '\n' in block and ('`' in block or '<' in block) else block
+        # A label within a multi-line code span, comment, link or image is an example.
+        visible = _visible(block)[0] if '\n' in block and any(mark in block for mark in ('`', '<', '](', '![')) else block
         for line, shown in zip(block.split('\n'), visible.split('\n')):
             match = _LEARNING_LABEL.match(shown)
             if not match:

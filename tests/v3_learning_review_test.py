@@ -29,6 +29,10 @@ class DeclarationTest(unittest.TestCase):
                         '> Learned: quoted example', '<!--\nDers: gizli\n-->', 'Öğrenilen:\n- Başlık',
                         'Örnek `a\nÖğrenilen: gizli\nb`', '<details>\nÖğrenilen: gizli\n</details>',
                         '---\nders: gizli\n---\nİş bitti.', '[a](x.md "\nÖğrenilen: `gizli`") burada',
+                        '[a](x.md "\nÖğrenilen: gizli") burada',
+                        '[a](x.md "Bitti. Öğrenilen: gizli") burada',
+                        '![alt](x.png "\nÖğrenilen: gizli") burada',
+                        '![alt\nÖğrenilen: gizli](x.png)',
                         '~~~\nDers: gizli\n~~~\nÖğrenilen: yok (rutin)',
                         'Öğrenilen: HİÇBİRİ', 'Öğrenilen: yok (rutin)', 'Machine learning: examples',
                         'Learned: <one sentence>', 'Öğrenilen: <tek cümle>'):
