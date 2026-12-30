@@ -698,6 +698,33 @@ class ReceiptViewSummaryTest(ReceiptIdentityFixture):
                 for path, content in originals.items():
                     self.assertEqual(path.read_bytes(), content)
 
+    def test_imported_receipt_keeps_excluded_and_unreadable_refs_private(self):
+        broken = '---\nvisibility: private\ninvalid: [\n---\nSynthetic source.\n'
+        for kind, ref in (('excluded', 'vendor/secret.md'), ('unreadable', 'notes/broken.md')):
+            with self.subTest(kind=kind):
+                self.open_vault(self.root / f'imported-{kind}')
+                target = self.vault / ref
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if kind == 'excluded':
+                    self.write('private', path=target)
+                    self.config.parent.mkdir(parents=True, exist_ok=True)
+                    self.config.write_text(json.dumps({'schema': 1, 'excluded_dirs': ['vendor']}), encoding='utf-8')
+                else:
+                    target.write_text(broken, encoding='utf-8')
+                # Ensure the device is already upgraded so the arriving receipt takes the imported path.
+                self.engine.sync()
+                event = dict(event_id=IDENT, refs=[OTHER, ref], summary=SUMMARY, harness='codex',
+                             session='synthetic', links=[LINK], created_at=datetime.now(timezone.utc).isoformat())
+                self.source.parent.mkdir(exist_ok=True)
+                self.source.write_text(projections.render_receipt(event), encoding='utf-8')
+                self.assertEqual(self.markers(), [])
+                self.engine.sync()
+                self.assertTrue(self.markers(), f'expected private marker for imported {kind} ref')
+                if kind == 'excluded':
+                    self.config.write_text(json.dumps({'schema': 1, 'excluded_dirs': []}), encoding='utf-8')
+                self.write('public', body='Replacement public note.', path=target)
+                self.sync_hidden()
+
 class SecondMachineReceiptTest(VaultCase):
     def setUp(self):
         super().setUp()

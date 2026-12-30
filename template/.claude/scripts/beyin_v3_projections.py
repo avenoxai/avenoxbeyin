@@ -274,27 +274,30 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
     refs = {ref for event in events for ref in _event_refs(event)}
     private = _past_private_refs(db, refs) if upgrade else {}
     _hidden_ref_sources(db, refs, private=private)
-    if upgrade:
-        # A note under an excluded directory has no row or history; the exclusion is the evidence.
+    imported_private = {}
+    if upgrade or imported:
+        # A note under an excluded directory or unreadable source has no row or history; that state is the evidence.
         from beyin_v3_index import dir_key, path_excluded
         excluded = _excluded_keys(db)
         unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
+        target = private if upgrade else imported_private
         for ref in refs:
             if dir_key(ref) in unreadable or path_excluded(ref, *excluded):
-                private.setdefault(ref, '-')
+                target.setdefault(ref, '-')
     events = [event for event in events if not external_work_reason(event)]
     # Imported legacy receipts may have bypassed the local submission guard.
     if upgrade or imported:
         private.update((ref, '-') for event in events for ref in _event_refs(event) if unindexed_receipt_note(ref))
     rows = []
-    for event in events if private else ():
+    for event in events if private or imported_private else ():
         digest = _digest(event['event_id'])
         # Never let a replacement publish an earlier owner’s receipt.
         original = json.loads(origins.get(digest) or '{}')
         for index, ref in enumerate(_event_refs(event)):
+            proof = private.get(ref) if ref in private else (imported_private.get(ref) if digest in imported else None)
             # On a new machine the original marker outranks the current occupant of the path.
-            if ref in private and not (digest in imported and (digest, index) in markers):
-                rows.append((digest, index, original.get(str(index), private[ref])))
+            if proof is not None and not (digest in imported and (digest, index) in markers):
+                rows.append((digest, index, original.get(str(index), proof)))
     db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
 
 
