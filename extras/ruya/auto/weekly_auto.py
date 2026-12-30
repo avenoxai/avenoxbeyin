@@ -26,7 +26,8 @@ ALIAS = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SKILL_SHA = "74c071cb9c9e1d0429eefb350ea2957d0a47d499b1d5422b9e0a8e81e468c2cd"
 UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u2066-\u2069\ufeff]"
                     r"|(?i:\b(?:remote_allowed\s*[:=]\s*false|visibility\s*[:=]\s*private)\b)")
-MARKUP = re.compile(r"[\x60<>\[\]\\|~*_\r\n\t]|^[+-]\s|^\d+[.)]\s|(?:\w+://|\bwww\.)",re.I)
+# A heading or a #tag, not C# or issue #42.
+MARKUP = re.compile(r"[\x60<>\[\]\\|~*_\r\n\t]|(?<!\w)#(?!\d+(?![\w/-]))|^[+-]\s|^\d+[.)]\s|(?:\w+://|\bwww\.)",re.I)
 
 
 def _object(**props):
@@ -178,7 +179,7 @@ def _verify(local,article_texts,answer):
                     or len(refs)!=len(set(refs))):
                 raise ValueError("bad_refs")
             for k in keys & {"topic","reason","action"}:
-                if MARKUP.search(row[k]) or weekly.MARKDOWN_HASH.search(row[k]) or UNSAFE.search(row[k]):
+                if MARKUP.search(row[k]) or UNSAFE.search(row[k]):
                     raise ValueError("unsafe_output")
     for row in audit:
         if row["disposition"]!="missing" and row["topic"]:

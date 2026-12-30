@@ -69,8 +69,7 @@ def _label(value, limit=120):
     if (weekly._mask(text) != text or re.search(r"[\[\]<>]|://|(?i:\b(?:www\.|"
             r"banka hesabı|maaş|hesap numarası|adresim|telefonum|kimlik numarası))", text)):
         return "ayrıntı gizli"
-    text = weekly.MARKDOWN_HASH.sub(" ", text)
-    safe = " ".join(re.sub(r"[^\w .,()'’%+?/#-]", " ", text).replace("_", " ").split())
+    safe = " ".join(re.sub(r"(?<!\w)#|[^\w .,()'’%+?/#-]", " ", text).replace("_", " ").split())
     return (safe[:limit] + "…" if len(safe) > limit else safe) or "ayrıntı gizli"
 
 
