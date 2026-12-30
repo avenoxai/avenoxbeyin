@@ -103,8 +103,10 @@ def _fact(metadata, field):
 
 
 def _writable(metadata):
+    kind = metadata.get('kind')
+    norm_kind = kind.strip().casefold() if isinstance(kind, str) else ''
     return (_trusted_record(metadata) and _status_allowed(metadata, None) and not metadata.get('generated') and
-            metadata.get('kind') not in ('task', 'receipt', 'receipt-index'))
+            norm_kind not in ('task', 'receipt', 'receipt-index'))
 
 
 def _eligible(home, source, page, path, scopes, *, check_remote=True):

@@ -239,7 +239,13 @@ class HomepageCreateTest(Applications):
         self.assertEqual(before, self.snapshot())
 
     def test_private_untrusted_generated_non_scalar_and_non_note(self):
-        for changes in [dict(kind='task'), dict(visibility='private'), dict(trust='untrusted'),
+        import beyin_v3_homepages as homepages
+        for kind in ('task', 'Task', ' task ', 'RECEIPT', ' receipt ', 'Receipt-Index'):
+            with self.subTest(writable_kind=kind):
+                self.assertFalse(homepages._writable({'kind': kind}))
+        for changes in [dict(kind='task'), dict(kind='Task'), dict(kind=' task '),
+                        dict(kind='RECEIPT'), dict(kind=' receipt '), dict(kind='Receipt-Index'),
+                        dict(visibility='private'), dict(trust='untrusted'),
                         dict(generated=True), dict(facts={'gorusme': ['X']})]:
             with self.subTest(changes):
                 metadata = dict(id='bad', kind='note', project='kariyer', facts=dict(gorusme='X'))
