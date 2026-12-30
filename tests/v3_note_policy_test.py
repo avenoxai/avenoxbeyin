@@ -511,6 +511,16 @@ class NoteRetryJournalTest(NoteFixture):
                                          ('Arşiv/old.md',)).fetchone())
         self.assertTrue(self.engine.note_edit(request)['idempotent'])
 
+    def test_stamped_conflict_copy_edits_and_replays_without_partial_write(self):
+        src = 'notes/plan (conflicted copy 2026-01-01).md'
+        self.write(src, b'old\n')
+        h = self.engine.note_read(src)['sha256']
+        request = dict(source=src, expected_sha256=h, edits=[dict(old='old', new='new')],
+                       idempotency_key='stamped-1')
+        self.assertEqual(self.engine.note_edit(request)['status'], 'written')
+        self.assertEqual((self.vault / src).read_bytes(), b'new\n')
+        self.assertTrue(self.engine.note_edit(request)['idempotent'])
+
     def test_journal_is_bounded_by_count_and_age(self):
         directory = self.vault / LOCAL_DIRECTORY / 'idempotency'
         with patch.object(beyin_v3_notes, 'IDEMPOTENCY_MAX_RECORDS', 3):

@@ -522,6 +522,9 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
+    from beyin_v3_source_paths import stamped_copy
+    if stamped_copy(Path(source).name):
+        return True
     import beyin_v3_sync
     # Yakala's file copies stay out of the index too. Older releases have no such rule (interrupted update).
     captured = getattr(beyin_v3_sync, '_captured_files', None)
