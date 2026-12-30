@@ -1210,9 +1210,15 @@ def _inbox_cards(folder, names=()):
 
 
 def _safe_inbox(vault, state=None):
-    relative = find_inbox(vault, state)
-    path = Path(vault)
-    for part in relative.split('/'):
+    base, target = Path(vault).absolute(), Path(inbox(vault, state)).absolute()
+    try:
+        parts = target.relative_to(base).parts
+    except ValueError:
+        return None
+    if not parts or '..' in parts:
+        return None
+    path = base
+    for part in parts:
         path = path / part
         try:
             if path.is_symlink() or (getattr(os.lstat(path), 'st_reparse_tag', 0) or 0) & 0x20000000 or \
@@ -1220,7 +1226,7 @@ def _safe_inbox(vault, state=None):
                 return None
         except OSError:
             return None
-    return path
+    return target
 
 
 def cards(vault, state=None, folder=None):
