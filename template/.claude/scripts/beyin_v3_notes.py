@@ -527,9 +527,11 @@ def _index_excluded(engine, source):
     captured = getattr(beyin_v3_sync, '_captured_files', None)
     if captured and any(captured(engine.root / parent) for parent in Path(source).parents[:-1]):
         return True
-    from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
+    from beyin_v3_index import applied_keys, exclusions as index_exclusions, path_excluded, root_applied_keys, root_keys
+    from beyin_v3_source_paths import EXCLUDED_DIRS
     excluded_keys, report = index_exclusions(engine.state, engine.root)
-    return path_excluded(source, excluded_keys, root_keys(report))
+    return path_excluded(source, applied_keys(excluded_keys, EXCLUDED_DIRS),
+                         root_applied_keys(root_keys(report), EXCLUDED_DIRS))
 
 
 def _idempotency_path(folder, key):

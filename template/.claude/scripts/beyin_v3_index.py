@@ -384,10 +384,13 @@ def archive_hint(sources, records=None, limit=5):
 
 
 def doctor(state, vault, sources=(), records=None):
+    from beyin_v3_source_paths import EXCLUDED_DIRS
     keys, root_dir_keys, report = _scope(state, vault, diagnostic=True)
-    active_sources = [source for source in sources if not path_excluded(source, keys, root_dir_keys)]
+    applied = applied_keys(keys, EXCLUDED_DIRS)
+    applied_root = root_applied_keys(root_dir_keys, EXCLUDED_DIRS)
+    active_sources = [source for source in sources if not path_excluded(source, applied, applied_root)]
     if records is not None:
-        records = (r for r in records if not path_excluded(_record_source(r), keys, root_dir_keys))
+        records = (r for r in records if not path_excluded(_record_source(r), applied, applied_root))
     for key, hint in [('vendored_hint', vendored_hint(active_sources)),
                       ('archive_hint', archive_hint(active_sources, records))]:
         if hint:

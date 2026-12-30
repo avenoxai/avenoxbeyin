@@ -143,6 +143,23 @@ class UserListTest(EngineFixture):
         self.assertEqual((result['index_exclusions']['excluded_dirs'], result['index_exclusions']['pruned']),
                          (['receipts', '.gizli'], 0))
         self.assertEqual(self.engine.excluded_dir_keys, frozenset())
+
+    def test_a_listed_built_in_name_keeps_note_edit_and_doctor_aligned_with_sync(self):
+        import beyin_v3_index
+        import beyin_v3_notes
+        folder = 'RECE\u0130PTS'
+        self.config({'excluded_dirs': ['receipts']})
+        src = folder + '/fis.md'
+        self.note(src, '---\nid: r1\n---\nhello\n', metadata=False)
+        self.note(folder + '/archive/old.md', 'old archive note\n', metadata=False)
+        self.note('notes/other.md', '---\nid: dup-id\n---\nother\n', metadata=False)
+        self.engine.sync()
+        self.assertFalse(beyin_v3_notes._index_excluded(self.engine, src))
+        with self.assertRaises((ValueError, beyin_v3_notes.NoteConflict)):
+            self.engine.note_edit({'source': src, 'expected_sha256': self.engine.note_read(src)['sha256'],
+                                   'edits': [{'old': 'id: r1', 'new': 'id: dup-id'}]})
+        doc = beyin_v3_index.doctor(self.state, self.vault, sources=[folder + '/archive/old.md'])
+        self.assertIn('archive_hint', doc)
     def test_built_in_and_hidden_names_are_harmless_and_receipts_keep_working(self):
         self.config({'excluded_dirs': ['node_modules', 'receipts', '.venv', 'target']})
         self.note('notes/kaynak.md', 'Nebula calibration receipt source.\n')
