@@ -7,11 +7,8 @@ const vm = require('node:vm');
 
 class Element {
   constructor(id) {
-    this.id = id;
-    this.children = [];
-    this.textContent = '';
-    this.events = new Map();
-    this.classList = { add() {} };
+    this.id = id; this.children = []; this.textContent = '';
+    this.events = new Map(); this.classList = { add() {} };
   }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children.filter(c => c != null && c !== false)); }
@@ -22,20 +19,12 @@ class Element {
 }
 
 const nodes = new Map();
-const get = id => {
-  if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
-  return nodes.get(id);
-};
-const window = {
-  location: { hash: '#gozden-gecir' },
-  addEventListener(name, handler) { this[name] = handler; },
-};
+const get = id => nodes.get(id) ?? nodes.set(id, new Element(id)).get(id);
+const window = { location: { hash: '#gozden-gecir' }, addEventListener(name, handler) { this[name] = handler; } };
 const document = {
   querySelector: () => ({ content: '1' }),
-  querySelectorAll: selector => selector === '.gorunum'
-    ? ['gorunum-gozden-gecir', 'gorunum-arama'].map(get) : [],
-  getElementById: get,
-  createElement: getTag => new Element(getTag),
+  querySelectorAll: s => s === '.gorunum' ? ['gorunum-gozden-gecir', 'gorunum-arama'].map(get) : [],
+  getElementById: get, createElement: tag => new Element(tag),
   addEventListener(name, handler) { this[name] = handler; },
 };
 const pending = [];
@@ -45,18 +34,13 @@ const fetch = url => url === './api/durum'
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout() {} });
 document.DOMContentLoaded();
 
-function navigate(hash) {
-  window.location.hash = hash;
-  window.hashchange();
-}
+function navigate(hash) { window.location.hash = hash; window.hashchange(); }
 function next(path) {
   const request = pending.shift();
   assert.equal(request && request.url, path);
   return request;
 }
-function respond(request, data) {
-  request.resolve({ ok: true, json: async () => data });
-}
+function respond(request, data) { request.resolve({ ok: true, json: async () => data }); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const route = './api/gozden-gecir';
 const inbox = get('gozden-inbox');

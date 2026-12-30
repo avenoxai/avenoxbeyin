@@ -68,6 +68,24 @@ def git_init(folder):
 
 
 class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._git_tmp = ScratchDirectory(ignore_cleanup_errors=True)
+        cls._git_template = git_init(Path(cls._git_tmp.name).resolve() / 'repo')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._git_tmp.cleanup()
+        super().tearDownClass()
+
+    def copy_git(self, folder):
+        if not getattr(Base, '_git_template', None):
+            Base._git_tmp = ScratchDirectory(ignore_cleanup_errors=True)
+            Base._git_template = git_init(Path(Base._git_tmp.name).resolve() / 'repo')
+        shutil.copytree(Base._git_template, folder)
+        return folder
+
     def setUp(self):
         self.root = Path(self.enterContext(ScratchDirectory(ignore_cleanup_errors=True))).resolve()
         self.home = self.root / 'home'
@@ -82,7 +100,7 @@ class Base(unittest.TestCase):
         self.vault, self.state = self.root / 'Beyin Kasası', self.root / 'state'
         self.vault.mkdir()
         self.code = self.root / 'kod'
-        self.app = git_init(self.code / 'Örnek app')
+        self.app = self.copy_git(self.code / 'Örnek app')
         (self.app / 'src' / 'iç').mkdir(parents=True)
         self.shown = []
 
@@ -117,7 +135,7 @@ class Base(unittest.TestCase):
 
     def replace_app(self):
         self.app.rename(self.app.with_name('eski'))
-        git_init(self.app)
+        self.copy_git(self.app)
 
 
 class FixtureTest(unittest.TestCase):
@@ -150,7 +168,7 @@ class ResolverTest(Base):
 
     def test_a_checkout_of_its_own_inside_the_project_is_not_linked(self):
         # A submodule or a clone inside the project is another project: it inherits nothing.
-        vendor = git_init(self.app / 'vendor' / 'lib')
+        vendor = self.copy_git(self.app / 'vendor' / 'lib')
         (vendor / 'src').mkdir()
         worktree = self.app / 'wt'
         worktree.mkdir()
@@ -175,7 +193,7 @@ class ResolverTest(Base):
         self.assertEqual(kapi.read_links(self.state), links)
         own = self.entry(sibling, 'kendi')
         self.assertEqual(kapi.match(sibling / 'src', [*links, own]), (own, 'linked'))
-        self.assertIsNone(kapi.match(git_init(sibling / 'vendor'), links)[0])
+        self.assertIsNone(kapi.match(self.copy_git(sibling / 'vendor'), links)[0])
 
     def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
         self.link(self.app)
@@ -246,7 +264,7 @@ class ResolverTest(Base):
         subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])],
                        check=True, capture_output=True, env=inherited_env())
         cases['clone worktree'] = self.worktree(self.root / 'klon ağacı', cases['clone'])
-        cases['other'] = git_init(self.root / 'başka')
+        cases['other'] = self.copy_git(self.root / 'başka')
         # A submodule's git folder is under the linked .git too, but it is another repository.
         module = self.app / '.git' / 'modules' / 'lib'
         module.mkdir(parents=True)
@@ -395,7 +413,7 @@ class ResolverTest(Base):
         self.assertEqual(path.read_text(encoding='utf-8'), text)
 
     def test_concurrent_writers_lose_no_link(self):
-        folders = [git_init(self.code / ('p' + str(i))) for i in range(8)]
+        folders = [self.copy_git(self.code / ('p' + str(i))) for i in range(8)]
 
         def add(folder):
             entry = self.entry(folder, folder.name)
@@ -408,7 +426,7 @@ class ResolverTest(Base):
 class InstalledBase(Base):
     def setUp(self):
         super().setUp()
-        result = install(self.vault, self.state, self.env)
+        result = install_here(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def cli(self, *arguments, code=0, cwd=None, vault=None, env=None, payload=None, process=False):
@@ -458,13 +476,13 @@ class LinkTest(InstalledBase):
                 self.vault = repo / 'Beyin'
                 self.vault.mkdir(parents=True)
                 self.state = self.root / (repo.name + '-state')
-                git_init(repo)
+                shutil.copytree(self._git_template / '.git', repo / '.git')
                 (repo / 'src').mkdir()
                 self.assert_refused(repo / 'src', 'refused')
                 self.assertFalse((self.state / kapi.REGISTRY).exists())
 
     def test_a_dotfiles_checkout_in_home_never_widens_the_link(self):
-        git_init(self.home)
+        shutil.copytree(self._git_template / '.git', self.home / '.git')
         job = self.home / 'iş'
         job.mkdir()
         self.assertEqual(self.link(job)['root'], str(job))
@@ -498,7 +516,7 @@ class LinkTest(InstalledBase):
         self.assertEqual(kapi.read_links(self.state), [])
 
     def test_two_folders_with_one_name_become_two_projects(self):  # KR1 #12
-        twin = git_init(self.root / 'müşteri b' / 'Örnek app')
+        twin = self.copy_git(self.root / 'müşteri b' / 'Örnek app')
         self.link(self.app)
         self.assertEqual(self.link(twin)['project'], 'Örnek app 2')
         # Turkish dotted and dotless i fold together, so İZMİR and izmir are one name.
@@ -510,7 +528,7 @@ class LinkTest(InstalledBase):
 
     def test_refusing_a_repository_inside_a_linked_folder_does_not_claim_it_is_served(self):
         parent = self.root / 'müşteri'
-        repo = git_init(parent / 'site')
+        repo = self.copy_git(parent / 'site')
         self.link(parent)
         text = self.assert_refused(repo, 'nested')
         self.assertIn('ayrı bir git deposu', text)
@@ -558,7 +576,7 @@ class LinkTest(InstalledBase):
                 if unlinked:
                     kapi.unlink(self.state, self.app)
                 self.app.rename(self.root / f'eski-{unlinked}')
-                git_init(self.app)
+                self.copy_git(self.app)
                 self.assertEqual(self.link(self.app)['status'], 'linked')
                 self.assertEqual('daha önce başka bir klasöre bağlıydı' in self.shown[-1], not unlinked)
                 link, = kapi.read_links(self.state)
@@ -582,7 +600,7 @@ class LinkTest(InstalledBase):
         # Finder stores ğ as g and a combining mark; the mark was dropped and the project got another name.
         for typed in ('Ödeme Çizgisi', 'İğne Şube', 'ığüşöç'):
             finder = unicodedata.normalize('NFD', typed)
-            folder = git_init(self.root / 'finder' / finder)
+            folder = self.copy_git(self.root / 'finder' / finder)
             with self.subTest(typed=typed):
                 self.assertEqual(ascii(self.link(folder)['project']), ascii(typed))
                 self.assertIn('proje adı: ' + typed + '\n', self.shown[-1])
@@ -1364,7 +1382,7 @@ class BridgeKapiTest(InstalledBase):
         self.cli(*explicit)
         moved = self.root / 'taşınan state'
         shutil.copytree(self.state, moved)
-        done = install(self.vault, moved, self.env)
+        done = install_here(self.vault, moved, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         stale = json.loads(self.cli('doctor', '--json').stdout)['global_bridge_paths']['stale']
         self.assertEqual({(row['harness'], row['reason']) for row in stale},
@@ -1378,7 +1396,7 @@ class BridgeKapiTest(InstalledBase):
         # An uninstall before that repair leaves no hook behind either.
         again = self.root / 'yine taşınan state'
         shutil.copytree(moved, again)
-        self.assertEqual(install(self.vault, again, self.env).returncode, 0)
+        self.assertEqual(install_here(self.vault, again, self.env).returncode, 0)
         self.cli('kapi', 'kaldir')
         self.assertEqual(bridge_commands(bridge.global_hook_path('claude')), [])
 
@@ -1467,6 +1485,11 @@ class WindowProviderTest(unittest.TestCase):
 
 
 class UpdateNoticeTest(InstalledBase):
+    def setUp(self):
+        Base.setUp(self)
+        result = install(self.vault, self.state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_an_unevaluable_bridge_condition_leaves_the_update_successful(self):  # KR1 #13
         import beyin_v3_update as updater
         steps = [{'id': 'kopru', 'text': 'Köprü notu', 'condition': 'bridge_installed'},
@@ -1491,6 +1514,54 @@ class RealWindowTest(unittest.TestCase):
     def test_the_real_window_answers(self):
         # Click "Vazgeç": the answer must be "no". Nothing is linked by this test.
         self.assertEqual(kapi.ask_window('Test penceresi: lütfen Vazgeç düğmesine bas.\nHiçbir şey bağlanmaz.'), 'no')
+
+
+class KapiTargetTildeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(ScratchDirectory(ignore_cleanup_errors=True))).resolve()
+        self.home = self.root / 'home'
+        self.cwd = self.root / 'workdir'
+        self.vault = self.root / 'Beyin Vault'
+        self.state = self.root / 'state'
+        self.project = self.home / 'proje-tilde'
+        for folder in (self.home, self.cwd, self.vault, self.state, self.project):
+            folder.mkdir(parents=True)
+        self.enterContext(clean_environ(HOME=str(self.home), USERPROFILE=str(self.home), BEYIN_V3_NO_SPAWN='1'))
+        for key in CLIENT_ENV:
+            os.environ.pop(key, None)
+        has_git, above = kapi._has_git, self.root.parents
+        self.enterContext(patch.object(kapi, '_has_git', lambda path: Path(path) not in above and has_git(path)))
+
+        real_link = kapi.link
+        self.enterContext(patch.object(kapi, 'link', lambda *given: real_link(*given, confirm=lambda _text: 'yes')))
+        self.enterContext(contextlib.chdir(self.cwd))
+
+    def run_cli(self, *argv, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(kapi.main([*argv, '--json'], self.vault, self.state), code, err.getvalue())
+        self.assertFalse((self.cwd / '~').exists())
+        return json.loads(out.getvalue())
+
+    def test_link_status_context_and_unlink_expand_tilde_target(self):
+        root = os.path.realpath(self.project)
+        self.assertEqual(self.run_cli('bagla', '~/proje-tilde')['root'], root)
+        self.assertEqual(self.run_cli('durum', '~/proje-tilde')['here']['root'], root)
+        self.assertEqual(self.run_cli('kapi', 'baglam', '~/proje-tilde')['project'], 'proje-tilde')
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['status'], 'unlinked')
+
+        self.run_cli('bagla', '~/proje-tilde')
+        self.project.rmdir()
+        self.assertEqual(self.run_cli('ayir', '~/proje-tilde')['root'], root)
+
+    def test_negative_controls_missing_and_home_refused(self):
+        missing = self.run_cli('bagla', '~/olmayan-proje', code=1)
+        self.assertEqual(missing['error'], 'missing')
+        self.assertIn(os.path.realpath(self.home / 'olmayan-proje'), missing['message'])
+        self.assertEqual(self.run_cli('bagla', '~', code=1)['error'], 'refused')
+
+    def test_without_a_folder_the_current_one_is_used(self):
+        self.assertEqual(self.run_cli('bagla')['root'], os.path.realpath(self.cwd))
 
 
 if __name__ == '__main__':
