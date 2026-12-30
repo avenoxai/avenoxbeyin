@@ -1530,7 +1530,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         return result.stderr
 
     def test_a_broken_local_file_is_named_with_its_reason(self):
-        deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+        deep = b'{"a":' * 200_000 + b"1" + b"}" * 200_000
         cases = ((b"", "boş"), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)"),
                  ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"), (deep, "geçerli JSON değil, çok derin iç içe"),
                  (None, "bir dosya değil, klasör"))
@@ -1557,7 +1557,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
     def test_a_too_deep_record_stops_instead_of_being_overwritten_as_empty(self):
         self.real = True  # the depth a process of its own can read
         self.line("bir")
-        deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+        deep = '{"a":' * 200_000 + "1" + "}" * 200_000
         for name, args in (("hivemind-okundu.json", ("oku",)), ("hivemind-nobet.json", ("servis", "--calis", "--bir-kez")),
                            ("hivemind-nobet.json", ("durum",))):
             with self.subTest(name=name, args=args):
