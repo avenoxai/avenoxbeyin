@@ -2623,42 +2623,40 @@ def _best_span(hits, width, *, snippet=False):
     return span
 
 
-def _case_hits(text, query, weight):
-    """Where a note with several file numbers names the one asked for. Each hit outweighs `weight` other words."""
-    number = r"(?<![\w/])((?:19|20)\d\d) ?[/_-] ?([1-9]\d{1,9})(?![\w/]|-\d)"
-    asked = {match.groups() for match in re.finditer(number, query)}
-    found = [(*match.span(), match.groups()) for match in re.finditer(number, text)] if len(asked) == 1 else []
-    several = len({case for _, _, case in found}) > 1
-    return [(start, end, tuple(range(weight + 1))) for start, end, case in found if several and case in asked]
+def _asked(query, record):
+    """[what was asked of this note, (start, end) of the passages that the search found in it, the best one first]"""
+    query = query[record["id"]] if isinstance(query, dict) else query
+    return list(query) if isinstance(query, tuple) else [query]
 
 
-def _locate_matching_passage(text, query, project=None, reach=0):
-    """Best block and the center to keep when even that block needs clipping."""
+def _locate_matching_passage(text, query, project=None, reach=0, near=None):
+    """Best block, of the passage `near` if there is one, and the center to keep when even that block needs clipping."""
     if not query or not isinstance(query, str) or not text:
         return None
     try:
         from beyin_v3_passage import split_blocks
         ignored = STOPWORDS | _tokens(project or '')
-        terms = _tokens(query) - ignored
+        words = lambda value: _tokens(value).union(re.findall(r"\b\w+(?:[-./]\w+)+", _fold(value)))  # AB42.1 is one word more
+        terms = words(query) - ignored
         terms = _strict_terms(terms) or terms
         if not terms:
             return None
         blocks = split_blocks(text)
+        if near:
+            blocks = [(head, max(start, near[0]), min(end, near[1])) for head, start, end in blocks if start < near[1] and near[0] < end]
         if not blocks:
             return None
         vocabulary = _tokens(text)
         roots = _query_roots(terms, lambda token: int(token in vocabulary), ignored)
 
         def overlap(value):
-            tokens = _tokens(value)
+            tokens = words(value)
             return sum(term in tokens or roots.get(term) in tokens for term in terms)
 
         best_score = 0
         best_span = None
-        cases = _case_hits(text, query, len(terms))
         for head, start, end in blocks:
             score = overlap(head + ' ' + text[start:end] if head else text[start:end])
-            score += (len(terms) + 1) * any(start <= case[0] < end for case in cases)
             if score > best_score:
                 best_score = score
                 best_span = (start, end)
@@ -2667,8 +2665,7 @@ def _locate_matching_passage(text, query, project=None, reach=0):
             wanted = terms | set(roots.values())
             found = [(start + word.start(), start + word.end(), matched)
                      for word in re.finditer(r'\S+', text[start:end])
-                     if (matched := _tokens(word.group()) & wanted)]
-            found = sorted(found + [case for case in cases if start <= case[0] < end], key=lambda hit: hit[0])
+                     if (matched := words(word.group()) & wanted)]
             span = _best_span(found, max(reach, MIN_CONTEXT_TEXT // 2))
             return start, end, sum(span or best_span) // 2
     except Exception:
@@ -2676,10 +2673,14 @@ def _locate_matching_passage(text, query, project=None, reach=0):
     return None
 
 
-def _clip_window(text, span, remaining):
-    """Return source offsets for a contiguous window within the JSON allowance."""
+def _clip_to(record, citation, room, query=None, project=None, near=()):
+    """Fit a prefix or a window around the best match, and the second one beside it where there is room."""
+    text = record["text"]
+    clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
+    remaining = room - len(_json(clipped)) - len(_json(citation))
+    span = _locate_matching_passage(text, query, project, remaining * 9 // 10, *near[:1])
     low, high = 0, min(len(text), remaining)
-    best = (0, 0)
+    best = ""  # Admission reserved at least the marker and the minimum excerpt.
     while low <= high:
         length = (low + high) // 2
         start = 0
@@ -2693,29 +2694,13 @@ def _clip_window(text, span, remaining):
         window = text[start:start + length]
         # The two quotes and the truncation marker are already in clipped.
         if len(_json(window)) - 2 <= remaining:
-            best, low = (start, start + length), length + 1
+            best, low = window, length + 1
         else:
             high = length - 1
-    return best
-
-
-def _clip_to(record, citation, room, query=None, project=None, ranked=None):
-    """Keep the local match and, when space allows, a distant passage that ranked the note."""
-    text = record["text"]
-    clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
-    remaining = room - len(_json(clipped)) - len(_json(citation))
-    span = _locate_matching_passage(text, query, project, reach=remaining * 9 // 10)
-    start, end = _clip_window(text, span, remaining)
-    best = text[start:end]
-    if ranked and span and (ranked[1] <= start or end <= ranked[0]):
-        from beyin_v3_evidence import render_spans
-        # Reserve the ranked passage and the escaped gap without displacing the local block.
-        extra = text[slice(*ranked)]
-        available = remaining - (len(_json(extra + "\n\n[…]\n\n")) - 2)
-        if extra.strip() and extra not in best and available >= TOP_CONTEXT_TEXT:
-            left, right = _clip_window(text, span, available)
-            if right - left >= TOP_CONTEXT_TEXT and left <= span[0] and span[1] <= right:
-                best, _ = render_spans(record, [("", left, right), ("", *ranked)])
+    second = text[slice(*near[1])].strip() if near[1:] and _locate_matching_passage(text, query, project, near=near[1]) else ""
+    if second not in best and (less := remaining - len(_json("\n\n[…]\n\n" + second)) + 2) >= TOP_CONTEXT_TEXT:
+        best = _clip_to(record, citation, room - remaining + less, query, project, near[:1])["text"].removesuffix(CONTEXT_MARKER)
+        best = "\n\n[…]\n\n".join((best, second) if near[0] < near[1] else (second, best))
     clipped["text"] = best + CONTEXT_MARKER
     return clipped
 
@@ -2778,7 +2763,7 @@ def _list_title(record):
     return ""
 
 
-def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
+def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, near=()):
     """Return (snippet, truncated) centered on the densest matched query span, bounded to max_chars."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
@@ -2793,7 +2778,7 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
         roots = _query_roots(match_terms, lambda token: int(token in vocab), ignored)
         match_stems = match_terms | set(roots.values())
         hits = []
-        for match in _SNIPPET_TOKEN.finditer(text):
+        for match in _SNIPPET_TOKEN.finditer(text, *near):
             folded = _fold(match.group())
             parts = re.findall(r"[a-z0-9]+", folded)
             before = len(hits)
@@ -2806,7 +2791,6 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None):
                     stem = _stem(joined)
                     if stem in match_stems:
                         hits.append((match.start(), match.end(), (stem,)))
-        hits = sorted(hits + _case_hits(text, query, len(match_stems)), key=lambda hit: hit[0])
         best_span = _best_span(hits, inner, snippet=True)
     if best_span is None:
         win_start = 0
@@ -2862,8 +2846,8 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
-        wording = query[record["id"]] if isinstance(query, dict) else query
-        snippet, snippet_clipped = _list_snippet(raw_text, query=wording, max_chars=snippet_chars, project=project)
+        wording, *found = _asked(query, record)
+        snippet, snippet_clipped = _list_snippet(raw_text, wording, snippet_chars, project, *found[:1])
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0
@@ -2903,7 +2887,7 @@ def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query
 
 
 def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None, project=None,
-                 share="top", scores=None, list_mode=False, ranked=None):
+                 share="top", scores=None, list_mode=False):
     """Reserve each admitted note's minimum excerpt, including metadata and citation.
     Top protects a larger first excerpt and spends the rest in rank order. Balanced
     divides the surplus evenly unless one result dominates or the excerpts are too short.
@@ -2941,9 +2925,9 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
     if share == "balanced":
         if scores is not None and len(admitted) >= 2:
             first, second = admitted[:2]
-            same_query = not isinstance(query, dict) or query[first.record["id"]] == query[second.record["id"]]
+            same_query = _asked(query, first.record)[0] == _asked(query, second.record)[0]
             if same_query and _dominant_top_score(first.score, second.score):
-                return pack_context(records, limit, budget_chars, stale_count, query, project, ranked=ranked)
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
         even, remainder = _fair_share((item.full - item.room for item in admitted), spare)
         for item in admitted:
             item.room += even
@@ -2955,7 +2939,7 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             # Below that, a narrow budget or a wide --limit cuts every source to a stub and the best
             # one loses the window top mode keeps for it, so balanced behaves as top instead.
             if item.room < item.full and item.room < _clipped_size(item, BALANCED_MIN_TEXT):
-                return pack_context(records, limit, budget_chars, stale_count, query, project, ranked=ranked)
+                return pack_context(records, limit, budget_chars, stale_count, query, project)
     else:
         for item in admitted:
             extra = min(spare, item.full - item.room)
@@ -2968,9 +2952,8 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
         room = item.room + carry
         record, citation, size = item.record, item.citation, item.full
         if size > room:
-            wording = query[record["id"]] if isinstance(query, dict) else query
-            record = _clip_to(record, citation, room, query=wording, project=project,
-                              ranked=ranked.get(record["id"]) if ranked else None)
+            wording, *found = _asked(query, record)
+            record = _clip_to(record, citation, room, wording, project, found)
             size = len(_json(record)) + len(_json(citation))
         carry = room - size
         selected.append(record)

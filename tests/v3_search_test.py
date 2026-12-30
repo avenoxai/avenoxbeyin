@@ -67,7 +67,8 @@ class SearchTest(unittest.TestCase):
 
         narrow = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=1600)
         self.assertLessEqual(narrow["used_chars"], 1600)
-        self.assertIn("Orchid verified a document.", narrow["records"][0]["text"])
+        # One window only: around the passage with the rarer word, which is why the note was found.
+        self.assertIn("Orchid adapter pending.", narrow["records"][0]["text"])
         self.assertNotIn("[…]", narrow["records"][0]["text"])
 
     def ids(self, query, strict=True, **options):
