@@ -453,8 +453,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
             text = current.decode("utf-8-sig")
-            config = managed.toml_loads(text)  # None: broken, so only the line itself can be asked for
-            return managed.hooks_already_on(config) if config is not None else bool(
+            config = managed.toml_loads(text) or {}  # empty when broken: then only the line itself can be asked for
+            return managed.hooks_already_on(config) if "features" in config else bool(
                 re.search(r"(?m)^hooks\s*=\s*true\s*$", text) or managed.DOTTED_HOOKS_ON.search(text))
         if name in (*HOOK_SETTINGS, ".agents/hooks.json"):
             def owned(raw):
