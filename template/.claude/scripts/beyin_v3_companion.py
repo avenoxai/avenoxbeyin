@@ -94,7 +94,7 @@ def directory(vault, *, strict=False):
         return {'dir': stat.S_ISDIR, 'file': stat.S_ISREG, 'symlink': stat.S_ISLNK}[kind](mode)
 
     def is_named(path):
-        return path.name == DEFAULT_DIRECTORY or path.name.casefold().endswith(('companion', 'echo'))
+        return path.name == DEFAULT_DIRECTORY or fold(path.name).endswith(('companion', 'echo'))
 
     vault = Path(vault).resolve()
     named, candidates, unreadable = [], [], []
@@ -103,7 +103,7 @@ def directory(vault, *, strict=False):
             break  # the others do not count now, and one that cannot be read must not stop the opening
         try:
             if (path.name.startswith('.') or is_type(path, 'symlink') or not is_type(path, 'dir') or
-                    re.search(r'(?i)(archive|arşiv|arsiv)', path.name)):
+                    re.search(r'(archive|arsiv)', fold(path.name))):
                 continue
             if is_named(path):
                 named.append(path)
