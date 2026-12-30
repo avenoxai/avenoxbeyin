@@ -5,9 +5,14 @@ import re
 import unicodedata
 
 
+def topic_words(text):
+    text = text.casefold().replace('\u0307','').replace('ı','i')
+    # As in weekly._topic, C++20 and C++ 20 are one subject, distinct from C and C#.
+    return ' '.join(re.findall(r'c(?:\+\+|#)(?![^\W\d_])|[^\W_]+',text))
+
+
 def phrase(text):
-    text = unicodedata.normalize('NFKC',text).casefold().replace('\u0307','').replace('ı','i')
-    return ' '.join(re.findall(r'[^\W_]+',text))
+    return topic_words(unicodedata.normalize('NFKC',text))
 
 
 def digest(value):
