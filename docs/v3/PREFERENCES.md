@@ -523,7 +523,7 @@ Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başk
 
 **Öğrenim satırı.** Receipt özetinde kalıcı ders ayrı satıra yazılır: `Öğrenilen: <tek cümle>` (`Ders:`, `Learned:` ve `Kalıcı öğrenim:` de olur). Ders yoksa gerekçesiyle: `Öğrenilen: yok (rutin kontrol)`. Özet tek satırsa, biten bir cümleden sonra gelen etiket de okunur (`Yedek alındı. Öğrenilen: ...`); `Ders:` hep kendi satırını ister.
 
-- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter.
+- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter. Ders bir `Kurallar.md`'ye yazıldıysa ve receipt o dosyayı gösteriyorsa hatırlatmaz.
 - Gerekçesiz `Öğrenilen: yok` bir kez sorgulanır.
 - Hazır olmayan ders `learn --candidate` ile bekletilebilir; bu dönemde eklenen aday iki hatırlatmayı da karşılar ([öğrenim adayları](RUNTIME.md#öğrenim-adayları)).
 

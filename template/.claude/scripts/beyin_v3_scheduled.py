@@ -277,7 +277,7 @@ def run(vault, state, cli, notify=False, now=None, display=None):
         if record['status'] != 'error':
             record['threads'] = thread_counts(vault, state, started)
             counts = known_thread_counts(record['threads'])
-            if counts and not counts['stale']:
+            if record['threads']['status'] == 'off' or counts and not counts['stale']:
                 notice.pop('threads', None)  # an unsaid reminder that no longer holds
             elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
                 notice['threads'] = thread_message(counts)
@@ -297,6 +297,8 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             if notify:
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
+        elif 'text' in notice and record['status'] == 'needs_attention':
+            notice['text'] = message(record['status'], record['issues'])  # the unsaid line names what is left
         if notice != waiting:
             if 'text' in notice or 'threads' in notice:
                 _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))

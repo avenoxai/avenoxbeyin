@@ -447,8 +447,9 @@ def _heading_title(lines, level=6):
 def _bullet_topics(lines):
     topics = []
     for line in lines:
-        bullet = re.match(r'(?:[-*+]|\d+[.)])[ \t]+(.+)$', line)
-        if bullet:
+        if re.fullmatch(r'([-*_])(?:[ \t]*\1){2,}[ \t]*', line):
+            topics.append(('', []))  # a divider ends the list: a date below it belongs to no topic
+        elif bullet := re.match(r'(?:[-*+]|\d+[.)])[ \t]+(.+)$', line):
             title = re.sub(r'^\[[ \t]*\][ \t]*', '', bullet[1].strip())
             title = re.sub(r'^\*\*(.*?)\*\*(.*)$', r'\1\2', title)
             # Completed and cancelled items also swallow their continuation lines.

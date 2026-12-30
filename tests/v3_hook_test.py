@@ -1137,6 +1137,27 @@ class HookInstallerTest(unittest.TestCase):
                     self.assertEqual(self.lifecycle('Stop', name), {})
                     os.utime(note, (0, 0))  # keep the folder scan of the next case honest
 
+    def test_a_lesson_kept_as_a_rule_needs_no_second_note(self):
+        # #4217: the guide sends a rule to Kurallar.md; Stop asked for a note under knowledge/ as well.
+        engine = self.seed()
+        for index, folder in enumerate(('🔮 850-Companion', '🏰 300-Projects/ornek')):
+            for case, silent in (('opens', True), ('later', True), ('not-shown', False), ('old', False)):
+                with self.subTest(folder=folder, case=case):
+                    name = f'rule-{index}-{case}'
+                    note = self.vault / folder / 'Kurallar.md'
+                    note.parent.mkdir(parents=True, exist_ok=True)
+                    if case != 'opens':
+                        self.lifecycle('PostToolUse', name, tool_input={'file_path': str(self.vault / 'notes/task.md')})
+                    note.write_text('# Kurallar\n- WAL en az 5 sn.\n', encoding='utf-8')
+                    if case == 'opens':
+                        self.lifecycle('PostToolUse', name, tool_input={'file_path': str(note)})
+                    if case == 'old':
+                        os.utime(note, (0, 0))
+                    refs = ['notes/task.md'] + [note.relative_to(self.vault).as_posix()] * (case != 'not-shown')
+                    engine.receipt(name, 'Bitti.\nÖğrenilen: WAL en az 5 sn.', refs, 'claude', session=session_key(name))
+                    stop = self.lifecycle('Stop', name)
+                    self.assertEqual(stop, {}) if silent else self.assertIn('Learnings were reported', stop['reason'])
+
     def test_stop_receipt_reminder_passes_without_edits(self):
         self.assertEqual(self.lifecycle('Stop', 'no-edits'), {})
         # The global bridge (--metadata-only) keeps no reminder state.

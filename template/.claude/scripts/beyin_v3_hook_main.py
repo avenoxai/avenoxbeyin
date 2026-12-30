@@ -659,16 +659,18 @@ def _has_knowledge_update(vault, receipt, since):
             continue
         with suppress(ValueError, OSError):
             rel = ref.strip().replace('\\', '/')
-            if not is_distilled_note(rel):
+            rules = rel.rpartition('/')[2] == 'Kurallar.md'  # a lesson kept as a rule needs no second note (#4217)
+            if not rules and not is_distilled_note(rel):
                 continue
             lexical = root / rel
             if lexical.is_symlink():
                 continue
             path = lexical.resolve()
             resolved_rel = path.relative_to(root).as_posix()
-            if not path.is_file() or not is_distillation(root, resolved_rel):
+            if not path.is_file() or not rules and not is_distillation(root, resolved_rel):
                 continue
-            if path.stat().st_mtime >= since - _FS_MTIME_TICK:
+            # The edit that opens the window is older than it; for a note under knowledge/ the marker says so.
+            if path.stat().st_mtime >= since - (60 if rules else _FS_MTIME_TICK):
                 return True
     return False
 

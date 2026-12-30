@@ -45,10 +45,10 @@ _NEXT_LINE = (
 # Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
-# A list item at the margin that is not done and opens with neither a date nor a bold label.
+# A list item at the margin that is not done and opens with neither a bold label nor, without an open box, a date.
 _FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
-_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)'
-               r'|\W*(?:\d{4}-\d\d-|\d\d?[./](?:(?:19|20)?\d\d(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)|(?!\[ \])\W*(?:\d{4}-\d\d-'
+               r'|\d\d?[./](?:(?:(?:19|20)\d\d|0[1-9]|1[0-2])(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
                r'(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
@@ -374,8 +374,10 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         lines = body_text.splitlines()
         # An indented code example is not task metadata; triage reads it the same way.
         said = [match for line in _unfenced_thread_lines(lines)
-                if (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(\S.*)', line))]
-        if any(match[1].lower() == 'status' and _status_word({'status': match[2]}) in closed_statuses for match in said):
+                if (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line))]
+        # The last one counts: a reopened task keeps the older `Status: done` in its log.
+        states = [match[2] for match in said if match[1].lower() == 'status' and match[2]]
+        if states and _status_word({'status': states[-1]}) in closed_statuses:
             continue
         # `Durum:` also opens a sentence or a section, and a reopened task may keep its old line.
         # The month of `(24 Aralık 2026)` is no second word.
@@ -576,8 +578,8 @@ def _format_session_line(session: dict, *, multi_day: bool) -> str:
         summary_text = 'Kaynakları doğrulanamayan oturum özeti gizlendi'
     else:
         summary_text = '; '.join(session['summaries'])
-        if session['withheld_count']:
-            summary_text += '; ayrıca bir kayıt gizlendi'
+        if withheld := session['withheld_count']:
+            summary_text += f'; ayrıca {"bir" if withheld == 1 else withheld} kayıt gizlendi'
 
     evidence_parts = []
     refs = session['refs']

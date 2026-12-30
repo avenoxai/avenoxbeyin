@@ -238,12 +238,12 @@ def _open_state(path, new):
 def open_private_new(path):
     """fd of a new file that only this user can open; FileExistsError when the path exists; ValueError
     (and no file left) where the platform cannot prove it."""
+    there = os.path.lexists(path)
     try:
         fd, state = _open_state(path, new=True)
-    except FileExistsError:
-        raise
-    except BaseException:
-        remove_file(path)  # created by this call, then its check failed
+    except BaseException as exc:
+        if not there and not isinstance(exc, FileExistsError):
+            remove_file(path)  # created by this call, then its check failed
         raise
     if state != PRIVATE:
         os.close(fd)
