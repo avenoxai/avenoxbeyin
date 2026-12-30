@@ -137,6 +137,47 @@ class CheckpointTest(CheckpointFixture):
         patterns.unlink()
         self.assertEqual(session_goal(self.sync.store, 'claude', key), f'Ship {custom} safely')
 
+    def test_relabelling_replaces_only_a_generated_goal_block(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        key = 'b' * 24
+        goal_setting(self.state, 'on')
+        session_goal(self.sync.store, 'claude', key, 'Bahçeyi ölç')
+        body = 'Hedef tamamlandı mı? Hedef dışında neye dokunuldu?\nKalan iş: Alanı hesapla.'
+        for i, source in enumerate(('notes/A.md', 'notes/B.md')):
+            card = {'label': 'İş ' + str(i), 'include_goal': True}
+            if not i:
+                card['body'] = body
+            with patch('beyin_v3_checkpoint.touched', return_value={'notes': [{'source': 'Bahçeyi.md'}, {'source': source}]}):
+                self.save({'card': card}, 'claude', key)
+        self.assertEqual(self.card_text().count('Oturum hedefi: Bahçeyi ölç'), 1)
+        self.assertNotIn('notes/A.md', self.card_text())
+        self.assertIn('notes/B.md', self.card_text())
+        self.assertIn(body, self.card_text())
+
+    def test_generated_goal_keeps_headings_inside_the_card(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        key = 'c' * 24
+        goal_setting(self.state, 'on')
+        session_goal(self.sync.store, 'claude', key, 'Bahçeyi ölç')
+        observations = {'notes': [{'source': 'Bahçeyi.md'}, {'source': 'notes/plan\n## Bölüm\nrev.md'}]}
+        with patch('beyin_v3_checkpoint.touched', return_value=observations):
+            self.save({'card': {'label': 'Proje', 'include_goal': True, 'body': 'Kalan iş'}}, 'claude', key)
+        self.assertNotIn('\n## Bölüm\n', self.card_text())
+        self.assertIn('### Bölüm', self.card_text())
+        self.assertIn('Kalan iş', self.card_text())
+
+    def test_adding_the_goal_while_relabelling_a_card_keeps_its_body(self):
+        from beyin_v3_checkpoint import goal_setting, session_goal
+        key = 'a' * 24
+        goal_setting(self.state, 'on')
+        session_goal(self.sync.store, 'claude', key, 'Sergiyi hazırla')
+        body = 'Açık iş: Işıkları ayarla.'
+        self.save({'card': {'label': 'İlk', 'body': body}}, 'claude', key)
+        for name in ('Son', 'Takip'):
+            self.save({'card': {'label': name, 'include_goal': True}}, 'claude', key)
+            self.assertEqual(self.card_text().count(body), 1)
+            self.assertEqual(self.card_text().count('Sergiyi hazırla'), 1)
+
     def test_a_new_label_alone_keeps_the_text_of_the_card(self):
         def save(card):
             return self.save({"card": card}, session="kurs")["steps"]["card"]
