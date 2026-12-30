@@ -515,8 +515,9 @@ def without_marks(text):
         return text
     bom = '\ufeff' * text.startswith('\ufeff')
     lines = LINE.findall(text[len(bom):])
-    cards, first, last = _checkpoint_ranges(lines, 0), 0, -1
-    for index, bare, code in _numbered_lines(lines):
+    start = _frontmatter_end(lines)
+    cards, first, last = _checkpoint_ranges(lines, start), 0, -1
+    for index, bare, code in _numbered_lines(lines, start):
         if code is not None:
             continue
         if index in cards:
@@ -570,10 +571,12 @@ def blocks(lines, name):
     top, history = CONTAINER[name], HISTORY[name]
     found = []
     container = code = None
-    whole = False  # in a closed or parked section, which stays one block
+    whole = swallowed = False  # in a closed or parked section, which stays one block
     boundary = True
 
     def begin(kind, index, key=None, level=None):
+        nonlocal swallowed
+        swallowed = False
         if found:
             found[-1]['end'] = index
         found.append({'kind': kind, 'start': index, 'end': None, 'container': container, 'key': key, 'level': level})
@@ -585,6 +588,14 @@ def blocks(lines, name):
     begin('static', start)
     for index, bare, code in _numbered_lines(lines, start):
         if code is not None:
+            if not swallowed and found[-1]['kind'] == 'entry':
+                card = found[-1]['level']
+                heading = HEADING.match(bare)
+                if heading and (len(heading[1]) == 2 and history.match(bare)
+                                or (not card or len(heading[1]) <= card) and stamp(bare, heading=True)):
+                    swallowed = True
+                elif not card and bare.strip() and stamp(bare):
+                    swallowed = True
             boundary = False
             continue
         # A dated card owns all deeper headings, including dated ones.
@@ -621,8 +632,8 @@ def blocks(lines, name):
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
-    if code and name == 'Threads.md' and found[-1]['kind'] == 'entry':
-        found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
+    if code and found[-1]['kind'] == 'entry' and (name == 'Threads.md' or swallowed):
+        found[-1]['field'] = True  # a block that never closes can hide current topics or cards: the entry stays
     found[-1]['end'] = len(lines)
     return [block for block in found if block['end'] > block['start']]
 
@@ -759,7 +770,7 @@ def plan(text, name, limit, pointer, active_sessions=None, now=None):
 def _moved_card_lines(lines, moved):
     """Yield moved prose with its card heading, skipping replaced cards."""
     heading = card_level = None
-    for index, bare, code in _numbered_lines(lines):
+    for index, bare, code in _numbered_lines(lines, _frontmatter_end(lines)):
         if code is not None:
             continue
         level = HEADING.match(bare)

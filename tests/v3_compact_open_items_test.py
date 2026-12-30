@@ -554,3 +554,54 @@ class OpenItemReadingTest(CarryBase):
             '**Karar**:\n- Postgres,\nve Redis.\n- Yedek pazar günü.',
         ])
         self.assertEqual(compact_module.decisions('# Threads\n\n### Konu\n**Karar** verildi.\n', range(4)), [])
+
+    def test_unclosed_fence_in_last_session_and_frontmatter_fence_keep_cards_and_items(self):
+        from datetime import datetime
+        from pathlib import Path
+        import tempfile
+        import beyin_v3_companion as companion
+        filler = 'Yapılan işin ayrıntısı, gerekçesi ve kaynak bağlantısı burada anlatılıyor. ' * 20
+        now = datetime(2026, 9, 25, 18, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            comp = vault / '🔮 850-Companion'
+            comp.mkdir(parents=True)
+            companion.save_limits(state, {'Last-Session.md': 1000})
+            threads = comp / 'Threads.md'
+            threads.write_text('# Threads\n\n## Active Threads\n\n## Closed Threads\n', encoding='utf-8')
+            last = comp / 'Last-Session.md'
+            last.write_text(
+                '# Son oturum\n\n'
+                '## 2026-09-25 17:55 · diğer · aaaaaaaa\nEn yeni kart.\n\n'
+                '## 2026-09-10 10:00 · eski · bbbbbbbb\n' + filler + '\n```sh\nnpm test\n\n'
+                '## 2026-09-25 17:50 · aktif · cccccccc\n'
+                '**Karar:** Aktif oturum kararı.\n**Açık:** Aktif oturumun açık işi.\n',
+                encoding='utf-8',
+            )
+            compact_module.compact(vault, state, now=now)
+            self.assertIn('Aktif oturumun açık işi', last.read_text(encoding='utf-8'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            comp = vault / '🔮 850-Companion'
+            comp.mkdir(parents=True)
+            companion.save_limits(state, {'Last-Session.md': 1000})
+            threads = comp / 'Threads.md'
+            threads.write_text('# Threads\n\n## Active Threads\n\n## Closed Threads\n', encoding='utf-8')
+            last = comp / 'Last-Session.md'
+            last.write_text(
+                '---\nkind: note\nvisibility: internal\nnote: |\n  ```\n---\n'
+                '# Son oturum\n\n'
+                '## 2026-09-25 17:55 · yeni · aaaaaaaa\nEn yeni kart.\n\n'
+                '## 2026-09-20 10:00 · eski · bbbbbbbb\n' + filler + '\n'
+                '**Karar:** Frontmatter testi kararı.\n**Açık:** Frontmatter testi açık işi.\n',
+                encoding='utf-8',
+            )
+            rep = compact_module.compact(vault, state, now=now)['files']['Last-Session.md']
+            self.assertEqual(rep['status'], 'compacted')
+            self.assertTrue((comp / 'Kararlar.md').exists())
+            self.assertIn('Frontmatter testi kararı.', (comp / 'Kararlar.md').read_text(encoding='utf-8'))
+            self.assertIn('Frontmatter testi açık işi.', threads.read_text(encoding='utf-8'))
