@@ -609,15 +609,8 @@ def _is_task(record):
     return record.get("kind") == "task" or str(record.get("source", "")).startswith("tasks/")
 
 
-def is_archived_task(record):
-    """An archive inside a task folder, not an unrelated project or a file called Archive.md."""
-    parts = str(record.get("source") or "").split("/")
-    return (len(parts) >= 3 and sensitive_fold(parts[0]) in ("tasks", "gorevler") and
-            any(sensitive_fold(part) in ("arsiv", "arsivler", "archive", "archives") for part in parts[1:-1]))
-
-
 def _is_closed_task(record):
-    return _is_task(record) and (_status_word(record) in CLOSED_TASK_STATUSES or is_archived_task(record))
+    return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
 
 
 def _due_order(records):
@@ -659,17 +652,20 @@ def unread_due_date(record):
 
 
 def _is_open_task(record):
-    return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES and not is_archived_task(record)
+    return _is_task(record) and _status_word(record) in OPEN_TASK_STATUSES and not is_task_form(record)
 
 
 _TEMPLATE_FOLDER = _pattern(r'[\W\d_]*(?:templates?|sablon(?:lar)?)')
+_ARCHIVED_TASK = _pattern(r'(?:tasks|gorevler)/(?:.*/)?(?:arsiv(?:ler)?|archives?)/.*')
 
 
 def is_task_form(record):
-    """`📋 Templates/Görev.md` is copied for each new task and is no open work itself. A task there with a day is."""
-    folder, slash, _ = str(record.get("source") or "").partition("/")
-    return bool(slash and _is_task(record) and _TEMPLATE_FOLDER.fullmatch(sensitive_fold(folder))
-                and not iso_date_text(record.get("due_at") or record.get("due")))
+    """`📋 Templates/Görev.md` is copied for each new task and is no open work itself. A task there with a day is.
+    One that was moved to `tasks/Arşiv/` is none either, whatever its status still says."""
+    source = sensitive_fold(record.get("source") or "")
+    folder, slash, _ = source.partition("/")
+    return bool(slash and _is_task(record) and (_ARCHIVED_TASK.fullmatch(source) or _TEMPLATE_FOLDER.fullmatch(folder)
+                and not iso_date_text(record.get("due_at") or record.get("due"))))
 
 
 def is_due_task(record, today=None):
@@ -2288,7 +2284,7 @@ class MemoryStore:
         records, allowed = self._records(), _allowed_statuses(("active", "waiting", "inbox"))
         records = [r for r in records if r.get("id")]  # an odd row costs only itself
         superseded = self._superseded_ids(records)
-        records = [r for r in records if r["id"] not in superseded and not is_task_form(r) and not is_archived_task(r) and (
+        records = [r for r in records if r["id"] not in superseded and not is_task_form(r) and (
             _status_allowed(r, allowed) or _is_open_task(r)) and (
             plain_notes or r.get("updated_at") or r.get("status") or _is_task(r) or r.get("kind", "note") != "note")]
         records.sort(key=lambda r: (str(r.get("updated_at") or ""), r["id"]), reverse=True)
