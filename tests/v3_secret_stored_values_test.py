@@ -465,6 +465,38 @@ class SecretWriteTest(SecretCase):
             self.engine._protect_metadata(payload)
         self.assertEqual(self.engine._protect_metadata({'facts': counts}), ({'facts': counts}, 0))
 
+    def test_health_handles_empty_db_and_rejects_dangling_symlink(self):
+        from types import SimpleNamespace
+        import beyin_v3_secret_health as secret_health
+
+        db_path = self.state / 'secret-filter.sqlite3'
+        db_path.write_bytes(b'')
+        self.assertEqual(secret_health.health(self.state), {'total': 0, 'last_count': 0, 'last_at': None})
+
+        # Simulate Windows reparse point via Path.lstat (Python 3.11-3.15 compatible).
+        real_lstat = Path.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == db_path:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        with patch.object(Path, 'lstat', fake_lstat):
+            with self.assertRaisesRegex(ValueError, 'regular file'):
+                secret_health.health(self.state)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                secret_health.record(self.state, 1)
+
+        db_path.unlink()
+        try:
+            db_path.symlink_to(self.state / 'missing-target.sqlite3')
+        except OSError:
+            return
+        with self.assertRaisesRegex(ValueError, 'regular file'):
+            secret_health.health(self.state)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            secret_health.record(self.state, 1)
 
 def _spellings(kind, value):
     """What one item can match, casefolded, when that is only a few fixed spellings. Otherwise None."""
