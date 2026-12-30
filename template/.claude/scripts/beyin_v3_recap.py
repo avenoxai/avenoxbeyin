@@ -45,12 +45,11 @@ _NEXT_LINE = (
 # Text below a label that is no step of it: a heading, table, quote, comment or another plain label (`Durum: …`).
 _NOT_A_STEP = re.compile(r'[#|>]|<!--|[^\W\d_]+(?:[ \t]+[^\W\d_]+){0,2}[ \t]*:(?:[ \t]|$)')
 
-# An unchecked item can start with a date. Without a box, skip dated updates but keep times like 14.30.
+# A list item at the margin that is not done and opens with neither a bold label nor, without an open box, a date.
 _FINISHED_ITEM = r'\[[xX-]\](?:[ \t]|$)|~~|✅'  # [x](url) is a link, not a checked box
-_LOG_DATE = (r'\W*(?:\d{4}-\d\d-|\d\d?[./](?:(?:(?:19|20)\d\d|0[1-9]|1[0-2])(?!\d)|\d[./])'
-             r'|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4})')
-_PLAIN_ITEM = (r'[-*+][ \t]+(?:\[ \][ \t]+|(?!' + _FINISHED_ITEM + r'|' + _LOG_DATE +
-               r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)))(\S.*)')
+_PLAIN_ITEM = (r'[-*+][ \t]+(?!' + _FINISHED_ITEM + r'|[-*][ \t]|\*\*[^*\n]*(?::\*\*|\*\*[ \t]*:)|(?!\[ \])\W*(?:\d{4}-\d\d-'
+               r'|\d\d?[./](?:(?:(?:19|20)\d\d|0[1-9]|1[0-2])(?!\d)|\d[./])|\d\d?[ \t]+[^\W\d]+[ \t]+\d{4}))'
+               r'(?:\[ \][ \t]+)?(\S.*)')
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
@@ -342,7 +341,6 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         return [], [], True
 
     closed_statuses = CLOSED_TASK_STATUSES | RETIRED_STATUSES
-    task_statuses = closed_statuses | beyin_v3.OPEN_TASK_STATUSES | {'open', 'blocked'}
     open_tasks, overdue_tasks = {}, {}
     incomplete = False
     is_form = getattr(beyin_v3, 'is_task_form', lambda record: False)  # an older core
@@ -377,9 +375,9 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         # An indented code example is not task metadata; triage reads it the same way.
         said = [match for line in _unfenced_thread_lines(lines)
                 if (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line))]
-        # A later Status: active can reopen a task whose older Status: done is still in the log.
-        reported = (_status_word({'status': match[2]}) for match in reversed(said) if match[1].lower() == 'status')
-        if next((word for word in reported if word in task_statuses), None) in closed_statuses:
+        # The last one counts: a reopened task keeps the older `Status: done` in its log.
+        states = [match[2] for match in said if match[1].lower() == 'status' and match[2]]
+        if states and _status_word({'status': states[-1]}) in closed_statuses:
             continue
         # `Durum:` also opens a sentence or a section, and a reopened task may keep its old line.
         # The month of `(24 Aralık 2026)` is no second word.
