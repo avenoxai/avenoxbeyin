@@ -150,6 +150,56 @@ class CaptureTest(IngestCase):
                         self.assertEqual(self.save('capture').parent, self.vault / '000-Inbox')
                 self.assertEqual(list(outside.iterdir()), [])
 
+    def test_windows_directory_junction_inbox_is_rejected(self):
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        vault = (self.root / 'junc-vault').resolve()
+        ozel = vault / 'Ozel'
+        ozel.mkdir(parents=True)
+        inbox = vault / 'Inbox'
+        inbox.mkdir()
+        default_inbox = vault / '000-Inbox'
+        real_lstat = os.lstat
+
+        def fake_lstat_inbox(path, *args, **kwargs):
+            candidate = Path(path)
+            if candidate.parent == vault and candidate.name.casefold() == 'inbox':
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch('beyin_v3_ingest_server.os.lstat', side_effect=fake_lstat_inbox):
+            saved, _ = ingest_server.save_capture(vault, {'text': 'untrusted'})
+        self.assertEqual(saved.parent, default_inbox)
+        inbox.rmdir()
+
+        def fake_lstat_default(path, *args, **kwargs):
+            if Path(path) == default_inbox:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch('beyin_v3_ingest_server.os.lstat', side_effect=fake_lstat_default):
+            with self.assertRaises(ValueError):
+                ingest_server.save_capture(vault, {'text': 'untrusted'})
+
+        if os.name == 'nt':
+            for child in list(default_inbox.iterdir()):
+                child.unlink()
+            default_inbox.rmdir()
+            outside = self.root / 'outside-junc'
+            outside.mkdir()
+            for target in (ozel, outside):
+                subprocess.run(['cmd', '/c', 'mklink', '/J', str(default_inbox), str(target)],
+                               check=True, capture_output=True)
+                try:
+                    with self.assertRaises(ValueError):
+                        ingest_server.save_capture(vault, {'text': 'untrusted'})
+                    self.assertEqual(list(target.iterdir()), [])
+                finally:
+                    if default_inbox.exists():
+                        default_inbox.rmdir()
+
     def test_concurrent_captures_are_append_only(self):
         from concurrent.futures import ThreadPoolExecutor
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)

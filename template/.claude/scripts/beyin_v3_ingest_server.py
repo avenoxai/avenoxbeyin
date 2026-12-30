@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import sys
 import threading
 import time
@@ -30,21 +31,31 @@ _now = time.monotonic
 INBOX_CANDIDATES = ("000-Inbox", "📥 000-Inbox", "Inbox", "inbox", "Gelen Kutusu")
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, "st_reparse_tag", 0) or 0) & 0x20000000)
+
+
 def _find_inbox_dir(vault: Path) -> Path:
     for candidate in INBOX_CANDIDATES:
         candidate_path = vault / candidate
-        if candidate_path.is_symlink() or not candidate_path.resolve().is_relative_to(vault):
+        if _is_link(candidate_path) or not candidate_path.resolve().is_relative_to(vault):
             continue  # also a junction to another disk
         if candidate_path.is_dir():
             return candidate_path
     # Another name ("📥 Gelen Kutusu", "00_INBOX"): the word rule of Yakala and triage. Only a single match is certain.
     from beyin_v3_yakala_notice import _inbox_name
     named = [entry for entry in vault.iterdir() if not entry.name.startswith(".") and _inbox_name(entry.name)
-             and entry.is_dir() and entry.resolve() == entry]  # a link or a junction resolves elsewhere
+             and entry.is_dir() and not _is_link(entry) and entry.resolve() == entry]  # a link or a junction resolves elsewhere
     if len(named) == 1:
         return named[0]
     target = vault / "000-Inbox"
-    if target.is_symlink():
+    if _is_link(target):
         raise ValueError("Inbox symlink is not allowed")
     target.mkdir(parents=True, exist_ok=True)
     return target
@@ -125,7 +136,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     counter = 0
     while True:
         target = inbox_dir / (f"{stem}-{counter}.md" if counter else f"{stem}.md")
-        if inbox_dir.is_symlink() or not inbox_dir.resolve().is_relative_to(vault):
+        if _is_link(inbox_dir) or not inbox_dir.resolve().is_relative_to(vault):
             raise ValueError("Invalid inbox path")
         try:
             with target.open("xb") as output:
