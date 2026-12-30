@@ -727,6 +727,34 @@ class PiHarnessTest(unittest.TestCase):
             locator.write_text(broken, encoding='utf-8')
             self.assertEqual(self.drive(steps)['keys'], [])
 
+    @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
+    def test_uninstalled_first_vault_does_not_register_flags_or_block_second_vault_bridge(self):
+        dead = self.base / 'Kırık Kasa'
+        dead.mkdir()
+        dead_state = self.base / 'dead-state'
+        self.assertEqual(install(dead, dead_state, isolated_env(self.base / 'dead-home')).returncode, 0)
+        (dead / '.beyin-runtime.json').unlink()
+        dead_plugin = dead / '.pi/extensions/beyin-v3.ts'
+        alone = subprocess.run([BUN, 'run', str(self.driver)],
+                               env=dict(self.env, PLUGIN_PATH=str(dead_plugin), PI_CWD=str(dead),
+                                        PI_FLAGS='{}', PI_STEPS='[]'),
+                               capture_output=True, text=True, encoding='utf-8', timeout=45)
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        alone_data = json.loads(alone.stdout.strip().splitlines()[-1])
+        self.assertEqual((alone_data['flags'], alone_data['keys']), ([], []))
+
+        project = self.base / 'Projects' / 'Example'
+        project.mkdir(parents=True)
+        steps = [dict(event='session_start'),
+                 dict(event='before_agent_start', payload=dict(messageType='user', prompt='klima'))]
+        result = self.drive_many([dead_plugin, self.plugin], steps, cwd=project,
+                                 flags={'beyin-project-root': str(project.parent)})
+        self.assertEqual(result['conflicts'], [])
+        self.assertEqual(result['keys'][0], 0)
+        self.assertGreater(result['keys'][1], 0)
+        self.assertIsNone(result['outputs'][1][0])
+        self.assertIn('Beyin bridge active.', result['outputs'][1][1]['message']['content'])
+
 
 if __name__ == '__main__':
     unittest.main()

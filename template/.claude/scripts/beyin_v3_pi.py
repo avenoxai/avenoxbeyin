@@ -51,6 +51,8 @@ function runtimeState() {
 const INSTANCE_CHANNEL = "beyin-v3:pi-instance"
 
 export default function (pi) {
+  const state = runtimeState()
+  if (!state) return
   const vaultKey = canonical(VAULT)
   const probe = { vault: vaultKey, getFlag: undefined, duplicate: false }
   try { pi.events?.emit(INSTANCE_CHANNEL, probe) } catch {}
@@ -85,8 +87,6 @@ export default function (pi) {
       })
     } catch {}
   }
-  const state = runtimeState()
-  if (!state) return
   let pinned = ""
   let firstPromptSeen = false
   let compactedSession = null
