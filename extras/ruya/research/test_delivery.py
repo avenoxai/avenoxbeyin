@@ -820,6 +820,21 @@ class Delivery(DeliveryFixture):
             path.write_text(heading + other, encoding='utf8')
             self.assertEqual(self.inspect(key)['reason'], 'overlap')
 
+    def test_fenced_cancellation_under_a_topic_stays_an_example(self):
+        self.answer('reddet')
+        path = self.dir / 'plan.md'
+        heading = '## Fener kontrolü\n'
+        path.write_text(heading + 'Planlandı.', encoding='utf8')
+        self.card.update(kind='link')
+        key, = self.publish()['ids']
+        for fence in ('```', '~~~'):
+            with self.subTest(fence=fence):
+                example = heading + fence + 'text\nÖrnek\nİptal edildi.\n' + fence + '\n'
+                path.write_text(example, encoding='utf8')
+                self.assertEqual(self.inspect(key)['reason'], 'overlap')
+                path.write_text(example + 'İptal edildi.', encoding='utf8')
+                self.assertEqual(self.inspect(key)['reason'], 'refusal')
+
     def test_refusal_under_an_existing_heading_and_new_project_rules(self):
         path=self.dir/'kararlar.md'
         path.write_text('# Fener kontrolü reddedildi\n',encoding='utf8')
