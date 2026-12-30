@@ -2907,6 +2907,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             if cut:
                 document_issues.append(path.name + ': output_text_limit')
 
+        unsupported = 0
         for link in _card_attachment_links(meta, body):
             path = _card_file(vault_root, card, link)
             found_file = path.stat()
@@ -2955,8 +2956,12 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     keep(path, result['text'])
                 if result['state'] != 'ready':
                     document_issues.append(path.name + ': ' + ', '.join(result['issues']))
+            elif path.suffix.lower() != '.pdf':
+                unsupported += 1
             if path.suffix.lower() == '.pdf':
                 warnings.append(f'{path.name}: PDF metni çıkarılamadı')
+        if parts and unsupported:
+            skipped['desteklenmeyen dosya türü'] = unsupported
         for reason, count in skipped.items():
             document_issues.append(f'okunmayan {count} dosya: {reason}')
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None
