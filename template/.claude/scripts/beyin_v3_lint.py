@@ -823,9 +823,12 @@ def _generate_moc(vault_root, target_folder, moc_filename):
         raise ValueError("MOC folder must remain inside the vault")
     if not folder_path.is_dir():
         raise ValueError(f"target folder not found in vault: {target_folder}")
+    folder_rel = folder_path.relative_to(vault_root).as_posix()
     for part in folder_path.relative_to(vault_root).parts:
         if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
             raise ValueError("MOC folder must be a regular note folder")
+    if folder_rel != "." and _withheld_path(folder_rel + "/MOC.md"):
+        raise ValueError("MOC folder must not be a sensitive or archive folder")
 
     moc_path = folder_path / _moc_name(moc_filename)
     # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.
