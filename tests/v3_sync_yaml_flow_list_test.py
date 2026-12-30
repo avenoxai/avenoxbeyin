@@ -437,6 +437,42 @@ class RewriteHeaderTest(SyncCase):
         self.assertEqual(self.module.rewrite_header(text, body, dict(metadata, tags=['c'])),
                          '---\n# sözleşme 2027\ntags: ["c"]\ntitle: Kira\n---\n')
 
+    def test_apostrophe_values_and_bare_hashtags_are_not_header_comments(self):
+        # 1) Turkish/prose single-quoted value with apostrophe and '#'
+        t1 = "---\ntitle: 'Ali'nin #1 görevi'\nstatus: open\n---\nBody.\n"
+        m1, b1 = self.module.parse(t1)
+        self.assertEqual(self.module._header_comments(t1), [])
+        out1 = self.module.rewrite_header(t1, b1, dict(m1, title='Yeni başlık'))
+        self.assertEqual(out1, '---\ntitle: "Yeni başlık"\nstatus: open\n---\n')
+
+        # 2) Obsidian bare #tag list
+        t2 = "---\ntags: #work #home\nstatus: open\n---\nBody.\n"
+        m2, b2 = self.module.parse(t2)
+        self.assertEqual(self.module._header_comments(t2), [])
+        out2 = self.module.rewrite_header(t2, b2, dict(m2, tags=['work', 'home', 'urgent']))
+        self.assertEqual(out2, '---\ntags: ["work", "home", "urgent"]\nstatus: open\n---\n')
+
+        # 3) Single bare #tag beside a real comment line (must not append ' #work')
+        t3 = "---\n# real header comment\ntags: #work\nstatus: open\n---\nBody.\n"
+        m3, b3 = self.module.parse(t3)
+        self.assertEqual(self.module._header_comments(t3), ['# real header comment'])
+        out3 = self.module.rewrite_header(t3, b3, dict(m3, tags=['work', 'urgent']))
+        self.assertEqual(out3, '---\n# real header comment\ntags: ["work", "urgent"]\nstatus: open\n---\n')
+
+        # 4) Bare #tag list with trailing real inline comment
+        t4 = "---\ntags: #work #home  # gercek yorum\nstatus: open\n---\nBody.\n"
+        m4, b4 = self.module.parse(t4)
+        self.assertEqual(self.module._header_comments(t4), ['# gercek yorum'])
+        out4 = self.module.rewrite_header(t4, b4, dict(m4, status='done'))
+        self.assertEqual(out4, '---\ntags: #work #home  # gercek yorum\nstatus: "done"\n---\n')
+
+        # 5) Negative control: real comment after properly quoted value
+        t5 = "---\nstatus: 'done'  # was 'waiting'\n---\nBody.\n"
+        m5, b5 = self.module.parse(t5)
+        self.assertEqual(self.module._header_comments(t5), ["# was 'waiting'"])
+        out5 = self.module.rewrite_header(t5, b5, dict(m5, status='open'))
+        self.assertEqual(out5, '---\nstatus: "open"  # was \'waiting\'\n---\n')
+
 
 if __name__ == '__main__':
     unittest.main()

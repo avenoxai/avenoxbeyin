@@ -748,14 +748,33 @@ def parse(text):
     return metadata, body
 
 
+def _header_inline_comment(key, value):
+    """Return the offset of an inline `#` comment inside a stripped YAML value, or None."""
+    if not value or value.startswith(('[', '{')):
+        return None
+    if _fold_privacy_token(key) in PRIVACY_TAG_KEYS and value[0] not in '"\'[':
+        tags = re.split(r'(?:^|\s)#(?=\s|$)', value, maxsplit=1)[0]
+        if re.search(r'(?:^|[\s,])#[^\s#]', tags):
+            found = re.search(r'\s#(?=\s|$)', value)
+            return found.start() if found else None
+    if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'(?:\s+[#']|\s*[,;])", value):
+        return None
+    if value[0] in '"\'':
+        quoted = re.match(_QUOTED, value)
+        if not quoted:
+            return None
+        found = re.search(r'\s#', value[quoted.end():])
+        return quoted.end() + found.start() if found else None
+    found = re.search(r'\s#', value)
+    return found.start() if found else None
+
+
 def _with_value(line, value):
     name, colon, old = line.partition(':')
     text = old.rstrip('\r\n')
-    quoted = re.match(r'\s*' + _QUOTED + r'(?=\s+#)', text)
-    comment = quoted.end() if quoted else None
-    if not quoted and text.lstrip()[:1] not in tuple('"\'[{') and (found := re.search(r'\s#', text)):
-        comment = len(text[:found.start()].rstrip())
-    kept = text[comment:] if comment is not None else ''
+    raw = text.lstrip(' \t')
+    offset = _header_inline_comment(name.strip(), raw)
+    kept = raw[len(raw[:offset].rstrip()):] if offset is not None else ''
     return name + colon + ' ' + json.dumps(value, ensure_ascii=False) + kept + old[len(text):]
 
 
@@ -773,15 +792,15 @@ def _header_comments(text):
         if line.startswith('#'):
             found.append(line)
             continue
-        value = line.partition(':')[2].strip(' \t')  # as the reader does: a no-break space starts plain text
+        key, _, raw_val = line.partition(':')
+        value = raw_val.strip(' \t')  # as the reader does: a no-break space starts plain text
         if _BLOCK_START.fullmatch(value):
             block = indent
-        if line.startswith('- ') or value.startswith(('[', '{')):
+        if line.startswith('- '):
             continue  # a comment is refused there, so a # is text
-        quoted = re.match(_QUOTED, value)
-        comment = re.search(r'\s#.*', value[quoted.end():] if quoted else value)
-        if comment:
-            found.append(comment[0].strip())
+        offset = _header_inline_comment(key.strip(), value)
+        if offset is not None:
+            found.append(value[offset:].strip())
     return found
 
 
