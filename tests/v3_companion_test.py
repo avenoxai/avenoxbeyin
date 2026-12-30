@@ -250,3 +250,26 @@ class CompanionTest(unittest.TestCase):
             self.skipTest('Symlink creation unavailable')
         self.sync()
         self.assertNotIn('EXTERNAL_IDENTITY_CANARY', self.hook())
+
+    def test_directory_recognizes_nfd_archive_and_turkish_dotted_i(self):
+        import sys
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3_companion as companion
+        for archive_name in ('990-Ars\u0327iv-Companion', '990-ARŞİV-Companion'):
+            with self.subTest(archive=archive_name):
+                vault = self.base / ('v-' + archive_name.encode('ascii', 'ignore').decode() + str(hash(archive_name)))
+                active = vault / COMPANION
+                archived = vault / archive_name
+                active.mkdir(parents=True)
+                archived.mkdir(parents=True)
+                (active / 'Core.md').write_text('# Active\n', encoding='utf-8')
+                (archived / 'Core.md').write_text('# Archived\n', encoding='utf-8')
+                self.assertEqual(companion.directory(vault), active.resolve())
+        turkish_vault = self.base / 'v-turkish-companion'
+        named = turkish_vault / '850-COMPANİON'
+        other = turkish_vault / 'Notes'
+        named.mkdir(parents=True)
+        other.mkdir(parents=True)
+        (named / 'Core.md').write_text('# Named\n', encoding='utf-8')
+        (other / 'Core.md').write_text('# Other\n', encoding='utf-8')
+        self.assertEqual(companion.directory(turkish_vault), named.resolve())

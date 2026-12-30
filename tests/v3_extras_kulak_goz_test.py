@@ -385,7 +385,7 @@ class CheckCommandTest(Base):
         check_pipe(self, PACK / "kulak_goz.py", 1, "sor", "yok.wav", "?", error=True)
 
 class ErrorMessageTest(Base):
-    DEEP = '{"a":' * 60000 + "1" + "}" * 60000
+    DEEP = '{"a":' * 200000 + "1" + "}" * 200000
     INFO = {"video": True, "ses": True, "sure": 3.0, "bicim": None, "sure_duzeltildi": False, "sure_tahmini": False}
 
     def main_error(self, *args):

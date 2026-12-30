@@ -179,6 +179,29 @@ class CorrectionCueTest(unittest.TestCase):
                 self.say(f'session-u{index}', env=remote, transcript_path=str(transcript))
                 self.assertEqual(self.cue_file(f'session-u{index}').exists(), counted)
 
+    def test_a_correction_typed_through_a_remote_control_server_counts(self):
+        # `claude remote-control` hands the hooks a log whose rows say `sdk-cli`, like `claude -p`.
+        remote = {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli', 'CLAUDE_CODE_SESSION_ATTENDED': '0',
+                  'CLAUDE_CODE_ENVIRONMENT_KIND': 'bridge'}
+        def row(kind='assistant', **fields):
+            return json.dumps({'type': kind, 'entrypoint': 'sdk-cli', 'message': {'content': 'tamam'}, **fields}) + '\n'
+        printed = row('user', promptSource='sdk')
+        cases = (('server log', '{0}/remote-control/{0}.jsonl', row(), True),
+                 ('server log, half-written', '{0}/remote-control/{0}.jsonl', row() + '{"entry', True),
+                 ('server log, no entrypoint', '{0}/remote-control/{0}.jsonl', '{"type":"mode"}\n', True),
+                 ('another log in that folder', '{0}/remote-control/other.jsonl', row(), False),
+                 ('project folder of that name', 'remote-control/{0}.jsonl', row(), False),
+                 ('sub-agent of the session', '{0}/subagents/{0}.jsonl', row(), False),
+                 ('claude -p inside', '{0}.jsonl', printed + row(), False))
+        for index, (label, name, text, counted) in enumerate(cases):
+            with self.subTest(label):
+                session = f'session-s{index}'
+                transcript = self.vault.parent / 'projects' / name.format(session)
+                transcript.parent.mkdir(parents=True, exist_ok=True)
+                transcript.write_text(text, encoding='utf-8')
+                self.say(session, env=remote, transcript_path=str(transcript))
+                self.assertEqual(self.cue_file(session).exists(), counted)
+
     def test_a_codex_exec_prompt_is_no_correction(self):
         def turn(session, meta, prompt=CORRECTION):
             log = Path(self.temp.name).resolve() / f'rollout-{session}.jsonl'

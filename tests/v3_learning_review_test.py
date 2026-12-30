@@ -229,6 +229,12 @@ class ReminderTest(LearningCase):
         # In a chat the first answer is still on the screen, and the agent repeated it word for word (#3503).
         remote = self.state / 'remote.jsonl'
         remote.write_text('{"type":"user","entrypoint":"remote-control"}\n', encoding='utf-8')
+        server = self.state / 'sunucu' / 'remote-control' / 'sunucu.jsonl'
+        server.parent.mkdir(parents=True)
+        server.write_text('{"type":"user","entrypoint":"sdk-cli"}\n', encoding='utf-8')
+        nested = self.state / 'nested.jsonl'
+        nested.write_text('{"type":"user","entrypoint":"sdk-cli","promptSource":"sdk"}\n', encoding='utf-8')
+        bridge = {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli', 'CLAUDE_CODE_ENVIRONMENT_KIND': 'bridge'}
         codex = {'harness': 'codex', 'originator': 'codex_exec'}
         for name, env, payload, one_shot in (
                 ('terminal', {'CLAUDE_CODE_ENTRYPOINT': 'cli'}, {}, False),
@@ -236,6 +242,8 @@ class ReminderTest(LearningCase):
                 ('isaretsiz', {}, {}, False),
                 ('tek-is', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {}, True),
                 ('telefon', {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'transcript_path': str(remote)}, False),
+                ('sunucu', bridge, {'transcript_path': str(server)}, False),
+                ('sunucudan-tek-is', bridge, {'transcript_path': str(nested)}, True),
                 ('codex-exec', {}, codex, True), ('codex', {}, {'harness': 'codex'}, False),
                 ('pi-p', {}, {'harness': 'pi', 'one_shot': True}, True),
                 ('pi', {}, {'harness': 'pi', 'one_shot': False}, False)):
@@ -254,6 +262,9 @@ class ReminderTest(LearningCase):
 
     def test_a_client_window_that_folds_the_first_answer_is_asked_for_it_again(self):
         # The Codex app and the VS Code extension keep only the last message of a turn in sight (#3938).
+        self.enterContext(mock.patch.dict(os.environ))
+        for key in ('CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED'):  # set when an agent runs the tests
+            os.environ.pop(key, None)
         for harness, client, full in (
                 ('codex', 'Codex Desktop', True), ('codex', 'codex_work_desktop', True), ('codex', 'codex_vscode', True),
                 ('codex', 'codex_exec', True), ('codex', 'codex-tui', False), ('codex', 'codex_cli_rs', False),

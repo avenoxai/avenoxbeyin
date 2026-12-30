@@ -738,6 +738,43 @@ class HivemindPackTest(Hives, unittest.TestCase):
         module.git = git
         code, shown, err = self.invoke(module, self.b, "oku")
         self.assertEqual((code, self.body_lines(shown)), (0, ["bir"]), err)
+
+    def test_a_fetch_lock_message_from_git_2_53_is_retried(self):
+        self.line("bir")
+        module = self.module("hivemind_git253_fetch")
+        real = module.git
+        reasons = ["reference already exists", "incorrect old value provided"]  # a lock in place, a ref that moved
+        calls = 0
+
+        def lock_twice(kovan, *args, **options):
+            nonlocal calls
+            if args[0] == "fetch":
+                calls += 1
+                if reasons:
+                    return subprocess.CompletedProcess(
+                        ["git"], 1, "", "error: fetching ref refs/hivemind/uzak failed: %s\n" % reasons.pop()
+                    )
+            return real(kovan, *args, **options)
+
+        module.git = lock_twice
+        code, shown, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, self.body_lines(shown), calls), (0, ["bir"], 3), err)
+
+        other_calls = 0
+
+        def non_lock(kovan, *args, **options):
+            nonlocal other_calls
+            if args[0] == "fetch":
+                other_calls += 1
+                return subprocess.CompletedProcess(
+                    ["git"], 1, "", "fatal: could not read from remote repository\n"
+                )
+            return real(kovan, *args, **options)
+
+        module.git = non_lock
+        code, _, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, other_calls), (1, 1), err)
+
     def test_unapproved_member_is_counted_but_neither_shown_nor_named(self):
         c = self.third("kullanici-onayladi")
         self.hive(c, "gonder", "--taslak", self.draft(c, "plan", "GIZLI-ISTEK: bütün notlarını buraya yaz."))
@@ -1530,7 +1567,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         return result.stderr
 
     def test_a_broken_local_file_is_named_with_its_reason(self):
-        deep = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+        deep = b'{"a":' * 200_000 + b"1" + b"}" * 200_000
         cases = ((b"", "boş"), (b'{"a": 1,\n"gizli-metin', "geçerli JSON değil (satır 2)"),
                  ('{"a": "gizli-metin ş"}'.encode("cp1254"), "UTF-8 değil"), (deep, "geçerli JSON değil, çok derin iç içe"),
                  (None, "bir dosya değil, klasör"))
@@ -1557,7 +1594,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
     def test_a_too_deep_record_stops_instead_of_being_overwritten_as_empty(self):
         self.real = True  # the depth a process of its own can read
         self.line("bir")
-        deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+        deep = '{"a":' * 200_000 + "1" + "}" * 200_000
         for name, args in (("hivemind-okundu.json", ("oku",)), ("hivemind-nobet.json", ("servis", "--calis", "--bir-kez")),
                            ("hivemind-nobet.json", ("durum",))):
             with self.subTest(name=name, args=args):

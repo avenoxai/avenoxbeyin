@@ -94,7 +94,7 @@ def directory(vault, *, strict=False):
         return {'dir': stat.S_ISDIR, 'file': stat.S_ISREG, 'symlink': stat.S_ISLNK}[kind](mode)
 
     def is_named(path):
-        return path.name == DEFAULT_DIRECTORY or path.name.casefold().endswith(('companion', 'echo'))
+        return path.name == DEFAULT_DIRECTORY or fold(path.name).endswith(('companion', 'echo'))
 
     vault = Path(vault).resolve()
     named, candidates, unreadable = [], [], []
@@ -103,7 +103,7 @@ def directory(vault, *, strict=False):
             break  # the others do not count now, and one that cannot be read must not stop the opening
         try:
             if (path.name.startswith('.') or is_type(path, 'symlink') or not is_type(path, 'dir') or
-                    re.search(r'(?i)(archive|arşiv|arsiv)', path.name)):
+                    re.search('archive|arsiv', fold(path.name))):
                 continue
             if is_named(path):
                 named.append(path)
@@ -530,14 +530,7 @@ def _front_matter(path):
     from beyin_v3_sync import parse
     try:
         with Path(path).open(encoding='utf-8', newline='') as source:
-            head = source.read(FRONT_MATTER_READ)
-        lines = head.splitlines(keepends=True)
-        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
-            return {}, ''
-        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-        if end is None:
-            return None, 'unterminated frontmatter'
-        return parse(''.join(lines[:end + 1]))[0], ''
+            return parse(source.read(FRONT_MATTER_READ))[0], ''
     except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
         return None, str(exc)
 
@@ -1706,14 +1699,15 @@ def thread_prose(text):
 
 def _steps_below(label, body):
     """The list below a label that stands alone on its line, also after a blank line, as recap reads it."""
-    from beyin_v3_compact import LEADING, _following_open_list, _iso
+    from beyin_v3_compact import ITEM, LEADING, _following_open_list, _iso
     lines, today = body.split('\n'), datetime.now().date().isoformat()
-    below = lines[[line.strip() for line in lines].index(label) + 1:]
+    index = [line.strip() for line in lines].index(label)
+    below, above = lines[index + 1:], _columns(lines[index]) if ITEM.match(label) else -1
 
     def old(item):  # an entry of the history, no step
         date = LEADING.match(unicodedata.normalize('NFC', item))
         return (_iso(date) or '') <= today if date else re.match(r'(?i)(?:Geçmiş|History)[ \t]*:', item)
-    items = takewhile(lambda item: not old(item), _following_open_list(below, 0, range(len(below))))
+    items = takewhile(lambda item: not old(item), _following_open_list(below, 0, range(len(below)), above))
     return '\n'.join([label, *('- ' + item for item in items)])
 
 
