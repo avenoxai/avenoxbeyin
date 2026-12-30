@@ -164,7 +164,7 @@ Runtime klasöründe elle yazılan, isteğe bağlı ve makineye özel dosyadır 
 | `strict_exclude` | en çok 64 yol başlangıcı | Mesaj bağlamına girmez; `context` ile yine bulunur, indekste kalır. `receipts/` zaten dışarıdadır; `daily/` yazarsan günlük hiç gelmez. Oturum başını etkilemez. |
 | `strict_keep` | en çok 64 dosya ya da klasör | `strict_exclude` ve Jev puan elemesinden korur. `receipts/` yine girmez; gizlilik, proje, eşik ve bütçe kuralları sürer. |
 
-Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı BOM'suz UTF-8 kaydet; BOM'lu `retrieval.json` yok sayılır (öbür ayar dosyalarında BOM sorun olmaz). Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
+Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı UTF-8 kaydet. Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
 
 ### Ölçüm ve varsayılan `strict_floor`
 
