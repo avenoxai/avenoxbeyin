@@ -21,6 +21,16 @@ def _is_safe_file(path: Path) -> bool:
     return not path.name.startswith('.') and not path.name.endswith('~') and stat.S_ISREG(path.lstat().st_mode)
 
 
+def _is_redirected(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
+
+
 def _front_values(text: str, keys: tuple[str, ...], fold_values: bool = True) -> dict[str, str]:
     """Frontmatter values for given keys from JSON or flat YAML."""
     text = text.lstrip('\ufeff')  # Notepad's UTF-8 BOM; sync's parser strips it before the --- line too
@@ -388,7 +398,7 @@ def _threads_source(vault, state, file='Threads.md'):
         current = vault
         for part in source.relative_to(vault).parts:
             current = current / part
-            if current.is_symlink():
+            if _is_redirected(current):
                 return None, 'unsafe_source'
         if not source.resolve().is_relative_to(vault):
             return None, 'unsafe_source'
@@ -656,7 +666,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         info.update(status='partial', unreadable_sources=sorted(unreadable))
 
     presence_dir = vault / '.presence'
-    if presence_dir.is_dir() and not presence_dir.is_symlink():
+    if presence_dir.is_dir() and not _is_redirected(presence_dir):
         from beyin_v3_parallel import ACTIVE_SECONDS, _load_presence, _state_key
         now_ts = time.time() if now is None else now
         current_state_key = _state_key(state) if state is not None else None

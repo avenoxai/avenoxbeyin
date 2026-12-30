@@ -605,6 +605,65 @@ class PresenceTest(CompanionCase):
         self.assertEqual(self.summary()['active_presence'], 1)
         self.assertEqual(triage.scan_companion(self.vault, now=self.now)['active_presence'], 1)  # state unknown
 
+    def test_directory_junction_is_rejected_for_companion_and_presence(self):
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        secret_dir = self.vault / 'Şifreler'
+        secret_dir.mkdir()
+        (secret_dir / 'Threads.md').write_text('## Active Threads\n### JUNCTION-LEAK\n', encoding='utf-8')
+        (secret_dir / 'Kurallar.md').write_text('- rule 1\n', encoding='utf-8')
+        (secret_dir / 'Last-Session.md').write_text('## 2026-10-12 09:00\n', encoding='utf-8')
+
+        presence_dir = self.vault / '.presence'
+        presence_dir.mkdir()
+        (presence_dir / ('e' * 24 + '.json')).write_text(json.dumps(
+            {'schema': 1, 'session': 'e' * 24, 'harness': 'codex', 'last_at': self.now - 300, 'state': 'b' * 32}),
+            encoding='utf-8')
+
+        comp_alias = self.vault / '90-Companion'
+        comp_alias.mkdir()
+        (comp_alias / 'Threads.md').write_text('## Active Threads\n### JUNCTION-LEAK\n', encoding='utf-8')
+        self.mark('90-Companion')
+
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            if Path(path) in (comp_alias, presence_dir):
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch('beyin_v3_triage.os.lstat', side_effect=fake_lstat):
+            threads_report = triage.scan_stale_threads(self.vault, self.now, state=self.state)
+            self.assertEqual(threads_report['status'], 'unavailable')
+            self.assertNotIn('JUNCTION-LEAK', json.dumps(threads_report))
+            summary = self.summary()
+            self.assertEqual(summary['active_presence'], 0)
+            self.assertEqual(summary['active_threads'], 0)
+
+        if os.name == 'nt':
+            for path in (comp_alias, presence_dir):
+                for child in list(path.iterdir()):
+                    child.unlink()
+                path.rmdir()
+            outside_presence = self.root / 'outside-presence'
+            outside_presence.mkdir()
+            (outside_presence / ('f' * 24 + '.json')).write_text(json.dumps(
+                {'schema': 1, 'session': 'f' * 24, 'harness': 'codex', 'last_at': self.now - 300, 'state': 'b' * 32}),
+                encoding='utf-8')
+            alias_link = self.vault / '90-Companion'
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(alias_link), str(secret_dir)], check=True, capture_output=True)
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(presence_dir), str(outside_presence)], check=True, capture_output=True)
+            self.addCleanup(lambda: alias_link.rmdir() if alias_link.exists() else None)
+            self.addCleanup(lambda: presence_dir.rmdir() if presence_dir.exists() else None)
+            threads_report = triage.scan_stale_threads(self.vault, self.now, state=self.state)
+            self.assertEqual(threads_report['status'], 'unavailable')
+            self.assertNotIn('JUNCTION-LEAK', json.dumps(threads_report))
+            summary = self.summary()
+            self.assertEqual(summary['active_presence'], 0)
+            self.assertEqual(summary['active_threads'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
