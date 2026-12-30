@@ -90,7 +90,7 @@ function isSubagent(ctx) {
   }
 }
 
-function send(state, event, payload) {
+function send(state, event, payload, ctx) {
   // Fail open: any transport failure means no context, never a broken OMP turn.
   return new Promise((resolve) => {
     try {
@@ -107,7 +107,8 @@ function send(state, event, payload) {
         })
       child.on("error", () => resolve(""))
       child.stdin.on("error", () => {})
-      child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }))
+      const cwd = typeof ctx?.cwd === "string" && ctx.cwd ? { cwd: ctx.cwd } : {}
+      child.stdin.end(JSON.stringify({ hook_event_name: event, ...cwd, ...payload }))
     } catch {
       resolve("")
     }
@@ -142,7 +143,7 @@ export default function (pi) {
 
   const startSession = async (ctx, source) => {
     const session = inVaultOf(ctx)
-    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session, source }))
+    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session, source }, ctx))
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -159,7 +160,7 @@ export default function (pi) {
     const session = inVaultOf(ctx)
     if (!session) return
     const prompt = typeof event?.prompt === "string" ? event.prompt : ""
-    let text = await send(state, "UserPromptSubmit", { prompt, session_id: session })
+    let text = await send(state, "UserPromptSubmit", { prompt, session_id: session }, ctx)
     const opening = pinned.get(session)
     if (opening !== undefined) {
       pinned.delete(session)
@@ -181,17 +182,17 @@ export default function (pi) {
     // A partly applied edit is an error too, but names the files it changed; ast_edit names none.
     if (event?.isError && tool !== "ast_edit" && !event.details?.editedPaths?.length) return
     const session = inVaultOf(ctx)
-    if (session) await send(state, "PostToolUse", { session_id: session })
+    if (session) await send(state, "PostToolUse", { session_id: session }, ctx)
   })
 
   pi.on("session_stop", async (_event, ctx) => {
     const session = inVaultOf(ctx)
-    if (session) await send(state, "Stop", { session_id: session })
+    if (session) await send(state, "Stop", { session_id: session }, ctx)
   })
 
   pi.on("session_before_compact", async (_event, ctx) => {
     const session = inVaultOf(ctx)
-    if (session) await send(state, "PreCompact", { session_id: session })
+    if (session) await send(state, "PreCompact", { session_id: session }, ctx)
   })
 
   pi.on("session_shutdown", async (_event, ctx) => {
@@ -200,7 +201,7 @@ export default function (pi) {
     // Forget the decision for sub-agents too: inVaultOf returns null for them.
     subagents.delete(id)
     pinned.delete(id)
-    if (session) await send(state, "SessionEnd", { session_id: session })
+    if (session) await send(state, "SessionEnd", { session_id: session }, ctx)
   })
 }
 '''

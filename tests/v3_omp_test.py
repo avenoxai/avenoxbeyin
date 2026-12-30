@@ -454,6 +454,27 @@ console.log(JSON.stringify({{
         self.assertEqual(data['win32'][0], 'c:/users/dev/vault')
         self.assertEqual(data['win32'][1], 'c:/users/dev/vault')
 
+    @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
+    def test_omp_forwards_ctx_cwd_when_host_process_runs_in_another_vault(self):
+        other_vault = Path(self.temp.name) / 'other-vault'
+        other_vault.mkdir()
+        (other_vault / '.beyin-runtime.json').write_text(
+            json.dumps({'state': str(self.state / 'other-state')}), encoding='utf-8'
+        )
+        env = inherited_env(
+            PLUGIN_PATH=str(self.hook_file),
+            OMP_CWD=str(self.vault),
+            OMP_OUTSIDE=str(Path(self.temp.name) / 'elsewhere'),
+            BEYIN_V3_NO_SPAWN='1',
+        )
+        patient_install(self.vault)
+        proc = subprocess.run([BUN, 'run', str(self.driver)], env=env,
+                              capture_output=True, text=True, encoding='utf-8', cwd=other_vault)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertIn('OMP köprüsü kuruldu', result['first'] or '')
+        self.assertNotIn('another vault or a copy of one', result['first'] or '')
+
 
 if __name__ == '__main__':
     unittest.main()
