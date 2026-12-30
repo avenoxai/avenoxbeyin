@@ -366,14 +366,13 @@ def resolve_active_project(vault, cwd):
         # A trailing slash includes the working directory itself in the engine's scope check. A folder
         # named only by a skipped entry never takes its parent's project.
         project = record_scope({"source": rel_path + "/"}, scopes)
-        if project is BLOCKED_SCOPE:
-            return None
         if isinstance(project, str):
             return project
 
     parts = rel_path.split("/")
     if len(parts) >= 2 and is_project_parent_folder(parts[0]):
-        return parts[1]
+        if not (scopes and record_scope({"source": f"{parts[0]}/{parts[1]}/"}, scopes) is BLOCKED_SCOPE):
+            return parts[1]
     return None
 
 
