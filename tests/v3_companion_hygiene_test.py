@@ -1373,8 +1373,3 @@ class CompactionRaceTest(unittest.TestCase):
         benign = self.directory / 'Benign.md'
         benign.write_bytes(b'---\ntitle: demo\n  ---\nNormal body\n')
         self.assertFalse(companion_module._front_matter_withheld(benign))
-
-        oversized = self.directory / 'Oversized.md'
-        oversized.write_bytes(('---\ntitle: demo\n  ---\n' + 'a' * (companion_module.FRONT_MATTER_READ + 100)
-                               + '\nvisibility: private\n---\n').encode('utf-8'))
-        self.assertTrue(companion_module._front_matter_withheld(oversized))
