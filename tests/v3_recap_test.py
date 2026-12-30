@@ -663,6 +663,14 @@ class DailySummaryTest(InstalledVault):
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
+    def test_an_open_section_with_the_status_on_the_next_line_keeps_the_task_due(self):
+        body = '## İlk teslim\nDurum: Bitti\n## İkinci teslim\n'
+        self.task('Kargo', 'due_at: 2020-01-01', status='open', body=body + 'Durum:\nKurye bekleniyor.')
+        self.task('Sipariş', 'due_at: 2020-01-01', status='open', body=body + 'Durum: Tamamlandı')
+        attention = self.section(self.human(), ATTENTION)
+        self.assertIn('"Kargo" görevinin son tarihi 2020-01-01 idi', attention)
+        self.assertNotIn('Sipariş', attention)
+
     def test_a_fence_behind_a_line_separator_hides_no_topic(self):
         pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
         self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
