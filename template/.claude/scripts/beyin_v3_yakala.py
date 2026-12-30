@@ -2731,7 +2731,6 @@ def _list_blocks(lines):
 def _update_links(body, name, links, old):
     """Bring a card's link section to `links`; every other line in it is the person's and stays."""
     def section(match):
-        # Spaces on the outer lines can mark indented code or a hard Markdown break.
         lines = match[1].strip('\n').split('\n')
         # A link taken off the list loses its bare line, but not one that carries the person's note.
         gone = {start for start, end in _list_blocks(lines)[0] if end == start + 1 and lines[start][:2] == '- '
@@ -2746,8 +2745,8 @@ def _update_links(body, name, links, old):
         elif missing and any(line.strip() for line in lines):
             missing = [''] * bool(after) + missing + [''] * (after < len(lines))
         lines[after:after] = missing
-        text = '\n'.join(lines).strip('\n') if any(line.strip() for line in lines) else ''
-        return '## ' + name + '\n\n' + text + '\n\n' if text else ''
+        text = '\n'.join(lines).strip('\n')  # spaces on the outer lines are the person's too
+        return '## ' + name + '\n\n' + text + '\n\n' if text.strip() else ''
     return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
