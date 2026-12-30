@@ -713,11 +713,12 @@ class WebWriteTest(WebFixture):
 
     def test_a_task_closed_in_its_body_is_open_here_only_when_triage_keeps_it_open(self):
         for name, status, body in (('bitti', 'status: open\n', 'Durum: Tamamlandı'), ('durumsuz', '', '**Status:** done'),
+                                   ('yeniden', '', 'Status: done\nStatus: active'),
                                    ('cumle', '', 'Durum: eski vana sızdırıyor'), ('aktif', 'status: active\n', 'Durum: Tamamlandı')):
             self.write(f'tasks/{name}.md', f'---\nid: g-{name}\nkind: task\n{status}---\n# {name}\n\n{body}\n')
         self.core.run('sync')
         data = self.api('gorevler')
-        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle'})
+        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle', 'g-yeniden'})
         self.assertEqual(data['acik_sayilari']['toplam'], self.api('gozden-gecir')['gorevler']['open_count'])
 
     def test_the_status_of_a_task_file_without_id_or_revision_can_change_here(self):
@@ -855,6 +856,15 @@ class WebSnippetTest(unittest.TestCase):
     def test_middle_match_keeps_its_existing_context(self):
         text = 'Ön bilgi. ' * 20 + 'Işık ayarı' + ' Son bilgi.' * 20
         self.assertEqual(web._snippet(text, 'isik'), '…' + text[120:360] + '…')
+
+    def test_turkish_combining_dot_i_matches_in_text_and_query(self):
+        text = 'Ön bilgi. ' * 25 + 'İSTANBUL'.lower() + ' kararı alındı. ' + 'Son bilgi. ' * 25
+        for query in ('istanbul', 'İstanbul', 'İSTANBUL'):
+            with self.subTest(query=query):
+                self.assertIn('kararı alındı.', web._snippet(text, query, width=80))
+        plan_text = 'Ön bilgi. ' * 25 + 'İş planı burada. ' + 'Son bilgi. ' * 25
+        self.assertIn('İş planı burada.', web._snippet(plan_text, 'İŞ'.lower(), width=80))
+        self.assertEqual(web._snippet('Kısa metin.', '   ', width=80), 'Kısa metin.')
 
 
 class WebAssetTest(unittest.TestCase):

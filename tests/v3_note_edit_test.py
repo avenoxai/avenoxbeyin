@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import stat
 import subprocess
@@ -250,6 +251,17 @@ class NoteEditTest(unittest.TestCase):
         self.counted_once(source, encrypt)
         self.note_edit_cli(source, (encrypt + '\n', ''), (badges, badges + '\n' + archive))
         self.assertNotIn(archive, self.rule_counts())
+
+    def test_rewording_after_a_heading_edit_keeps_the_repeat_count(self):
+        source = 'companion/Kurallar.md'
+        old = '- Haftalık raporu cuma günü ekibe gönder.'
+        new = old.replace('cuma', 'pazartesi')
+        self.write(source, ('# Plan\n' + old + '\n').encode())
+        self.counted_once(source, old)
+        result = self.note_edit_cli(source, ('# Plan', '# Ekip'),
+                                    ('# Ekip\n' + old, '# Ekip\n' + new))
+        self.assertEqual(result['status'], 'written')
+        self.assertEqual(self.rule_counts(), {new: 2})
 
     def test_a_rule_replaced_in_the_same_edit_hands_its_count_to_the_new_wording(self):
         # The old line replaced by the new one inside one edit is the explicit evidence; the
@@ -702,6 +714,40 @@ class NoteEditTest(unittest.TestCase):
         self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
 
     @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_preserves_cocoa_and_finder_attributes(self):
+        path = self.write()
+        values = {
+            'com.apple.TextEncoding': b'utf-8;134217984',
+            'com.apple.FinderInfo': bytes(9) + b'\x0c' + bytes(22),  # a color label
+            'com.apple.metadata:_kMDItemUserTags': plistlib.dumps(['Beyin\n6'], fmt=plistlib.FMT_BINARY),
+            'com.apple.metadata:kMDItemWhereFroms': plistlib.dumps(['https://example.com/'], fmt=plistlib.FMT_BINARY),
+        }
+        for key, value in values.items():
+            result = subprocess.run(['/usr/bin/xattr', '-wx', key, value.hex(), path], capture_output=True)
+            if result.returncode:
+                self.skipTest(f'fixture filesystem refused {key}')
+        self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+        for key, value in values.items():
+            with self.subTest(key=key):
+                output = subprocess.check_output(['/usr/bin/xattr', '-px', key, path])
+                self.assertEqual(bytes.fromhex(output.decode('ascii')), value)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_names_the_refused_darwin_attribute(self):
+        path = self.write()
+        key = 'com.apple.quarantine'
+        result = subprocess.run(['/usr/bin/xattr', '-w', key, '0081;00000000;Beyin;', path], capture_output=True)
+        if result.returncode:
+            self.skipTest('fixture filesystem refused synthetic quarantine attribute')
+        original, value = path.stat(), subprocess.check_output(['/usr/bin/xattr', '-px', key, path])
+        completed = self.run_cli('note-edit', self.request(), '--file', '-')
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertIn(f'non-user note extended attribute: {key}', completed.stdout + completed.stderr)
+        self.assertEqual((path.stat().st_ino, path.read_bytes()), (original.st_ino, b'alpha\nbeta\n'))
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-px', key, path]), value)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
     def test_note_edit_accepts_google_drive_attributes_without_copying_them(self):
         path = self.write()
         drive = 'com.google.drivefs.item-id#S'
@@ -1053,6 +1099,41 @@ class NoteEditTest(unittest.TestCase):
                         api(_DarwinAttributes, {provenance: b'A'}, staged), 1, 2, 0o600)
                 self.assertEqual(str(refused.exception),
                                  'could not verify note extended attributes after applying permissions')
+
+    def test_only_darwin_copies_the_named_cocoa_and_finder_attributes(self):
+        from beyin_v3_note_metadata import _DarwinAttributes, _LinuxAttributes, _apply_permissions_and_attributes
+
+        def apply(kind, source, staged, store=lambda value: value):
+            files = {1: source, 2: staged}
+
+            class Fake:
+                system_managed = getattr(kind, 'system_managed', frozenset())
+                system_restamped = getattr(kind, 'system_restamped', frozenset())
+                copied = getattr(kind, 'copied', frozenset())
+                names = staticmethod(lambda fd: set(files[fd]))
+                get = staticmethod(lambda fd, name: files[fd][name])
+                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, store(value)))
+
+            _apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
+
+        with patch.object(os, 'fchmod', create=True):
+            for name in (b'com.apple.TextEncoding', b'com.apple.FinderInfo',
+                         b'com.apple.metadata:_kMDItemUserTags', b'com.apple.metadata:kMDItemWhereFroms'):
+                with self.subTest(name=name):
+                    staged = {}
+                    apply(_DarwinAttributes, {name: b'A'}, staged)
+                    self.assertEqual(staged, {name: b'A'})
+                    # A value the file system did not keep, a name the note lacks and Linux are refused.
+                    with self.assertRaisesRegex(OSError, f'permissions: {os.fsdecode(name)}$'):
+                        apply(_DarwinAttributes, {name: b'A'}, {}, store=lambda value: b'B')
+                    with self.assertRaisesRegex(OSError, 'inherited different'):
+                        apply(_DarwinAttributes, {}, {name: b'A'})
+                    with self.assertRaisesRegex(OSError, f'non-user .*: {os.fsdecode(name)}$'):
+                        apply(_LinuxAttributes, {name: b'A'}, {})
+            # Names match exactly, and the message says which one blocks the note.
+            for name in (b'com.apple.quarantine', b'com.apple.textencoding', b'com.apple.metadata:other'):
+                with self.subTest(name=name), self.assertRaisesRegex(OSError, f'non-user .*: {os.fsdecode(name)}$'):
+                    apply(_DarwinAttributes, {b'com.apple.TextEncoding': b'A', name: b'X'}, {})
 
     def test_linux_ntfs3_permission_attributes_may_differ_on_the_staged_note(self):
         """ntfs3 stamps $LX* on files Linux creates, not on notes Windows wrote (#1601)."""

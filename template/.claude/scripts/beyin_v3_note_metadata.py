@@ -157,6 +157,11 @@ class _DarwinAttributes(_LibcAttributes):
     # A staging file that lived long enough to get its own id would replace the
     # note's Drive item with a new one.
     provider_identity = frozenset({b'com.google.drivefs.item-id#S'})
+    # Plain facts about the file that macOS apps leave on a note: the text encoding of a
+    # Cocoa save, Finder info and tags, the download address. The staged note gets the same
+    # values. com.apple.quarantine is a security decision and stays refused.
+    copied = frozenset({b'com.apple.TextEncoding', b'com.apple.FinderInfo',
+                        b'com.apple.metadata:_kMDItemUserTags', b'com.apple.metadata:kMDItemWhereFroms'})
 
     def __init__(self):
         import ctypes
@@ -296,11 +301,12 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
     restamped = names & getattr(api, 'system_restamped', frozenset())
-    for name in names:
-        if name.startswith(b'user.'):
+    copied = getattr(api, 'copied', frozenset())
+    for name in sorted(names):
+        if name.startswith(b'user.') or name in copied:
             api.set(staged, name, api.get(source, name))
         elif name not in inherited and name not in restamped:
-            raise OSError('cannot safely transfer a non-user note extended attribute')
+            raise OSError(f'cannot safely transfer a non-user note extended attribute: {os.fsdecode(name)}')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
     if (api.names(staged) - system_managed) | restamped != names:

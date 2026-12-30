@@ -251,8 +251,10 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     cards = [(card[2:] == (label, body) or _step_key(session, "card", *card[2:]) in saved, *card)
              for card in _own_cards(content, short)]
     ours, start, stop, *known = max(cards, key=lambda card: card[0], default=(False, 0, 0))
-    if ours and not body and card.get("body", "") is not None:
-        body = known[1]  # a new label alone keeps the text
+    if ours and (not body or card.get("_goal_only")) and card.get("body", "") is not None:
+        # A new label alone keeps the text. A goal that comes with it replaces the one above that text.
+        kept = re.sub(r"(?s)\AOturum hedefi: .*?neye dokunuldu\?\n?", "", known[1]) if body else known[1]
+        body = (body + "\n" + kept).strip()
     owner, key = _step_key(session, "card-owner"), _step_key(session, "card", label, body)
     asked = (short, label, body), {key: "", owner: saved.get(owner, "")}, {owner: key}
     if seen is not None:
@@ -657,7 +659,7 @@ def _ref_paths(vault, ref):
         for key in (lambda path: unicodedata.normalize("NFC", path).casefold(), dir_key):
             wanted = tuple(map(key, names))
             found = found or [Path(file) for file in files if key(file).endswith(wanted)]
-    return [vault / ref, *found]
+    return [vault / plain, *found]
 
 
 def _withheld_refs(vault, state, refs, seen=()):
@@ -725,7 +727,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     # None from the caller is a failed project lookup: no key, so touched and evidence stay unknown.
     log_key = session if write_session is ... else write_session
     try:
-        if not dry_run and log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
+        if log_key and not re.fullmatch(r"[0-9a-f]{24}", log_key):
             log_key = session_key(log_key, vault)
     except Exception:
         log_key = None  # the write log is optional: no key gives unknown evidence, never a failed checkpoint
@@ -788,7 +790,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if review['other_named_sources']:
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
-        card = dict(card, body='\n'.join(lines) + '\n' + (card.get('body') or ''))
+        text = card.get('body') or ''
+        card = dict(card, body='\n'.join(lines) + '\n' + text, _goal_only=not text.strip())
     for step, data, filename, kind in (("card", card, "Last-Session.md", "card"),
                                         ("threads", request.get("threads"), "Threads.md", "next step")):
         if not data:

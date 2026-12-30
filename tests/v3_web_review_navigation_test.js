@@ -7,11 +7,8 @@ const vm = require('node:vm');
 
 class Element {
   constructor(id) {
-    this.id = id;
-    this.children = [];
-    this.textContent = '';
-    this.events = new Map();
-    this.classList = { add() {} };
+    this.id = id; this.children = []; this.textContent = '';
+    this.events = new Map(); this.classList = { add() {} };
   }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children.filter(c => c != null && c !== false)); }
@@ -22,20 +19,12 @@ class Element {
 }
 
 const nodes = new Map();
-const get = id => {
-  if (!nodes.has(id)) { nodes.set(id, new Element(id)); }
-  return nodes.get(id);
-};
-const window = {
-  location: { hash: '#gozden-gecir' },
-  addEventListener(name, handler) { this[name] = handler; },
-};
+const get = id => nodes.get(id) ?? nodes.set(id, new Element(id)).get(id);
+const window = { location: { hash: '#gozden-gecir' }, addEventListener(name, handler) { this[name] = handler; } };
 const document = {
   querySelector: () => ({ content: '1' }),
-  querySelectorAll: selector => selector === '.gorunum'
-    ? ['gorunum-gozden-gecir', 'gorunum-arama'].map(get) : [],
-  getElementById: get,
-  createElement: getTag => new Element(getTag),
+  querySelectorAll: s => s === '.gorunum' ? ['gorunum-gozden-gecir', 'gorunum-arama'].map(get) : [],
+  getElementById: get, createElement: tag => new Element(tag),
   addEventListener(name, handler) { this[name] = handler; },
 };
 const pending = [];
@@ -45,18 +34,13 @@ const fetch = url => url === './api/durum'
 vm.runInNewContext(fs.readFileSync(0, 'utf8'), { Node: Element, window, document, fetch, setTimeout() {} });
 document.DOMContentLoaded();
 
-function navigate(hash) {
-  window.location.hash = hash;
-  window.hashchange();
-}
+function navigate(hash) { window.location.hash = hash; window.hashchange(); }
 function next(path) {
   const request = pending.shift();
   assert.equal(request && request.url, path);
   return request;
 }
-function respond(request, data) {
-  request.resolve({ ok: true, json: async () => data });
-}
+function respond(request, data) { request.resolve({ ok: true, json: async () => data }); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const route = './api/gozden-gecir';
 const inbox = get('gozden-inbox');
@@ -84,6 +68,24 @@ async function test() {
   respond(oldPreview, { baslik: 'Late', kaynak: 'notes/current.md', metin: 'Late preview' });
   await flush();
   assert.equal(preview.textContent, 'Kayıt seçin…', 'preview completed after leaving the panel');
+
+  // After opening a result, a different search must not keep that note beside an empty list.
+  const search = query => {
+    get('arama-sorgu').value = query;
+    get('arama-formu').events.get('submit')({ preventDefault() {} });
+    return next('./api/ara?q=' + query);
+  };
+  respond(search('fatura'), { sonuclar: [{ id: 'jan', baslik: 'Ocak', ozet: 'Fatura' }] });
+  await flush();
+  get('arama-sonuclari').children[0].events.get('click')();
+  respond(next('./api/kayit?id=jan'), { baslik: 'Ocak', kaynak: 'ocak.md', metin: 'Ocak faturası' });
+  await flush();
+  assert.equal(get('onizleme').textContent, 'Ocak faturası');
+  respond(search('tatil'), { sonuclar: [] });
+  await flush();
+  assert.match(get('arama-sonuclari').text(), /Sonuç yok/);
+  assert.equal(get('onizleme').textContent, '');
+  assert.equal(get('onizleme-baslik').textContent, 'Önizleme');
 
   navigate('#gozden-gecir');
   const rejected = next(route);

@@ -29,6 +29,23 @@ class RelativeLinks(VaultFixture):
         self.assertEqual(self.linked_paths("Sera/Plan.md"), {"Sera/Odak.md"})
         self.assertEqual(self.linked_paths("Bostan/Plan.md"), set())
 
+    def test_a_filename_wins_over_another_notes_title_in_both_directions(self):
+        self.note("Sera/Odak.md", "# Odak\n\nTakvim için [[Plan]] bağlantısını izle.")
+        self.note("Bostan/Plan.md", "# Takvim\n\nSulama sabah yapılacak.")
+        self.note("Arsiv/Baska.md", "# Plan\n\nİlkbaharda eski planı gözden geçir.")
+        self.corpus.refresh()
+        doc = self.corpus.db.execute("SELECT * FROM docs WHERE path='Sera/Odak.md'").fetchone()
+        self.assertEqual([row["path"] for row in self.corpus._link_targets(doc, "Plan")], ["Bostan/Plan.md"])
+        self.assertEqual(self.linked_paths("Sera/Odak.md"), {"Bostan/Plan.md"})
+        self.assertEqual(self.linked_paths("Bostan/Plan.md"), {"Sera/Odak.md"})
+        self.assertEqual(self.linked_paths("Arsiv/Baska.md"), set())
+
+    def test_a_title_still_resolves_without_a_matching_file(self):
+        self.note("Sera/Odak.md", "# Odak\n\nTakvim için [[Plan]] bağlantısını izle.")
+        self.note("Bostan/Not.md", "# Plan\n\nSulama sabah yapılacak.")
+        self.corpus.refresh()
+        self.assertEqual(self.linked_paths("Sera/Odak.md"), {"Bostan/Not.md"})
+
     def test_explicit_relative_paths_disambiguate_both_directions(self):
         self.note("Sera/Gun/Odak.md", "# Odak\n\n[plan](../Yeni%20Plan.md#ilk) ve [saat](./Saat.md)")
         for folder in ("Sera", "Bostan"):

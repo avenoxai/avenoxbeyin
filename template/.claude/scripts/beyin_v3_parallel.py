@@ -74,7 +74,7 @@ def receipt_session(session_id):
 
 def _folder(state, create=False, name=MARKERS):
     folder = Path(state) / name
-    if folder.is_symlink():
+    if folder.resolve() != Path(state).resolve() / name:  # a link or a Windows junction
         return None
     if create:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)

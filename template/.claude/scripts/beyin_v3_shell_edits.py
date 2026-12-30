@@ -284,7 +284,7 @@ def markdown_tokens(command, powershell=False, *, scripts=None):
         if powershell and double:
             # Two apostrophes in a double-quoted word stay two.
             text = _POWERSHELL_QUOTED_ESCAPE.sub(r'\1', text.replace(_HELD, "''"))
-        add(text if powershell or not double else _ESCAPE.sub(r'\1', text))
+        add(text if powershell or not double else _POSIX_QUOTED_ESCAPE.sub(r'\1', text))
         flag = _INLINE_FLAG.search(command[max(0, start - 16):start]) if scripts is not None else None
         if flag:
             # One level only; inside a double-quoted script only the shell's own escapes go.

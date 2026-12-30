@@ -68,6 +68,30 @@ class TaskDuePriorityTest(SearchCase):
         self.assertEqual(ids(self.store.due_tasks_context(today=TODAY)), ['tarihli'])
         self.assertNotIn('{{title}}', self.opening())
 
+    def test_an_archived_task_stays_searchable_without_a_due_reminder(self):
+        from beyin_v3_recap import _collect_tasks
+
+        for name, folder in (('retired', 'tasks/Arşiv'), ('old', 'Görevler/Atlas/Archive'),
+                             ('live', 'tasks/Arşivleme'), ('kept', 'Projeler/Archive')):
+            self.task(name, source=f'{folder}/{name}.md', title=name, due_at='2020-01-01',
+                      text=f'Quartz {name} tracking', project='Quartz')
+        expected = {'live', 'kept'}
+        for read in (self.store.due_tasks_context, self.store.snapshot_context):
+            with self.subTest(view=read.__name__):
+                self.assertEqual(set(ids(read(today=TODAY, budget_chars=4000))), expected)
+        with self.subTest(view='project'):
+            project = self.project()
+            self.assertIn('- live', project)
+            self.assertNotIn('- retired', project)
+        with self.subTest(view='board'):
+            board = web.Core(self.vault, self.state, None).tasks()
+            self.assertEqual({task['id'] for task in board['gorevler']}, expected)
+        with self.subTest(view='recap'), self.store._connect() as db:
+            pending, late, incomplete = _collect_tasks(self.store, db, date.fromisoformat(TODAY), lambda source: True)
+            self.assertFalse(incomplete)
+            self.assertEqual({task['title'] for task in pending + late}, expected)
+        self.assertIn('retired', ids(self.store.retrieve('Quartz retired tracking', explicit=True)))
+
     def test_the_opening_comes_beside_an_engine_older_than_the_due_list(self):
         # An interrupted update from 3.10.0 or a rollback to it: the companion file is newer than beyin_v3.py.
         self.task('kargo', due_at=TODAY)

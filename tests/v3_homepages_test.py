@@ -74,6 +74,24 @@ class HomepageTest(Applications):
                     source.unlink()
                     os.replace(moved, source)
 
+    def test_a_removed_fact_does_not_block_an_independent_edit_on_the_same_homepage(self):
+        self.change('notes/aksam.md', facts={'adres': 'Eski adres'})
+        self.home_edit('-->Eski adres<!--', '-->Yeni adres<!--')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(self.values(), {'adres': 'Yeni adres'})
+        self.assertEqual(report['conflicts'], [])
+        warning, = report['warnings']
+        self.assertEqual((warning['source'], warning['field']), ('notes/aksam.md', 'facts.gorusme'))
+        self.assert_replay()
+
+    def test_a_deleted_note_does_not_block_an_edit_of_another_notes_fact(self):
+        (self.vault / 'notes/aksam.md').unlink()
+        before, _, after = self.home.read_text(encoding='utf-8').rpartition('-->12 Kasım<!--')
+        self.home.write_text(before + '-->15 Kasım<!--' + after, encoding='utf-8')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(self.values('gunduz')['gorusme'], '15 Kasım')
+        self.assertEqual({warning['source'] for warning in report['warnings']}, {'notes/aksam.md'})
+
     def test_independent_edits_merge_with_personal_text(self):
         path = self.state / 'homepage-selections.json'
         path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())

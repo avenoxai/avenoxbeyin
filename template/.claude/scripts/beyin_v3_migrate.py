@@ -227,7 +227,8 @@ def migration_guard(vault_root, state_dir):
                 try:
                     manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
                 except (OSError, ValueError) as exc:
-                    raise RuntimeError('invalid v3-install.json; reconcile the install manifest before migration') from exc
+                    raise RuntimeError(('unreadable' if isinstance(exc, OSError) else 'invalid') +
+                                       ' v3-install.json; reconcile the install manifest before migration') from exc
                 if not isinstance(manifest_data, dict):
                     raise RuntimeError('invalid v3-install.json; expected an object')
             kept = manifest_data.get('kept_legacy', [])

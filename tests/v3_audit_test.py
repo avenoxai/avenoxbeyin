@@ -316,6 +316,72 @@ class MemoryAuditorTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.audit(target_file='knowledge/alias.md', min_shared=3)
 
+    def test_captured_file_target_with_parent_traversal_is_refused(self):
+        self._public_twin()
+        captured = self.vault / 'yakala' / 'dosyalar' / 'captured.md'
+        captured.parent.mkdir(parents=True)
+        (captured.parent / 'sub').mkdir()
+        captured.write_text("---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzyakalagizli\n", encoding='utf-8')
+        for target in ('yakala/dosyalar/captured.md', 'yakala/dosyalar/sub/../captured.md'):
+            with self.subTest(target=target), self.assertRaises(ValueError) as caught:
+                self.audit(target_file=target, min_shared=3)
+            self.assertNotIn('zzyakala', str(caught.exception))
+        alias = self.vault / 'alias'
+        try:
+            alias.symlink_to(captured.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return
+        with self.assertRaises(ValueError) as caught:
+            self.audit(target_file='alias/captured.md', min_shared=3)
+        self.assertNotIn('zzyakala', str(caught.exception))
+
+    def test_directory_junction_or_reparse_link_is_not_scanned(self):
+        import shutil
+        from types import SimpleNamespace
+        self._public_twin()
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'ext.md').write_text(
+            "---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzoutsidecanary\n", encoding='utf-8')
+        kasa = self.vault / 'Kasa'
+        kasa.mkdir()
+        (kasa / 'finans.md').write_text(
+            "---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzkasacanary\n", encoding='utf-8')
+        jkasa, jout = self.knowledge / 'jkasa', self.knowledge / 'jout'
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if Path(path) in (jkasa, jout):
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_reparse_tag=0xA0000003)
+            return info
+
+        jkasa.mkdir()
+        (jkasa / 'finans.md').write_text(
+            "---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzkasacanary\n", encoding='utf-8')
+        jout.mkdir()
+        (jout / 'ext.md').write_text(
+            "---\nupdated_at: 2026-10-02\n---\n" + self.SHARED + "zzoutsidecanary\n", encoding='utf-8')
+        with mock.patch.object(os, 'lstat', fake_lstat):
+            report = self.audit(min_shared=3)
+            self.assertEqual(report['notes_scanned'], 1)
+            self.assertNotIn('zzkasacanary', json.dumps(report))
+            self.assertNotIn('zzoutsidecanary', json.dumps(report))
+        shutil.rmtree(jkasa)
+        shutil.rmtree(jout)
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(kasa), str(jkasa))
+            self.addCleanup(jkasa.rmdir)
+            _winapi.CreateJunction(str(outside), str(jout))
+            self.addCleanup(jout.rmdir)
+            report = self.audit(min_shared=3)
+            self.assertEqual(report['notes_scanned'], 1)
+            self.assertNotIn('zzkasacanary', json.dumps(report))
+            self.assertNotIn('zzoutsidecanary', json.dumps(report))
+            with self.assertRaises(ValueError):
+                self.audit(target_file='knowledge/jkasa/finans.md', min_shared=3)
+
     def test_turkish_status_flip_is_found_in_stemmed_text(self):
         """The #372 example in real Turkish spelling, with no frontmatter status to lean on."""
         (self.knowledge / 'baglanti-1.md').write_text(

@@ -3,6 +3,7 @@
 import importlib.util
 import errno
 import hashlib
+import itertools
 import re
 import json
 import os
@@ -506,6 +507,25 @@ class HookInstallerTest(unittest.TestCase):
         (self.state / 'secret-patterns.txt').write_text('1907\n', encoding='utf-8')
         self.assertEqual(self.hook.screened('kilit 1907 ' * 40 + 'SON', self.vault, self.state, harness='claude'),
                          'kilit [REDACTED] ' * 40 + 'SON')
+
+    def test_a_passage_that_starts_inside_a_private_key_shows_none_of_its_lines(self):
+        engine = self.seed()
+        rows = [hashlib.sha512(b'%d' % row).hexdigest()[:62] + '/z' for row in range(24)] + ['Qm9vdHN0cmFw' * 2 + '==']
+        digest = hashlib.sha256(b'surum').hexdigest()
+        note = self.vault / 'knowledge/kuvars.md'
+        note.parent.mkdir(parents=True, exist_ok=True)
+        text = '\n\n'.join(['# Sunucu', 'Bakım pazar sabahı yapılır. ' * 60,
+                            '\n'.join(['-----BEGIN RSA PRIVATE KEY-----', *rows, '-----END RSA PRIVATE KEY-----']),
+                            f'Kuvars yedekleri bu anahtarla alınır.\n\n{digest}', 'Fatura ay başında gelir. ' * 60])
+        for number, (ending, setting) in enumerate(itertools.product((b'\n', b'\r\n'), ('false', 'true'))):
+            note.write_bytes(text.encode().replace(b'\n', ending))  # Windows ends a line with two characters
+            engine.sync()
+            (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": %s}' % setting, encoding='utf-8')
+            shown = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', session_id=f'k{number}',
+                                     prompt='Kuvars yedekleri nasıl alınır?'))['hookSpecificOutput']['additionalContext']
+            self.assertIn('Kuvars yedekleri bu anahtarla', shown)
+            self.assertIn(digest, shown)  # a checksum is no key
+            self.assertEqual(any(row in shown for row in rows), setting == 'false', shown)
 
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
@@ -1136,6 +1156,27 @@ class HookInstallerTest(unittest.TestCase):
                     engine.receipt(f'{name}-1', summary, refs, 'claude', session=session)
                     self.assertEqual(self.lifecycle('Stop', name), {})
                     os.utime(note, (0, 0))  # keep the folder scan of the next case honest
+
+    def test_a_lesson_kept_as_a_rule_needs_no_second_note(self):
+        # #4217: the guide sends a rule to Kurallar.md; Stop asked for a note under knowledge/ as well.
+        engine = self.seed()
+        for index, folder in enumerate(('🔮 850-Companion', '🏰 300-Projects/ornek')):
+            for case, silent in (('opens', True), ('later', True), ('not-shown', False), ('old', False)):
+                with self.subTest(folder=folder, case=case):
+                    name = f'rule-{index}-{case}'
+                    note = self.vault / folder / 'Kurallar.md'
+                    note.parent.mkdir(parents=True, exist_ok=True)
+                    if case != 'opens':
+                        self.lifecycle('PostToolUse', name, tool_input={'file_path': str(self.vault / 'notes/task.md')})
+                    note.write_text('# Kurallar\n- WAL en az 5 sn.\n', encoding='utf-8')
+                    if case == 'opens':
+                        self.lifecycle('PostToolUse', name, tool_input={'file_path': str(note)})
+                    if case == 'old':
+                        os.utime(note, (0, 0))
+                    refs = ['notes/task.md'] + [note.relative_to(self.vault).as_posix()] * (case != 'not-shown')
+                    engine.receipt(name, 'Bitti.\nÖğrenilen: WAL en az 5 sn.', refs, 'claude', session=session_key(name))
+                    stop = self.lifecycle('Stop', name)
+                    self.assertEqual(stop, {}) if silent else self.assertIn('Learnings were reported', stop['reason'])
 
     def test_stop_receipt_reminder_passes_without_edits(self):
         self.assertEqual(self.lifecycle('Stop', 'no-edits'), {})

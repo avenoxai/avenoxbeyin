@@ -243,7 +243,7 @@ def _validate(data, schema, path):
 
 
 def _normalize_text(text: str) -> str:
-    return _SPACE_RE.sub(" ", text.strip()).casefold()
+    return _SPACE_RE.sub(" ", text.strip()).casefold().replace("\u0307", "")
 
 
 def distinct_events(records):
@@ -932,7 +932,9 @@ def _adjudicate_candidate(cand, state):
     sources, copies = state.count_distinct_events(cand["source_ids"])
     is_skill = cand["kind"] == "skill"
     skill = cand["skill"]
-    successes, repeats = state.count_distinct_events(cand["success_ids"]) if is_skill else (0, [])
+    # The reviewer may have called one of these passages a counterexample. It cannot count for both sides.
+    positive = [i for i in cand["success_ids"] if i not in cand["counter_ids"]]
+    successes, repeats = state.count_distinct_events(positive) if is_skill else (0, [])
     duplicate = bool((copies and sources < 2) or (repeats and successes < 2))
     approved = verdict in ("approve", "plan_conflict") or (verdict == "revise" and decision == "update")
     unresolved = bool(cand["counter_ids"]) and (not approved or (is_skill and not skill["exception"]))

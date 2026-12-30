@@ -50,7 +50,7 @@ _ISO_STAMP_RE = re.compile(
     r'(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?'
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
-_DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{2})([-/.])(\d{2})\2(\d{4})(?!\d)')
+_DAY_FIRST_RE = re.compile(r'(?<!\d)(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?!\d)')
 _INLINE_ISO_DAY_RE = re.compile(r'(?<!\d)([0-9]{4})-([0-9]{2})-([0-9]{2})(?!\d)')
 
 _NOTE_DATE_KEYS = (
@@ -123,7 +123,7 @@ def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
         prefix = unicodedata.normalize('NFC', cdir.rstrip('/')) + '/'
         if rel.startswith(prefix):
             sub = rel[len(prefix):]
-            if sub in _COMPANION_STRUCTURAL_FILES or sub.startswith(('Arşiv/', 'Arsiv/', 'Archive/')):
+            if sub in _COMPANION_STRUCTURAL_FILES or fold(sub.partition('/')[0]) in ('arsiv', 'archive'):
                 return True
     return False
 

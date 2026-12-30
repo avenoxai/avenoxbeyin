@@ -6,11 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 class Element {
-  constructor() {
-    this.children = [];
-    this.textContent = '';
-    this.classList = { add() {}, toggle() {} };
-  }
+  constructor() { this.children = []; this.textContent = ''; this.classList = { add() {}, toggle() {} }; }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
@@ -20,15 +16,10 @@ class Element {
 }
 
 const nodes = new Map();
-const get = id => {
-  if (!nodes.has(id)) { nodes.set(id, new Element()); }
-  return nodes.get(id);
-};
+const get = id => nodes.get(id) ?? nodes.set(id, new Element()).get(id);
 const window = { location: { hash: '#arama' }, addEventListener(name, handler) { this[name] = handler; } };
 const document = {
-  querySelector: () => ({ content: '1' }),
-  querySelectorAll: () => [],
-  getElementById: get,
+  querySelector: () => ({ content: '1' }), querySelectorAll: () => [], getElementById: get,
   createElement: () => new Element(),
   createTextNode: text => Object.assign(new Element(), { textContent: text }),
   addEventListener(name, handler) { this[name] = handler; },

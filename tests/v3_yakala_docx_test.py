@@ -25,6 +25,26 @@ class YakalaDocxTest(YakalaCase):
         info = {}
         return yakala.extract(self.vault, yakala.find_card(self.vault, captured['id']), {}, info=info), info, captured['id']
 
+    def test_hash_in_the_inbox_name_survives_attachment_processing(self):
+        (self.vault / 'Inbox#1').mkdir()
+        saved = yakala.capture(self.vault, files=[self.file('plan.txt', 'Plan hazır')])
+        self.assertIn('Inbox#1', saved['path'])
+        row, raw = self.isle(saved['id'])
+        self.assertEqual(row['durum'], 'cikarildi')
+        self.assertIn('Plan hazır', raw)
+
+    def test_an_attachment_display_name_is_not_part_of_the_file_name(self):
+        for tail in ('|Kısa ad', '|'):
+            with self.subTest(tail=tail):
+                captured = yakala.capture(self.vault, files=[self.file('plan.docx', docx_bytes(paragraph('Saha planı')))])
+                card = self.vault / captured['path']
+                original = card.read_text(encoding='utf-8')
+                self.assertIn('.docx]]', original)
+                card.write_text(original.replace('.docx]]', '.docx' + tail + ']]'), encoding='utf-8')
+                row, raw = self.isle(captured['id'])
+                self.assertEqual(row['durum'], 'cikarildi')
+                self.assertEqual(raw.count('Saha planı'), 1)
+
     def test_text_and_table_are_saved_as_untrusted_raw_capture(self):
         data = docx_bytes(paragraph('Öğrenim 日本語') + table(['Sonuç 82']))
         (text, method, note), _, card_id = self.capture_and_extract(data)
@@ -52,6 +72,18 @@ class YakalaDocxTest(YakalaCase):
                          'taranmis.pdf: PDF metni çıkarılamadı'):
             self.assertIn(expected, warning)
             self.assertIn(expected, row['not'])
+
+    def test_an_unread_attachment_is_not_hidden_by_successful_text_extraction(self):
+        captured = yakala.capture(self.vault, files=[
+            self.file('rapor.docx', docx_bytes(paragraph('Saha raporu'))),
+            self.file('cizim.png', b'synthetic image'), self.file('liste.xlsx', b'synthetic sheet')])
+        row, raw = self.isle(captured['id'])
+        self.assertIn('Saha raporu', raw)
+        self.assertEqual(row['durum'], 'cikarildi')
+        self.assertNotIn('synthetic', raw)
+        self.assertIn('okunmayan 2 dosya', row.get('not') or '')
+        warning = yakala.find_card(self.vault, captured['id'])['meta']['uyari']
+        self.assertIn('okunmayan 2 dosya', warning)
 
     def test_document_without_text_keeps_agent_review_fallback(self):
         scanned = DRAWING + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + paragraph('   \u00a0  ') + DRAWING
@@ -238,6 +270,15 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(extract_docx(docx_bytes(body)),
                          {'state': 'partial', 'text': 'Kontrol paragrafı\n\nÜrün | Ocak\nElma | 30\n\nSon paragraf',
                           'issues': ['unsupported_content']})
+
+    def test_body_level_bookmarks_and_proofing_markers_keep_ready_state(self):
+        markers = ('<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/>'
+                   '<w:proofErr w:type="spellStart"/><w:proofErr w:type="spellEnd"/>')
+        body = paragraph('Merhaba') + markers + paragraph('Dünya')
+        self.assertEqual(extract_docx(docx_bytes(body)),
+                         {'state': 'ready', 'text': 'Merhaba\n\nDünya', 'issues': []})
+        self.assertEqual(extract_docx(docx_bytes(paragraph('Merhaba') + '<w:customXml/>')),
+                         {'state': 'partial', 'text': 'Merhaba', 'issues': ['unsupported_body_block']})
 
 class CopiedCliDocxTest(CopiedCliCase):
     def capture_and_process(self):

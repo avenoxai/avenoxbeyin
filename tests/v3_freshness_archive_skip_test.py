@@ -53,6 +53,31 @@ class FreshnessArchiveSkipTest(unittest.TestCase):
             self.assertEqual(report["latest_source"], "knowledge/concepts/archive-strategy.md")
             self.assertEqual(report["days_ago"], 2)
 
+    def test_knowledge_freshness_skips_redirected_root_and_subdir(self):
+        from v3_transaction_root_test import link_directory
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            outside = base / "outside"
+            outside.mkdir()
+            secret = outside / "secret.md"
+            secret.write_text("---\nupdated: 2026-12-20\n---\n# External Secret\n", encoding="utf-8")
+
+            root_vault = base / "root-vault"
+            root_vault.mkdir()
+            if not link_directory(outside, root_vault / "knowledge"):
+                self.skipTest("directory links unavailable")
+            report = knowledge_freshness(root_vault, None)
+            self.assertIsNone(report["latest_source"])
+            self.assertIsNone(report["last_distilled_at"])
+
+            sub_vault = base / "sub-vault"
+            (sub_vault / "knowledge").mkdir(parents=True)
+            if not link_directory(outside, sub_vault / "knowledge" / "sub"):
+                self.skipTest("directory links unavailable")
+            report = knowledge_freshness(sub_vault, None)
+            self.assertIsNone(report["latest_source"])
+            self.assertIsNone(report["last_distilled_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

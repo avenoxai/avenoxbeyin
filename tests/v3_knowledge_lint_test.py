@@ -75,6 +75,14 @@ class MarkdownOpenerTest(LintVault):
         self.assertEqual([(item['raw'], item['is_embed']) for item in linter.extract_markdown_links(text)],
                          [('[link](one.png)', False), ('![image](two.png)', True), ('[last](three.md)', False)])
 
+    def test_etiketteki_kacisli_kose_parantez_baglantiyi_bitirmez(self):
+        lines = [r'[Plan \[v2\]](Plan.md)', r'![Şema \[eski\]](Eksik.png)',
+                 r'[Sağ \] işareti](Yok.md)', r'[Açık\](taslak.md)', r'[Yol\\](Plan.md)']
+        report = self.lint({'Dizin.md': '\n'.join(lines), 'Plan.md': '# Plan\n'})
+        self.assertEqual([(row['line'], row['raw'], row['type']) for row in report['broken_links']],
+                         [(2, lines[1], 'embed'), (3, lines[2], 'markdown')])
+        self.assertEqual((report['total_links_count'], report['orphans']), (4, []))
+
     def test_long_indentation_does_not_truncate_the_reported_link(self):
         result = self.lint({'sample.md': ' ' * 4000 + '[label](absent.md)\n'})
         self.assertEqual(result['broken_links'][0]['raw'], '[label](absent.md)')
@@ -461,6 +469,18 @@ class ResolveTest(LintVault):
         # The wikilink in parentheses counts; prose makes no edge, even when it names a real file.
         self.assertEqual((report['total_links_count'], report['orphans']), (5, ['notes/orphan.md']))
 
+    def test_markdown_uzantisiz_eki_yalniz_tam_yolunda_bulur(self):
+        report = self.lint({
+            'LICENSE': b'Lisans metni',
+            'Arşiv/README': b'Eski belge',
+            'notlar/Rehber.md': '[Lisans](../LICENSE) [Kök](/LICENSE)\n'
+                                '[Yanlış klasör](LICENSE) [Yok](../NOTICE)\n'
+                                '[Eski](../Arşiv/README) [Not](Plan)\n',
+            'notlar/Plan.md': '# Plan\n'}, folder='notlar')
+        self.assertEqual([link['target'] for link in report['broken_links']], ['LICENSE', '../NOTICE', 'Plan'])
+        self.assertEqual(report['withheld_targets_count'], 1)
+        self.assertEqual(report['orphans'], ['notlar/Plan.md', 'notlar/Rehber.md'])
+
     def test_markdown_exact_relative_paths_and_private_targets(self):
         result = self.lint({
             'same.md': '# Root', 'sub/same.md': '# Sibling', 'only-root.md': '# Root only', 'photo.png': b'picture',
@@ -824,6 +844,14 @@ class RegularFileTest(LintVault):
         self.assertNotIn('notes/İstanbul.md', report['orphans'])
         self.assertNotIn('notes/istanbul-alt.md', report['orphans'])
         self.assertIn('notes/kir.md', report['orphans'])
+
+    def test_klasor_filtresi_ayni_anahtara_dusen_iki_notu_da_sayar(self):
+        self.write({'Notlar/İş.md': '[[yok-bir]]\n', 'Notlar/iş.md': '[[yok-iki]]\n',
+                    'Notlarım/plan.md': '[[başka]]\n'})
+        report = self.lint_cli('--folder', 'Notlar')
+        self.assertEqual(report['scanned_files_count'], 2)
+        self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
+        self.assertEqual(len(report['orphans']), 2)
 
     def test_a_note_beside_its_dotted_twin_is_still_read(self):
         walk = os.walk

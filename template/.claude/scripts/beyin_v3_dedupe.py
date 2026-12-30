@@ -107,7 +107,8 @@ def _default_receipt(state, harness):
 def _window(record):
     text = record.get('text')
     text = text if isinstance(text, str) else ''
-    return receipt_key(text[:WINDOW_PREFIX])[:16]
+    head = text.find('\n\n')  # every passage of a section opens with its heading path, which can fill the prefix
+    return receipt_key(text[:WINDOW_PREFIX + (head if head >= WINDOW_PREFIX else 0)])[:16]
 
 
 def _exact(record):

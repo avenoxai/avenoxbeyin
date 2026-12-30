@@ -112,6 +112,8 @@ def _remote_control(payload):
     path = payload.get('transcript_path')
     if not isinstance(path, str) or not path.endswith('.jsonl') or path.startswith(('\\\\', '//')):
         return False
+    if Path(path).parts[-3:-1] == (Path(path).stem, 'remote-control'):
+        return True  # `claude remote-control` as a server: the rows of this second log say `sdk-cli` too
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return False

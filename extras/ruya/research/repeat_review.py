@@ -7,7 +7,8 @@ import unicodedata
 
 def phrase(text):
     text = unicodedata.normalize('NFKC',text).casefold().replace('\u0307','').replace('ı','i')
-    return ' '.join(re.findall(r'[^\W_]+',text))
+    # As in weekly._topic, C, C++ and C# are three subjects.
+    return ' '.join(re.findall(r'c(?:\+\+|#)(?![^\W\d_])|[^\W_]+',text))
 
 
 def digest(value):

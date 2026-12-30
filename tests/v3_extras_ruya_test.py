@@ -139,7 +139,7 @@ class RuyaPackTest(RuyaCase):
         info = self.summary()
         marker = Path(info["yol"]).parent / ".ruya-kosu"
         good = marker.read_text(encoding="utf-8")
-        deep = '{"a":' * 100_000 + "1" + "}" * 100_000
+        deep = '{"a":' * 200_000 + "1" + "}" * 200_000
         for text, reason in ((deep, "çok derin iç içe"), ("", "boş"), ('{"a": 1,\n"GIZLI-METIN', "satır 2"),
                              (json.dumps({**json.loads(good), "proje": ["GIZLI-METIN"]}), "beklenen biçimde değil")):
             marker.write_text(text, encoding="utf-8")
@@ -170,7 +170,7 @@ class RuyaPackTest(RuyaCase):
         number = len(good.splitlines()) + 1
         for line in (*(json.dumps(row("user", stamp, "GIZLI-METIN")) for stamp in (5, "dün", "2026-02-01T10:00:00")),
                      '["GIZLI-METIN"]', json.dumps(row("user", "2026-02-01T10:00:00Z", [{"type": "text", "text": 7}])),
-                     '{"a":' * 100_000 + "1" + "}" * 100_000):
+                     '{"a":' * 200_000 + "1" + "}" * 200_000):
             with self.subTest(line=line[:60]):
                 path.write_text(good + line + "\n", encoding="utf-8")
                 error = self.refused("ozet.py", *self.arguments())

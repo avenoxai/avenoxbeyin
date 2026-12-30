@@ -49,6 +49,21 @@ class ContextRefreshTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def test_a_cut_note_shows_no_part_of_a_key_while_the_secret_filter_is_on(self):
+        rows = [hashlib.sha512(b'%d' % row).hexdigest()[:64] for row in range(24)]
+        key = '\n'.join(['-----BEGIN RSA PRIVATE KEY-----', *rows, '-----END RSA PRIVATE KEY-----'])
+        talk = 'Bakım pazar sabahı yapılır, sonra herkese yazılır. ' * 30
+        for number in range(5):
+            self.note(f'notes/sunucu-{number}.md', {'visibility': 'internal'},
+                      '\n\n'.join([talk, key, 'Sunucu girişi bununla.', talk, 'Sunucu girişi eskiden de böyleydi.', key]))
+        self.ok('preferences', '--secret-filter', 'on')
+        for options in ([], ['--share', 'balanced'], ['--budget-chars', '3000'], ['--list']):
+            with self.subTest(options=options):
+                texts = [record['text'] for record in self.ok('context', 'sunucu girişi', *options)['records']]
+                self.assertTrue(texts and all('Sunucu girişi' in text and '[REDACTED]' in text for text in texts), texts)
+                self.assertEqual([row for row in rows if any(row[:9] in text or row[-9:] in text for text in texts)], [])
+                self.assertIn('Bakım pazar' if '--list' not in options else 'Sunucu', texts[0])  # the rest stays
+
     def test_context_opt_in_filters_question_wrappers_but_keeps_topic_stems(self):
         self.write('softmax hak not')
         self.note('notes/wrapper.md', {'visibility': 'internal'}, 'Hakkında ne biliyoruz, notlarda ve neler?')
@@ -264,9 +279,9 @@ class ContextRefreshTest(unittest.TestCase):
                 self.assertIn('hidden', self.ids(*cases[0]))
 
     def test_unmatched_terms_do_not_use_clipped_text(self):
-        # The excerpt shows the place with two of the words; the third stands far behind it.
+        # The excerpt shows the place with two of the words; the third stands far behind it, and there is no room for both.
         self.write('supplier melamin\n' + 'delivery ' * 2000 + ' zircon')
-        output = self.ok('context', 'supplier melamin zircon', '--budget-chars', '1500')
+        output = self.ok('context', 'supplier melamin zircon', '--budget-chars', '1000')
         self.assertTrue(output['records'][0]['text_truncated'])
         self.assertNotIn('zircon', output['records'][0]['text'])
         self.assertEqual(output['unmatched_terms'], ['zircon'])

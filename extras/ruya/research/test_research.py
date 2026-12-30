@@ -196,6 +196,15 @@ class ResearchLibraryTests(unittest.TestCase):
         decision = _verdict("researcher_a:" + candidate["local_id"], verdict, "Denetlendi.")
         return self.rehearse([reply("candidates", [candidate])], [reply("candidates"), reply("verdicts", [decision])])
 
+    def test_a_success_the_reviewer_calls_a_counterexample_does_not_support_the_skill(self):
+        candidate = _candidate("deneme", "skill", self.sources, success_ids=self.sources, target_id="ev_s1",
+                               skill=_skill("Sabah", ["Basıncı düşür."], "Yağmur", "Ölç."))
+        verdict = _verdict("researcher_a:deneme", "approve", "İkinci kayıt karşı örnek.", counter_ids=["ev_s2"])
+        result = self.rehearse([reply("candidates", [candidate]), reply("revisions")],
+                               [reply("candidates"), reply("verdicts", [verdict])])
+        self.assertEqual(result["candidates"][0]["sufficiency"]["distinct_success_count"], 1)
+        self.assertEqual(result["cards"], [])
+
     def test_incomplete_skill_even_if_approved(self):
         candidate = _candidate("eksik", "skill", self.sources, success_ids=self.sources,
                                skill=_skill("Sabah", ["Basıncı düşür."]))
@@ -230,6 +239,16 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertEqual(rejected["rejection_reasons"], ["Denetçi reddetti."])
         self.assertEqual(draft["status"], "rejected")
         self.assertEqual(repeated["status"], "rejected")
+
+    def test_capitalizing_the_same_success_does_not_support_a_skill_twice(self):
+        self.seed[0]["text"] = "İlk sulamada basınç düşürüldü."
+        self.seed[1]["text"] = "ilk sulamada basınç düşürüldü."
+        candidate = _candidate("kopya", "skill", self.sources, success_ids=self.sources,
+                               target_id="ev_s1", skill=_skill("Sabah", ["Basıncı düşür."], "Yağmur", "Ölç."))
+        result = self.reviewed(candidate, "approve")
+        self.assertEqual(result["cards"], [])
+        check = result["candidates"][0]["sufficiency"]
+        self.assertEqual((check["distinct_evidence_count"], check["distinct_success_count"]), (1, 1))
 
     def test_an_excerpt_cannot_become_independent_through_a_copy(self):
         import itertools

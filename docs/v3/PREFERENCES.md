@@ -125,7 +125,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 **Bilmen yararlı olanlar:**
 
 - `Telegram hakkında ne var` sorusunda konu `Telegram` sayılır; dolgu sözcükleri aranmaz.
-- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Adı `İş` ya da `Su` olan notu da böyle iste, tek başına yazılan "iş" not getirmez. Aynı adda iki not varsa hiçbiri gelmez.
+- Notu adıyla isteyebilirsin: `KVKK notunu göster`, `Web sitesi notumu aç`. Adı `İş` ya da `Su` olan notu da böyle iste, tek başına yazılan "iş" not getirmez. Aynı adda iki ya da üç not varsa birlikte gelir; dört ve fazlası, bir de birden çok notun taşıdığı `Kurallar` gibi genel bir ad not getirmez. Adayları `python3 beyin.py context "Kira" --list` gösterir.
 - Kişiyi unvanıyla sorabilirsin: `Türkan Hanım kim`, `Necdet Bey'in numarası`. Unvanın ve sorulan şeyin notta geçmesi gerekmez.
 - `kira ne kadar`, `nişan ne zaman` gibi sorular yalnız adında o kelime geçen notu getirir; `dolar ne kadar` dünyayla ilgilidir.
 - Kısa bir istekteki tek ad da (`MQTT'yi kısaca açıklar mısın?`) yalnız bir notun başlığında geçiyorsa o notu getirir.
@@ -164,7 +164,7 @@ Runtime klasöründe elle yazılan, isteğe bağlı ve makineye özel dosyadır 
 | `strict_exclude` | en çok 64 yol başlangıcı | Mesaj bağlamına girmez; `context` ile yine bulunur, indekste kalır. `receipts/` zaten dışarıdadır; `daily/` yazarsan günlük hiç gelmez. Oturum başını etkilemez. |
 | `strict_keep` | en çok 64 dosya ya da klasör | `strict_exclude` ve Jev puan elemesinden korur. `receipts/` yine girmez; gizlilik, proje, eşik ve bütçe kuralları sürer. |
 
-Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı BOM'suz UTF-8 kaydet; BOM'lu `retrieval.json` yok sayılır (öbür ayar dosyalarında BOM sorun olmaz). Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
+Yollar kasa köküne göredir; büyük/küçük harf ve Unicode yazımı fark etmez. Bozuk dosyada ya da geçersiz değerde varsayılan kullanılır. Dosyayı UTF-8 kaydet. Klasörü her aramadan çıkarmak için [`--index-exclude-dir`](#indeks-dışı-klasörler) kullan.
 
 ### Ölçüm ve varsayılan `strict_floor`
 
@@ -523,7 +523,7 @@ Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başk
 
 **Öğrenim satırı.** Receipt özetinde kalıcı ders ayrı satıra yazılır: `Öğrenilen: <tek cümle>` (`Ders:`, `Learned:` ve `Kalıcı öğrenim:` de olur). Ders yoksa gerekçesiyle: `Öğrenilen: yok (rutin kontrol)`. Özet tek satırsa, biten bir cümleden sonra gelen etiket de okunur (`Yedek alındı. Öğrenilen: ...`); `Ders:` hep kendi satırını ister.
 
-- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter.
+- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter. Ders bir `Kurallar.md`'ye yazıldıysa ve receipt o dosyayı gösteriyorsa hatırlatmaz.
 - Gerekçesiz `Öğrenilen: yok` bir kez sorgulanır.
 - Hazır olmayan ders `learn --candidate` ile bekletilebilir; bu dönemde eklenen aday iki hatırlatmayı da karşılar ([öğrenim adayları](RUNTIME.md#öğrenim-adayları)).
 

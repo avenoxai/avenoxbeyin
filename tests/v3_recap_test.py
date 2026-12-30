@@ -372,6 +372,23 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('özel kaynak', finished.lower())
         self.assertIn('bulunamıyor', finished.lower())
 
+    def test_same_session_reports_exact_count_when_multiple_receipts_are_withheld(self):
+        self.seed('notes/acik.md', '# Açık\n\nAçık kayıt.\n')
+        self.seed('notes/gizli.md', '---\nvisibility: private\n---\nGizli içerik.\n')
+        noon = self.now.replace(hour=12, minute=30)
+        self.receipt('m-open', 'Çoklu oturum işi', ['notes/acik.md'], noon - timedelta(minutes=10), session='sess-multi')
+        self.receipt('m-priv-1', 'Gizli 1', ['notes/gizli.md'], noon - timedelta(minutes=9), session='sess-multi')
+        self.receipt('m-priv-2', 'Gizli 2', ['notes/gizli.md'], noon - timedelta(minutes=8), session='sess-multi')
+        self.receipt('s-open', 'Tekli oturum işi', ['notes/acik.md'], noon - timedelta(minutes=5), session='sess-single')
+        self.receipt('s-priv-1', 'Gizli 3', ['notes/gizli.md'], noon - timedelta(minutes=4), session='sess-single')
+        finished = self.section(self.human(), DONE)
+        lines = [line for line in finished.splitlines() if line.strip().startswith('- ')]
+        multi = next(line for line in lines if 'Çoklu oturum işi' in line)
+        single = next(line for line in lines if 'Tekli oturum işi' in line)
+        self.assertIn('ayrıca 2 kayıt gizlendi', multi)
+        self.assertNotIn('ayrıca bir kayıt gizlendi', multi)
+        self.assertIn('ayrıca bir kayıt gizlendi', single)
+
     def test_threads_next_inbox_over_limit_and_overdue_task(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Bütçe Planlaması\n**Status:** Aktif\n'
                   '**Next:** Yönetici onayını al ve tabloyu paylaş\n\n'
@@ -403,6 +420,18 @@ class DailySummaryTest(InstalledVault):
         self.assertNotIn('KALIP', text)
         for kept in ('Fatura', 'Teklif'):
             self.assertIn(kept, text)
+
+    def test_a_later_open_status_supersedes_the_old_body_closure(self):
+        self.task('Geçiş', 'due_at: 2020-01-01', body='Status: done\n**Status:** active')
+        self.task('İnceleme', status='waiting', body='Status: Bitti\nStatus: Bekliyor')
+        self.task('Ödeme', body='Status: waiting\nStatus: done')
+        self.task('Teslim', body='Status: done\n```yaml\nStatus: active\n```')
+        self.task('Kapanış', status='done', body='Status: active')
+        text = self.human()
+        self.assertIn('"Geçiş" görevinin son tarihi 2020-01-01 idi', self.section(text, ATTENTION))
+        self.assertIn('"İnceleme"', self.section(text, PENDING))
+        for closed in ('Ödeme', 'Teslim', 'Kapanış'):
+            self.assertNotIn(closed, text)
 
     def test_the_map_moc_writes_into_a_task_folder_is_no_open_task(self):
         for folder in ('tasks', 'Görevler'):
@@ -663,6 +692,14 @@ class DailySummaryTest(InstalledVault):
         for closed in ('BODY CLOSED MARKER', 'HAND WRITTEN DONE', 'MONTH NAME DONE', 'RETIRED MARKER', 'KAPALI ISARETI'):
             self.assertNotIn(closed, text)
 
+    def test_an_open_section_with_the_status_on_the_next_line_keeps_the_task_due(self):
+        body = '## İlk teslim\nDurum: Bitti\n## İkinci teslim\n'
+        self.task('Kargo', 'due_at: 2020-01-01', status='open', body=body + 'Durum:\nKurye bekleniyor.')
+        self.task('Sipariş', 'due_at: 2020-01-01', status='open', body=body + 'Durum: Tamamlandı')
+        attention = self.section(self.human(), ATTENTION)
+        self.assertIn('"Kargo" görevinin son tarihi 2020-01-01 idi', attention)
+        self.assertNotIn('Sipariş', attention)
+
     def test_a_fence_behind_a_line_separator_hides_no_topic(self):
         pending = self.pending('## Active Threads\n### Pompa\n- vana\u2028```\n\n### Kira\n**Next:** dekontu gönder\n')
         self.assertIn('"Kira" için sıradaki adım: dekontu gönder', pending)
@@ -780,6 +817,18 @@ class DailySummaryTest(InstalledVault):
             self.assertIn(step, pending)
         for done in ('Vazgeçildi', 'Eski iş', 'Ölçüldü', 'Bitti'):
             self.assertNotIn(done, pending)
+
+    def test_dates_on_unchecked_items_and_evening_times_are_not_log_entries(self):
+        pending = self.pending('## Active Threads\n'
+            '### Teklif\n- Taslak hazırlandı\n- [ ] 14.30 müşteriyle görüş\n'
+            '### Teslim\n- [ ] 2026-12-31 paketi gönder\n- [x] 2026-12-30 kutuyu al\n'
+            '### Toplantı\n- 16.45 sunumu yap\n'
+            '### Geçmiş\n- 29.12.2026 görüşüldü\n- 24.12: eski işlem\n- 12/2026 ödeme alındı\n')
+        for step in ('14.30 müşteriyle görüş', '2026-12-31 paketi gönder', '16.45 sunumu yap'):
+            with self.subTest(step=step):
+                self.assertIn(step, pending)
+        for ignored in ('Taslak hazırlandı', 'kutuyu al', 'Geçmiş'):
+            self.assertNotIn(ignored, pending)
 
     def test_plain_measurements_keep_their_own_step_without_reviving_calendar_entries(self):
         pending = self.pending('## Active Threads\n'

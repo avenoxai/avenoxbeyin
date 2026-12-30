@@ -266,8 +266,13 @@ def _heading(bare, shown=None):
     return len(match.group(1)), title.strip()
 
 
+def _path_readings(value):
+    nfc = unicodedata.normalize("NFC", value)
+    return _path_key(nfc), _path_key(nfc.replace("I", "ı"))
+
+
 def _matches_keep(path_key, prefixes):
-    folded = (_path_key(value).rstrip("/") for value in prefixes)
+    folded = (form.rstrip("/") for value in prefixes for form in _path_readings(value))
     return any(prefix and (path_key == prefix or path_key.startswith(prefix + "/")) for prefix in folded)
 
 
@@ -278,7 +283,7 @@ def settings(state_dir):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
             return result
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return result
     if not isinstance(value, dict):
@@ -481,17 +486,18 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     if superseded is None:
         superseded = store._superseded_ids()
     # Işık/ is ışık/ to a Turkish reader and işık/ to casefold(): a folder is left out in either reading.
-    prefixes = tuple(_path_key(form) for prefix in exclude for form in (prefix, prefix.replace("I", "ı")))
+    prefixes = tuple(form for prefix in exclude for form in _path_readings(prefix))
     allowed_statuses = _allowed_statuses(statuses)
     result = []
     for record in eligible:
         source = unicodedata.normalize("NFC", str(record.get("source", "")))
-        readings = _path_key(source), _path_key(source.replace("I", "ı"))
+        readings = _path_readings(source)
         key = next((key for key in readings if key.startswith(prefixes)), readings[0])
         excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
                     or blank_person_form(record))
         if (record["id"] in superseded or not _status_allowed(record, allowed_statuses) or
-                key.startswith("receipts/") or (excluded and not _matches_keep(key, strict_keep))):
+                key.startswith("receipts/") or
+                (excluded and not any(_matches_keep(reading, strict_keep) for reading in readings))):
             continue
         result.append(record)
     return result

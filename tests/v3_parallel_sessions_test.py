@@ -491,6 +491,22 @@ class ParallelModuleTest(unittest.TestCase):
                                          'local', budget_chars=1000), ('local', False))
                 self.assertEqual(path.read_bytes(), before)
 
+    def test_folder_rejects_windows_junction_and_reparse_point(self):
+        from v3_transaction_root_test import link_directory
+        victim = self.state / 'victim'
+        victim.mkdir()
+        old = victim / 'important.json'
+        old.write_text('{"keep": true}', encoding='utf-8')
+        os.utime(old, (time.time() - 48 * 3600,) * 2)
+        markers = self.state / self.module.MARKERS
+        # On Windows a real junction; elsewhere a link that, like a junction, does not say it is one.
+        if not (link_directory(victim, markers, 'junction') or link_directory(victim, markers)):
+            self.skipTest('directory links unavailable')
+        with patch.object(Path, 'is_symlink', lambda path: False):
+            self.assertIsNone(self.module._folder(self.state, create=True))
+            self.module.touch(self.state, 'claude', 's1')
+        self.assertEqual([path.name for path in victim.iterdir()], ['important.json'])
+
 
 if __name__ == '__main__':
     unittest.main()

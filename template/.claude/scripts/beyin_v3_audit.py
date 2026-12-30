@@ -25,6 +25,7 @@ from beyin_v3 import (
     _status_word,
     _trusted_record,
     _link_keys,
+    _path_redirected,
     _scope_key,
     RECENCY_ALIASES,
     RETIRED_STATUSES,
@@ -397,6 +398,7 @@ def scan_audit_candidates(vault: Path, state: Path | None = None) -> list[dict]:
                    if not (d.startswith('.') or fold(d) in SYSTEM_EXCLUDED_DIRS
                            or _LEADING_NON_LETTERS.sub('', fold(d)) in _ARCHIVE_TEMPLATE_DIRS
                            or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)
+                           or _path_redirected(root_path / d)  # os.walk enters a Windows junction
                            or os.path.lexists(root_path / d / '.git'))]  # a checkout, left out as sync does
 
         for f in files:
@@ -638,7 +640,7 @@ def audit_memory(
                 raise ValueError("audit target is in an index-excluded folder")
             if inside_nested_checkout(vault, target_path):
                 raise ValueError("audit target is inside a nested git repository")
-            checked = _auditable(given, target_rel)
+            checked = None if given.is_symlink() else _auditable(target_path, target_rel)
             if checked is None:
                 raise ValueError("audit target is private, untrusted, retired, generated, a symlink or unreadable")
             target_candidate = _candidate(target_path, target_rel, *checked, _screen(vault, state))

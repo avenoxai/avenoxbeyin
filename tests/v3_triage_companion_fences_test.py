@@ -166,6 +166,15 @@ class TopicTest(CompanionCase):
                 self.assertEqual((report['open_count'], self.summary()['active_threads']), (3, 3))
         self.assertEqual(self.open_counts('# Threads\n## Aktif\n- Not\n### Vergi\n' + carried), (2, 2))
 
+    def test_yatay_ayrac_konu_acmaz_ve_alttaki_tarihi_onceki_konuya_tasimaz(self):
+        for divider in ('- - -', '* * *', '---', '___', '*\t*  **  '):
+            with self.subTest(divider=divider):
+                report = self.topics('# Threads\n## Aktif\n- İlk konu 2026-09-01\n'
+                                     f'\n{divider}\n\nListe gözden geçirildi 2026-10-12\n'
+                                     '- **İkinci konu** 2026-09-03\n  - - -\n  Not 2026-09-04\n')
+                self.assertEqual((report['open_count'], self.summary()['active_threads']), (2, 2))
+                self.assertEqual([day for _, day in self.dated(report)], ['2026-09-01', '2026-09-04'])
+
     def test_a_completed_bullet_does_not_refresh_the_open_topic_before_it(self):
         for marker in ('-', '*', '+', '1.', '2)'):
             for checked in ('x', 'X'):

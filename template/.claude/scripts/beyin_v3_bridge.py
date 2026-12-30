@@ -1628,6 +1628,29 @@ def main(argv=None):
 
         if payload is None:
             payload = _read_payload()
+        if payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+            return answer()
+        # A global hook runs in every project of this computer. Outside the allowed folders it ends here,
+        # before it loads the vault's hook or opens the client's transcript.
+        if harness == 'antigravity':
+            paths = payload.get('workspacePaths')
+            if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+                return answer()
+            folders = [Path(p).resolve(strict=True) for p in paths]
+            cwd = folders[0]
+        else:
+            # The OpenCode service directory has no relation to the session.
+            if harness == 'opencode' and not isinstance(payload.get('cwd'), str):
+                return answer()
+            cwd = working_directory(payload, harness)
+            folders = [cwd]
+        link = None
+        if links:
+            from beyin_v3_kapi import linked_root
+            link = linked_root(folders, vault, links)
+        # Both routes exclude vault-owned folders and must cover every workspace.
+        if link is None and not all(eligible(folder, vault, roots) for folder in folders):
+            return answer()
         opt_out = opened = False
         if harness == 'antigravity':
             from beyin_v3_hook import (has_opt_out, antigravity_tool_input, antigravity_session_marker, antigravity_continued_stop,
@@ -1654,10 +1677,7 @@ def main(argv=None):
                 first = (native == 'Stop'
                          and not antigravity_abnormal_stop(payload)  # before any transcript read
                          and not _antigravity_nonhuman_turn(payload, native))
-            paths = payload.get('workspacePaths')
-            if not first or not isinstance(paths, list) or not paths:
-                return answer()
-            if not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+            if not first:
                 return answer()
             if native == 'Stop' and antigravity_continued_stop(payload):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
@@ -1667,26 +1687,8 @@ def main(argv=None):
         prompt_hook = event == NEXT_PROMPT_EVENT and harness in ('claude', 'pi') and 'Stop' in events
         if not (prompt_hook or event in handled_events(harness, events)):
             return answer()
-        if payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
-            return answer()
         original_session = payload.get('session_id')
         if not isinstance(original_session, str) or original_session in ('', 'unknown'):
-            return answer()
-        if harness == 'antigravity':
-            folders = [Path(p).resolve(strict=True) for p in paths]
-            cwd = folders[0]
-        else:
-            # The OpenCode service directory has no relation to the session.
-            if harness == 'opencode' and not isinstance(payload.get('cwd'), str):
-                return answer()
-            cwd = working_directory(payload, harness)
-            folders = [cwd]
-        link = None
-        if links:
-            from beyin_v3_kapi import linked_root
-            link = linked_root(folders, vault, links)
-        # Both routes exclude vault-owned folders and must cover every workspace.
-        if link is None and not all(eligible(folder, vault, roots) for folder in folders):
             return answer()
         from beyin_v3_preferences import read
         settings = read(vault)
@@ -1859,4 +1861,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.modules['beyin_v3_bridge'] = sys.modules['__main__']  # beyin_v3_kapi asks for it: not compiled twice
     raise SystemExit(main())

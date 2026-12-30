@@ -497,7 +497,7 @@ def _saat_komutu(ffmpeg, en, boy, cikti, crf):
             "-crf", str(crf), "-pix_fmt", "yuv420p", "-an", str(cikti)]
 
 
-def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bicim=None):
+def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bicim=None, ses=True):
     komut = [ffmpeg, "-v", "error", "-y", "-ss", f"{bas:.3f}", "-t", f"{uzunluk:.3f}",
              *kaynak_girdisi(kaynak, bicim)]
     olcek = f"fps={ayar['fps']},scale=-2:{ayar['yukseklik']}"
@@ -507,7 +507,9 @@ def _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti, saat=None, bi
                   "-map", "[v]"]
     else:
         komut += ["-vf", olcek, "-map", "0:v:0"]
-    komut += ["-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(ayar["crf"]),
+    # agy ses izi olmayan videoyu INVALID_ARGUMENT (400) ile geri çevirir; dilime sessiz iz ekle.
+    komut += ["-map", "0:a:0?"] if ses else ["-filter_complex", "anullsrc=r=48000:cl=stereo[s]", "-map", "[s]"]
+    komut += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(ayar["crf"]),
               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2", "-t", f"{uzunluk:.3f}",
               "-map_metadata", "-1", "-movflags", "+faststart", str(cikti)]
     return komut
@@ -542,7 +544,7 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
     return kod
 
 
-def _dilim_bos(ffprobe, dosya, tur):
+def _dilim_bos(ffprobe, dosya, tur, ses=True):
     """Kaynak bildirdiği süreden önce bittiyse dilimde ondan gelen ses ya da görüntü olmaz."""
     kod, cikti = calistir([ffprobe, "-v", "error", "-show_entries", "stream=codec_type,nb_frames",
                            "-of", "json", str(dosya)])
@@ -552,7 +554,8 @@ def _dilim_bos(ffprobe, dosya, tur):
         akislar = ffprobe_json(cikti).get("streams") or []
     except (ValueError, AttributeError):
         return False
-    aranan = {"audio"} if tur == "ses" else {"audio", "video"}  # sesin saat görüntüsü kaynaktan gelmez
+    # sesin saat görüntüsü ve sessiz videonun ses izi kaynaktan gelmez
+    aranan = {"audio"} if tur == "ses" else {"audio", "video"} if ses else {"video"}
     for akis in akislar:
         if isinstance(akis, dict) and akis.get("codec_type") in aranan:
             kare = str(akis.get("nb_frames", ""))
@@ -639,6 +642,8 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
     imza = {"kaynak": str(kaynak), "boyut": durum.st_size, "degisim": durum.st_mtime_ns, "ayar": ayar}
     if bilgi["sure_duzeltildi"]:
         imza["sure"] = round(bilgi["sure"], 3)  # yanlış tahminle hazırlanmış eski plan ve cevaplar kullanılmasın
+    if not bilgi["ses"]:
+        imza["sessiz"] = True  # ses izi olmadan hazırlanmış eski dilimler kullanılmasın
     if bilgi["sure_tahmini"] and not sessiz:
         print(f"Not: dosyanın süresi kesin okunamadı; {sure_metni(bilgi['sure'])} bir tahmin, "
               "kaydın sonu dilimlerin dışında kalabilir.")
@@ -686,7 +691,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
         if kod == 0:
             komut = (_ses_dilim_komutu(ffmpeg, saat, kaynak, bas, uzunluk, cikti, bilgi["bicim"]) if tur == "ses"
                      else _video_dilim_komutu(ffmpeg, kaynak, bas, uzunluk, ayar, cikti,
-                                              saat if ayar.get("saat") else None, bilgi["bicim"]))
+                                              saat if ayar.get("saat") else None, bilgi["bicim"], bilgi["ses"]))
             kod = _ffmpeg(komut, gunluk, zaman_asimi)
         saat.unlink(missing_ok=True)
         if kod is None:
@@ -694,7 +699,7 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
                        f"{gunluk_kuyrugu(gunluk)}")
         if kod != 0 or not cikti.is_file():
             raise Hata(f"ffmpeg dilim {no} için hata verdi:\n{gunluk_kuyrugu(gunluk)}")
-        if no > 1 and _dilim_bos(ffprobe, cikti, tur):
+        if no > 1 and _dilim_bos(ffprobe, cikti, tur, bilgi["ses"]):
             cikti.unlink(missing_ok=True)
             gunluk.unlink(missing_ok=True)
             # Kuyruk bir kez okunamadıysa yeniden denenmez: her boş dilimde zaman aşımı beklenmesin.
@@ -786,6 +791,8 @@ def istem_kur(govde, dosya, plan, dilim, dil="tr", tarz=None, motor="agy"):
     parcalar = [on_soz(dosya, motor)]
     if plan["tur"] == "ses":
         parcalar.append("The picture only shows a running clock; the content to review is the audio.")
+    if (plan.get("imza") or {}).get("sessiz"):
+        parcalar.append("This video has no sound; its audio track is blank. Do not report speech, music or sounds.")
     uzun = plan["sure"] >= 3600
     if plan["saatli"]:
         parcalar.append("The on-screen clock shows the position in the full recording. Give every time "

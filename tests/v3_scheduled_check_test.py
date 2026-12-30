@@ -220,6 +220,18 @@ class NotifyTest(RunCase):
         self.assertFalse(notice.exists(), 'recovery takes back the unsaid line')
         self.assertFalse(any(PRIVATE in text or '.md' in text for text in self.shown))
 
+    def test_waiting_notice_tracks_the_remaining_issues_without_another_notification(self):
+        self.step(TROUBLED)
+        one = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': HEALTHY['doctor']}
+        self.step(one)
+        self.assertEqual(len(self.shown), 1)
+        text = scheduled.session_notice(self.state)
+        self.assertIn('sync cakismasi (1)', text)
+        self.assertNotIn('hook uyarisi', text)
+        self.assertNotIn('skill/talimat', text)
+        self.step(one)
+        self.assertFalse(scheduled.session_notice(self.state))
+
     def test_a_new_kind_speaks_once_while_another_problem_is_open(self):
         skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
         both = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': skill['doctor']}
@@ -552,6 +564,15 @@ class ThreadCountsTest(RunCase):  # #1401
         stored = (self.state / scheduled.RECORD_FILE).read_text(encoding='utf-8')
         for secret in (PRIVATE, '2026-10-01', 'Threads.md'):
             self.assertNotIn(secret, line + stored)
+
+    def test_turning_off_thread_reminders_removes_only_the_waiting_thread_line(self):
+        self.step(TROUBLED)
+        self.assertIn('threads', self.waiting())
+        (self.vault / '.beyin-parts.json').write_text('{"parts":{"seed/companion":"off"}}', encoding='utf-8')
+        self.step(TROUBLED)
+        self.assertNotIn('threads', self.waiting())
+        self.assertIn('sync cakismasi', scheduled.session_notice(self.state))
+        self.assertEqual(len(self.shown), 1)
 
     def test_an_unsaid_reminder_follows_the_file(self):
         self.step(HEALTHY)

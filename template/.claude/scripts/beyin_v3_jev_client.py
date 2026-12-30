@@ -1440,7 +1440,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     if enable or disable or 'features' in supplied: supplied['features']=features
     try: checked=_validated(dict(DEFAULTS,**supplied))
     except ValueError as exc:
-        if not disabling or str(exc) != 'credential_in_setting': raise
+        if not disabling or str(exc) not in ('credential_in_setting', 'endpoint_invalid'): raise
     if (provider is not None or laya) and _holds_known_key(checked, *_shown_settings(checked)):
         raise ValueError('credential_in_setting')
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)

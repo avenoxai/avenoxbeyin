@@ -340,6 +340,11 @@ def output_context(harness, event, text):
     return {"injectSteps": [{"ephemeralMessage": text}]} if harness == "antigravity" else {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
+# Lines of a private key. Where a passage starts below its BEGIN line, no rule of the filter knows them.
+_KEY_LINES = _pattern(r'(?m)(?:^[ \t>]*(?:(?=\S*[G-Zg-z+/])[A-Za-z0-9+/]{60,76}|[A-Za-z0-9+/]{1,76}={0,2}(?=[ \t\r]*\n[ \t>]*-----END))'
+                      r'[ \t\r]*(?:\n|$))+')
+
+
 def screened(text, vault, state, settings=None, harness=None):
     """The last step of every text for a client: with the secret filter on, without the secrets the notes still hold."""
     from beyin_v3_preferences import read
@@ -353,6 +358,9 @@ def screened(text, vault, state, settings=None, harness=None):
         if start >= 0:
             with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
                 found, end = json.JSONDecoder().raw_decode(text, start)
+                for record in found['records']:
+                    if isinstance(record, dict) and record.get('text_truncated') is True:
+                        record['text'] = _KEY_LINES.sub('[REDACTED]\n', str(record.get('text')))
                 parts = [text[:start], found, text[end:]]
         shown = [redact(part, state, preserve_status=True)[0] for part in parts]
         # A mask can be longer than what it covers; the client's own limit stays.
@@ -659,16 +667,18 @@ def _has_knowledge_update(vault, receipt, since):
             continue
         with suppress(ValueError, OSError):
             rel = ref.strip().replace('\\', '/')
-            if not is_distilled_note(rel):
+            rules = rel.rpartition('/')[2] == 'Kurallar.md'  # a lesson kept as a rule needs no second note (#4217)
+            if not rules and not is_distilled_note(rel):
                 continue
             lexical = root / rel
             if lexical.is_symlink():
                 continue
             path = lexical.resolve()
             resolved_rel = path.relative_to(root).as_posix()
-            if not path.is_file() or not is_distillation(root, resolved_rel):
+            if not path.is_file() or not rules and not is_distillation(root, resolved_rel):
                 continue
-            if path.stat().st_mtime >= since - _FS_MTIME_TICK:
+            # The edit that opens the window is older than it; for a note under knowledge/ the marker says so.
+            if path.stat().st_mtime >= since - (60 if rules else _FS_MTIME_TICK):
                 return True
     return False
 

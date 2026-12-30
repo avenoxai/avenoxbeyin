@@ -2627,6 +2627,8 @@ def via_stdlib(url, info=None):
     if len(re.sub(r'[\s\x01\x02]+', ' ', text)) <= 200:
         return None
     title = ' '.join(parser.title.split())  # a heading is one line
+    if title and info is not None:
+        info['title'] = _page_meta(title)
     return ((('# ' + title + '\n\n') if title else '') + text).translate(_KEPT)
 
 
@@ -2692,7 +2694,7 @@ def _holds_link(line, link):
         return False
     first = re.search(r'https?://', line, re.I)
     starts = [first.start()] if first else []
-    starts += [found.end() for found in re.finditer(r'\]\(<?', line)]
+    starts += [found.end() for found in re.finditer(r'[\s(<]', line)]  # a line can hold two addresses
     return any(line.startswith(link, at) and re.match(r'[:,.;!?*_]*(?:[\s)>\]]|$)', line[at + len(link):]) for at in starts)
 
 
@@ -2728,7 +2730,7 @@ def _list_blocks(lines):
 def _update_links(body, name, links, old):
     """Bring a card's link section to `links`; every other line in it is the person's and stays."""
     def section(match):
-        lines = match[1].strip().split('\n')
+        lines = match[1].strip('\n').split('\n')
         # A link taken off the list loses its bare line, but not one that carries the person's note.
         gone = {start for start, end in _list_blocks(lines)[0] if end == start + 1 and lines[start][:2] == '- '
                 and lines[start][2:] in old and lines[start][2:] not in links}
@@ -2742,8 +2744,8 @@ def _update_links(body, name, links, old):
         elif missing and any(line.strip() for line in lines):
             missing = [''] * bool(after) + missing + [''] * (after < len(lines))
         lines[after:after] = missing
-        text = '\n'.join(lines).strip()
-        return '## ' + name + '\n\n' + text + '\n\n' if text else ''
+        text = '\n'.join(lines).strip('\n')  # spaces on the outer lines are the person's too
+        return '## ' + name + '\n\n' + text + '\n\n' if text.strip() else ''
     return re.sub(r'^## ' + name + r'\s*$(.*?)(?=^## |\Z)', section, body, count=1, flags=re.M | re.S)
 
 
@@ -2788,8 +2790,8 @@ def _card_file(vault_root, card, link):
     raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
 
 
-# Exactly one attachment link per line, with or without the bullet. Keep the match anchored.
-_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
+# Exactly one attachment link per line, with or without the bullet or a |display name. Keep the match anchored.
+_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n|]+)(?:\|[^\]\r\n]*)?\]\][ \t]*')
 
 
 def _card_attachment_links(meta, body):
@@ -2893,7 +2895,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         warnings = []
         vault_root = Path(vault).resolve()
         budget, deadline = FILE_TEXT_LIMIT, _card_clock() + FILE_CARD_SECONDS
-        seen, skipped = set(), {}
+        seen, skipped, unread = set(), {}, 0
 
         def keep(path, text, cut=False):
             nonlocal budget
@@ -2953,8 +2955,12 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     keep(path, result['text'])
                 if result['state'] != 'ready':
                     document_issues.append(path.name + ': ' + ', '.join(result['issues']))
+            elif path.suffix.lower() != '.pdf':
+                unread += 1
             if path.suffix.lower() == '.pdf':
                 warnings.append(f'{path.name}: PDF metni çıkarılamadı')
+        if parts and unread:
+            skipped['desteklenmeyen dosya türü'] = unread
         for reason, count in skipped.items():
             document_issues.append(f'okunmayan {count} dosya: {reason}')
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from bisect import bisect_right
+import functools
 import hashlib
 from contextlib import ExitStack, suppress
 import codecs
@@ -1047,7 +1048,7 @@ def _receipt_session(event, session):
 def _has_conflict_markers(text):
     """Code fences are not skipped: a real conflict inside one must not reach context, and a quoted example
     costs only a visible warning."""
-    lines = iter(text.splitlines())
+    lines = iter(text.lstrip('\ufeff').splitlines())
     return (any(line.startswith('<<<<<<<') for line in lines)
             and any(line.rstrip() == '=======' for line in lines)
             and any(line.startswith('>>>>>>>') for line in lines))
@@ -1443,14 +1444,14 @@ class SyncEngine:
             raise ValueError('source missing')
         return path
 
-    def _scan_path(self, relative):
+    def _scan_path(self, relative, redirected=None):
         path = self._relative_path(relative)
         if os.name != 'posix' and not path.is_relative_to(self.root):
             raise ValueError('source outside vault')
         # All parents, also those above the vault: a link put there changes the real path.
         parent = os.path.dirname(path)
         while (above := os.path.dirname(parent)) != parent:
-            if _path_redirected(parent):
+            if (redirected or _path_redirected)(parent):
                 break
             parent = above
         else:
@@ -1641,9 +1642,12 @@ class SyncEngine:
         view_paths = self.receipt_view_sources = set(receipt_views)
         self.discovered_receipt_views = {}
         view_identities = set(alias_identities)
+        # One look per folder and scan, only where no file is read. Before a read _scan_path looks again:
+        # the folder can have become a link out of the vault since.
+        redirected = functools.cache(_path_redirected)
         for relative in view_paths:
             with suppress(ValueError, OSError):
-                _, resolved = self._scan_path(relative)
+                _, resolved = self._scan_path(relative, redirected)
                 view_identities.add(self._source_identity(resolved))
         self.copy_candidates = []
         excluded, self.index_exclusions = index_exclusions(self.state, self.root)
@@ -1675,7 +1679,7 @@ class SyncEngine:
             siblings = {key(name): name for key in (dir_key, str.casefold) for name in files}
             relative_directory = None
             plain_folder = files and cache is not None and not cache.full and not any(
-                _path_redirected(parent) for parent in (Path(directory), *Path(directory).parents))
+                redirected(str(parent)) for parent in (Path(directory), *Path(directory).parents))
             for name in sorted(files):
                 if scan_skips_file(name):
                     continue
@@ -1714,9 +1718,11 @@ class SyncEngine:
                         if row and row[5]:
                             id = cache.lookup_file(relative, os.path.join(directory, name), view_identities)
                     if id is None:
+                        if relative in view_paths:
+                            self._scan_path(relative, redirected)
+                            continue
                         path, resolved = self._scan_path(relative)
-                        if (relative in view_paths or
-                                (view_identities and self._source_identity(resolved) in view_identities)):
+                        if view_identities and self._source_identity(resolved) in view_identities:
                             view_paths.add(relative)  # retain proven aliases for historical cleanup
                             continue
                         # Only a fresh stat after the alias check can authorize a cache hit.

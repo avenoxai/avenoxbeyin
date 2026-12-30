@@ -145,6 +145,19 @@ class CountsTest(JourneyCase):
         self.assertEqual([(row['month'], row['notes']) for row in payload['months']], [('2026-08', 1)])
         self.assertFalse((self.vault / 'knowledge/v3/journey.md').exists())
 
+    def test_single_digit_day_first_fields_keep_the_written_month(self):
+        self.write('notes/plan.md', '---\ncreated: 5.4.2026\nmodified: 2026-11-05\nproject: Atlas\n---\nPlan.\n')
+        for name, value in (('sent', '8/06/2026'), ('paid', '19-7-2026'), ('invalid', '31.2.2026'),
+                            ('mixed', '1/2-2026'), ('version', '1.2.2026.5')):
+            self.write(f'tasks/{name}.md', f'---\nkind: task\nstatus: done\ncompleted_at: {value}\n---\nİş.\n')
+        result = self.run_json('journey', '--details')
+        for field, expected in (('notes', {'2026-04': 1}), ('completed_tasks', {'2026-06': 1, '2026-07': 1})):
+            with self.subTest(field=field):
+                self.assertEqual(self.months(result, field), expected)
+        self.assertEqual(result['omitted']['undated']['completed_tasks'], 3)
+        self.assertEqual([row['date'] for row in result['details']['first_observed'] if row['name'] == 'Atlas'],
+                         ['2026-04-05'])
+
     def test_completed_tasks_journal_and_thread_variants(self):
         # One month per status, so each status is checked on its own.
         cases = (('emoji', 'done ✅', '2026-06', 1), ('kapali', 'kapalı', '2026-07', 1),
@@ -341,6 +354,16 @@ class CountsTest(JourneyCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('Aylik kayit sayilari', done.stdout.decode('ascii'))
         self.assertIn('2026-09', done.stdout.decode('ascii'))
+
+    def test_archive_folder_of_the_companion_counts_no_notes_in_any_case(self):
+        for name in ('Arşiv', 'arşiv', 'ARSIV', 'archive'):
+            with self.subTest(name):
+                folder = self.threads.parent / name
+                self.write(f'🔮 850-Companion/{name}/old-note.md', '---\ncreated: 2026-08-10\n---\nEski.\n')
+                self.output('sync')
+                self.assertEqual(self.run_json('journey', '--json')['totals']['notes'], 0)
+                (folder / 'old-note.md').unlink()
+                folder.rmdir()
 
 
 class PublicationTest(JourneyCase):

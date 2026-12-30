@@ -244,6 +244,20 @@ class ConflictAndCopyTest(SyncCase):
         self.assertEqual(self.engine.sync()['warnings'], [], 'a setext heading is not a conflict marker')
         self.assertEqual([r['id'] for r in self.records()], ['nebula-task'])
 
+    def test_bom_prefixed_git_conflict_markers_are_reported_and_hidden(self):
+        raw = ('\ufeff<<<<<<< HEAD\n---\nvisibility: private\n---\nSYNTHETIC_BOM_SECRET\n'
+               '=======\n---\nvisibility: internal\n---\nOther side.\n>>>>>>> branch\n')
+        self.assertTrue(self.module._has_conflict_markers(raw))
+        self.assertTrue(self.module.header_hides(raw))
+        path = self.vault / 'notes/task.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw.encode('utf-8'))
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'degraded')
+        self.assertEqual([w['source'] for w in report['warnings']], ['notes/task.md'])
+        self.assertIn('conflict markers', report['warnings'][0]['reason'])
+        self.assertEqual(self.records(), [])
+
     def test_receipt_with_conflict_markers_is_not_indexed(self):
         self.write()
         source = 'receipts/' + hashlib.sha256(b'shared').hexdigest() + '.md'
