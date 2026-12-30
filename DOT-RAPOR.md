@@ -155,3 +155,9 @@ Main aynı, 10 yeni açık PR; 7 kapsam dışı, 3 ekler. #4041, #4065, #4103 es
 **#4173:** Açık iptal satırını fark ettiğin için teşekkürler. Eski kartların görünürlük kararını ayrı inceleyelim.
 
 Toplam 134 karar, 46 kabul (42 main, 4 bu dal), 88 bırak. #4089 yeni head aynı kabulün güncellemesidir.
+
+## 31 Aralık 00:00 UTC, arşiv kapanışı
+
+#4041, #4065, #4089 (güncel head) ve #4103 Echo tarafından 30 Aralık 23:53:39 UTC'de main'e alınmış. GitHub PR durumu merged ve dört head de `0c62535d8f7442a321ba8b559362284c2dc72ef1` main'in atası olarak doğrulandı. Bu turda yeni kod veya test yok; bir sonraki sürümün tam CI'ı burada doğrulanmadı.
+
+Önceden bırakılan 23 PR'ın 10'u Echo tarafından birleştirilmiş (#4034 #4040 #4049 #4054 #4060 #4093 #4097 #4164 #4166 #4171); 13'ü birleşmeden kapanmış. Önceki Dot kararları değişmiyor. Toplam 134 karar: 46 kabulün tümü main'de, 88 bırak. `dot/ekler-7` artık yalnız rapor arşivi; tamamını yeniden merge etmeyin. Yeni uygun PR gelirse güncel main'den `dot/ekler-8` açılacak.
