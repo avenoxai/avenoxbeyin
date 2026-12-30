@@ -447,6 +447,10 @@ def _heading_title(lines, level=6):
 def _bullet_topics(lines):
     topics = []
     for line in lines:
+        # A divider at the margin ends the list. Later prose belongs to no topic.
+        if re.fullmatch(r'([-*_])(?:[ \t]*\1){2,}[ \t]*', line):
+            topics.append(('', []))
+            continue
         bullet = re.match(r'(?:[-*+]|\d+[.)])[ \t]+(.+)$', line)
         if bullet:
             title = re.sub(r'^\[[ \t]*\][ \t]*', '', bullet[1].strip())
