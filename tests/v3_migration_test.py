@@ -142,6 +142,45 @@ class CutoverTest(MigrationCase):
         self.assert_blocked('symlink')
         self.assertFalse((self.state / 'v2-preserved-state').exists())
 
+    def test_legacy_state_and_hooks_junctions_rejected_without_copy(self):
+        from types import SimpleNamespace
+        legacy = self.root / '.claude/scripts/.state'
+        legacy.mkdir(parents=True)
+        (legacy / 'flush-private.json').write_text('{}', encoding='utf-8')
+        hooks = self.root / '.claude/hooks'
+        hooks.mkdir(parents=True)
+        (hooks / 'session-start.sh').write_text('# BEYIN_V3_LEGACY_RETIRED\n', encoding='utf-8')
+        real_lstat = os.lstat
+
+        def fake_lstat(target):
+            resolved = target.resolve()
+
+            def _lstat(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
+                if Path(path) == resolved:
+                    return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                           st_mtime=info.st_mtime, st_reparse_tag=0xA0000003)
+                return info
+            return _lstat
+
+        with mock.patch.object(os, 'lstat', fake_lstat(legacy)):
+            self.assert_blocked('symlink|junction')
+        self.assertFalse((self.state / 'v2-preserved-state').exists())
+
+        with mock.patch.object(os, 'lstat', fake_lstat(hooks)):
+            self.assert_blocked('symlink|junction')
+
+        if os.name == 'nt':
+            import _winapi
+            external = self.temp / 'external-junction'
+            external.mkdir()
+            (external / 'flush-private.json').write_text('{}', encoding='utf-8')
+            shutil.rmtree(legacy)
+            _winapi.CreateJunction(str(external), str(legacy))
+            self.addCleanup(legacy.rmdir)
+            self.assert_blocked('symlink|junction')
+            self.assertFalse((self.state / 'v2-preserved-state').exists())
+
     def install_manifest(self, content):
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state / 'v3-install.json').write_text(content, encoding='utf-8')

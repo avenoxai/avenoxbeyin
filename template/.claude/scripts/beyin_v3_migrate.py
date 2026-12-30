@@ -35,12 +35,24 @@ def _hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _is_link_info(info):
+    """A symlink, or on Windows any name-surrogate reparse point (junction); cloud placeholders are not links."""
+    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, 'st_reparse_tag', 0) or 0) & 0x20000000)
+
+
+def _is_link(path):
+    try:
+        return _is_link_info(os.lstat(path))
+    except OSError:
+        return False
+
+
 def _legacy_root(vault):
     path = vault
     for part in ('.claude', 'scripts', '.state'):
         path = path / part
-        if path.is_symlink():
-            raise RuntimeError('legacy state symlink requires explicit reconciliation')
+        if _is_link(path):
+            raise RuntimeError('legacy state symlink or junction requires explicit reconciliation')
     return path
 
 
@@ -51,15 +63,21 @@ def _inventory(vault):
         if Path(directory) != vault and ('.git' in dirs or '.git' in files):
             dirs.clear()
             continue
-        dirs[:] = [name for name in dirs if not name.startswith('.') and name != 'node_modules' and not (Path(directory)/name).is_symlink()]
+        dirs[:] = [name for name in dirs if not name.startswith('.') and name != 'node_modules' and not _is_link(Path(directory)/name)]
         for name in files:
             p = Path(directory)/name
-            if name.lower().endswith('.md') and name.casefold() not in EXCLUDED_FILES and not p.is_symlink():
+            if name.lower().endswith('.md') and name.casefold() not in EXCLUDED_FILES and not _is_link(p):
                 sources[p.relative_to(vault).as_posix()] = _hash(p)
     legacy = _legacy_root(vault)
     # Windows mandatory locks also block our own reads for hashing.
-    states = {p.relative_to(vault).as_posix(): _hash(p) for p in legacy.rglob('*')
-              if p.is_file() and not p.is_symlink() and p.suffix.casefold() != '.lock'} if legacy.exists() else {}
+    states = {}
+    if legacy.exists():
+        for directory, dirs, files in os.walk(legacy, followlinks=False):
+            dirs[:] = [name for name in dirs if not _is_link(Path(directory)/name)]
+            for name in files:
+                p = Path(directory)/name
+                if p.suffix.casefold() != '.lock' and not _is_link(p) and p.is_file():
+                    states[p.relative_to(vault).as_posix()] = _hash(p)
     return sources, states
 
 
@@ -134,14 +152,14 @@ def migration_guard(vault_root, state_dir):
             for path in locks:
                 relative = path.relative_to(vault).as_posix()
                 try:
-                    info = path.lstat()
+                    info = os.lstat(path)
                 except FileNotFoundError:
                     continue  # a prompt counter released its directory between the listing and now
                 except OSError as exc:
                     raise RuntimeError('legacy writer lock in ' + relative + ' cannot be examined (' +
                                        (exc.strerror or type(exc).__name__) + '); make it readable for this user, then rerun') from exc
-                if stat.S_ISLNK(info.st_mode):
-                    raise RuntimeError('legacy writer lock in ' + relative + ' is a symlink' + FOREIGN_HINT)
+                if _is_link_info(info):
+                    raise RuntimeError('legacy writer lock in ' + relative + ' is a symlink or junction' + FOREIGN_HINT)
                 if stat.S_ISDIR(info.st_mode):
                     try:
                         swept_by_v2 = fnmatch.fnmatchcase(path.name, 'prompt_count.*.lock') and not any(path.iterdir())
@@ -242,9 +260,12 @@ def finalize_migration(vault_root, state_dir, plan):
     vault, state = Path(vault_root).resolve(), Path(state_dir).resolve()
     kept = set(plan.get('kept_legacy', []))
     for name in LEGACY_RUNNERS:
+        current = vault
+        for part in Path(name).parts:
+            current = current/part
+            if _is_link(current):
+                raise RuntimeError('legacy runner symlink or junction requires explicit reconciliation')
         path = vault/name
-        if path.is_symlink():
-            raise RuntimeError('legacy runner symlink requires explicit reconciliation')
         if name in kept:
             continue
         if path.exists() and ('BEYIN_V3_LEGACY_RETIRED' not in path.read_text(encoding='utf-8')):
