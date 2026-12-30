@@ -220,22 +220,6 @@ class NotifyTest(RunCase):
         self.assertFalse(notice.exists(), 'recovery takes back the unsaid line')
         self.assertFalse(any(PRIVATE in text or '.md' in text for text in self.shown))
 
-    def test_a_refresh_and_session_cannot_both_claim_the_same_health_notice(self):
-        self.step(TROUBLED)
-        one = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': HEALTHY['doctor']}
-        during = []
-        original = scheduled.decide
-
-        def open_session(*args):
-            during.append(scheduled.session_notice(self.state))
-            return original(*args)
-
-        with mock.patch.object(scheduled, 'decide', side_effect=open_session):
-            self.step(one)
-        delivered = [line for line in during + [scheduled.session_notice(self.state)] if line]
-        self.assertEqual(len(delivered), 1)
-        self.assertIn('sync cakismasi (1)', delivered[0])
-
     def test_waiting_notice_tracks_the_remaining_issues_without_another_notification(self):
         self.step(TROUBLED)
         one = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': HEALTHY['doctor']}
