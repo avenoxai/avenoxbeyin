@@ -3,6 +3,7 @@
 import importlib.util
 import errno
 import hashlib
+import itertools
 import re
 import json
 import os
@@ -513,17 +514,18 @@ class HookInstallerTest(unittest.TestCase):
         digest = hashlib.sha256(b'surum').hexdigest()
         note = self.vault / 'knowledge/kuvars.md'
         note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text('\n\n'.join(['# Sunucu', 'Bakım pazar sabahı yapılır. ' * 60,
-                                     '\n'.join(['-----BEGIN RSA PRIVATE KEY-----', *rows, '-----END RSA PRIVATE KEY-----']),
-                                     f'Kuvars yedekleri bu anahtarla alınır.\n\n{digest}', 'Fatura ay başında gelir. ' * 60]), encoding='utf-8')
-        engine.sync()
-        for number, setting in enumerate(('false', 'true')):
+        text = '\n\n'.join(['# Sunucu', 'Bakım pazar sabahı yapılır. ' * 60,
+                            '\n'.join(['-----BEGIN RSA PRIVATE KEY-----', *rows, '-----END RSA PRIVATE KEY-----']),
+                            f'Kuvars yedekleri bu anahtarla alınır.\n\n{digest}', 'Fatura ay başında gelir. ' * 60])
+        for number, (ending, setting) in enumerate(itertools.product((b'\n', b'\r\n'), ('false', 'true'))):
+            note.write_bytes(text.encode().replace(b'\n', ending))  # Windows ends a line with two characters
+            engine.sync()
             (self.vault / '.beyin-preferences.json').write_text('{"secret_filter": %s}' % setting, encoding='utf-8')
-            text = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', session_id=f'k{number}',
-                                    prompt='Kuvars yedekleri nasıl alınır?'))['hookSpecificOutput']['additionalContext']
-            self.assertIn('Kuvars yedekleri bu anahtarla', text)
-            self.assertIn(digest, text)  # a checksum is no key
-            self.assertEqual(any(row in text for row in rows), setting == 'false', text)
+            shown = self.invoke(dict(self.payload, hook_event_name='UserPromptSubmit', session_id=f'k{number}',
+                                     prompt='Kuvars yedekleri nasıl alınır?'))['hookSpecificOutput']['additionalContext']
+            self.assertIn('Kuvars yedekleri bu anahtarla', shown)
+            self.assertIn(digest, shown)  # a checksum is no key
+            self.assertEqual(any(row in shown for row in rows), setting == 'false', shown)
 
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.

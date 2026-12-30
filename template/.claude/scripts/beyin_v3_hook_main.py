@@ -341,8 +341,8 @@ def output_context(harness, event, text):
 
 
 # Lines of a private key. Where a passage starts below its BEGIN line, no rule of the filter knows them.
-_KEY_LINES = _pattern(r'(?m)(?:^[ \t>]*(?:(?=\S*[G-Zg-z+/])[A-Za-z0-9+/]{60,76}|[A-Za-z0-9+/]{1,76}={0,2}(?=[ \t]*\n[ \t>]*-----END))'
-                      r'[ \t]*(?:\n|$))+')
+_KEY_LINES = _pattern(r'(?m)(?:^[ \t>]*(?:(?=\S*[G-Zg-z+/])[A-Za-z0-9+/]{60,76}|[A-Za-z0-9+/]{1,76}={0,2}(?=[ \t\r]*\n[ \t>]*-----END))'
+                      r'[ \t\r]*(?:\n|$))+')
 
 
 def screened(text, vault, state, settings=None, harness=None):
