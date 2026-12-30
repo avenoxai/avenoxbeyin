@@ -124,11 +124,30 @@ def runnable(path):
         return False
 
 
-def _on_path(name, suffixes, skip_cwd=False):
+def _same_dir(a, b):
+    try:
+        return a == b or os.path.samefile(a, b)
+    except (OSError, ValueError):
+        try:
+            return a.resolve() == b.resolve()
+        except OSError:
+            return False
+
+
+def _on_path(name, suffixes, skip_cwd=False, skip_dirs=()):
     """Search only absolute PATH entries. Windows which() can also search the vault."""
+    skipped = [Path(d) for d in skip_dirs if d is not None]
+    if skip_cwd:
+        try:
+            skipped.append(Path.cwd())
+        except OSError:
+            pass
     for item in os.get_exec_path():
-        folder = Path(item.strip().strip('"'))
-        if not folder.is_absolute() or skip_cwd and folder == Path.cwd():
+        raw = item.strip().strip('"')
+        if not raw:
+            continue
+        folder = Path(raw)
+        if not folder.is_absolute() or any(_same_dir(folder, bad) for bad in skipped):
             continue
         for suffix in suffixes:
             path = folder / (name + suffix)
@@ -137,8 +156,9 @@ def _on_path(name, suffixes, skip_cwd=False):
     return None
 
 
-def native(client, suffixes=None):
-    path = _on_path(client, suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)), skip_cwd=True)
+def native(client, suffixes=None, vault=None):
+    path = _on_path(client, suffixes or (('.exe', '.cmd', '.bat') if os.name == 'nt' else ('',)),
+                    skip_cwd=True, skip_dirs=(vault,) if vault is not None else ())
     if path is None:
         raise ValueError(f'{client} PATH üzerinde bulunamadı')
     return path
@@ -174,7 +194,7 @@ _NPM_FORMS = ((_NPM_HEADER, None),
               (_NPM_HEADER + _NPM_NODE + [')'], _NPM_NODE_EXEC + _NPM_PATHEXT + ' & "%_prog%"'))
 
 
-def npm_program(shim):
+def npm_program(shim, vault=None):
     if shim.suffix.lower() != '.cmd' or shim.stat().st_size > 8192:
         return None
     try:
@@ -213,7 +233,7 @@ def npm_program(shim):
     if not uses_node:
         return [str(script)] if script.suffix.lower() == '.exe' else None
     node = shim.parent / 'node.exe'
-    return [str(node if node.is_file() else native('node', ('.exe',))), str(script)]
+    return [str(node if node.is_file() else native('node', ('.exe',), vault=vault)), str(script)]
 
 
 def wrapper(vault):
@@ -434,7 +454,7 @@ def manage_locked(vault, opt, directory, config, report):
         save(config, data)
     missing = None
     try:
-        native(data['default'])
+        native(data['default'], vault=vault)
     except ValueError:
         # Said before the shell profile changes, so the user can still pick another client.
         missing = (data['default'] + ' bu terminalin PATH ayarında bulunamadı. beyin komutu, bu istemci kurulup yeni bir '
@@ -476,11 +496,11 @@ def entry(vault, argv):
             raise ValueError('Geçersiz istemci')
         mode = data.get('permissions', {}).get(client, 'inherit')
         flags = [] if mode == 'inherit' else MODES[client][mode]
-        executable = native(client)
+        executable = native(client, vault=vault)
         args = [*flags, *argv[1:]]
         program = [str(executable)]
         if executable.suffix.lower() in ('.bat', '.cmd'):
-            prefix = npm_program(executable)
+            prefix = npm_program(executable, vault=vault)
             if prefix:
                 program = prefix
             elif (any(ch in str(executable) for ch in '%!&|<>^()') or

@@ -200,6 +200,28 @@ class SimulatedWindowsLookupTest(LookupCase):
                 local.unlink()
                 tool.unlink()
 
+    def test_native_skips_vault_outside_cwd_and_through_path_aliases(self):
+        other = self.home / 'other'
+        other.mkdir()
+        (self.vault / 'sub').mkdir()
+        local, tool = self.vault / 'codex.exe', self.tools / 'codex.exe'
+        local.write_bytes(b'local')
+        local.chmod(0o700)
+        tool.write_bytes(b'MZ')
+        tool.chmod(0o700)
+        entries = [str(self.vault), str(self.vault / 'sub' / '..')]
+        alias = self.home / 'vault-link'
+        try:
+            alias.symlink_to(self.vault, target_is_directory=True)
+            entries.insert(0, str(alias))
+        except OSError:
+            pass
+        with chdir(other):
+            for bad in entries:
+                with self.subTest(entry=bad), patch.dict(os.environ, PATH=os.pathsep.join((bad, str(self.tools)))):
+                    self.launch(tool)
+                    self.assertEqual(self.launcher.native('codex', vault=self.vault), tool)
+
 
 @unittest.skipIf(os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
                  'a mode-000 folder is untraversable only on POSIX and only for a non-root user')
