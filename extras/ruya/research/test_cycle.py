@@ -384,6 +384,21 @@ class DailyCycle(VaultFixture):
         self.assertEqual((len(self.model_calls), len(self.jev_calls)), previous)
         self.assertEqual(self.rows("SELECT status FROM runs"), [("ok",)])
 
+    def test_counterexample_cannot_be_the_second_success_of_a_skill(self):
+        proposals = self.proposals
+
+        def with_counterexample():
+            rows = proposals()
+            rows[0]["counter_ids"] = [rows[0]["success_ids"][1]]
+            return rows
+
+        with patch.object(self, "proposals", side_effect=with_counterexample):
+            summary = engine.cycle()
+        self.assertEqual((summary["status"], summary["published"]), ("ok", 0))
+        candidate = self.json_for(summary, "research")["candidates"][0]
+        self.assertEqual(candidate["sufficiency"]["distinct_success_count"], 1)
+        self.assert_empty_queue()
+
     def test_open_cards_are_compared_before_new_cards_are_published(self):
         import semantic_review
         with patch.object(semantic_review, "review_open",
