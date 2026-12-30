@@ -143,7 +143,7 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
 
     def allowed(source, *, reference=False, broken=False):
         relative = Path(source)
-        if not relative.parts or relative.is_absolute() or relative.drive:
+        if not relative.parts or relative.is_absolute() or relative.anchor:
             return False
         if any(part.startswith('.') for part in relative.parts) or sensitive_source(source):
             return False

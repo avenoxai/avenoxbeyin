@@ -45,6 +45,35 @@ class RecapPrivacyTest(unittest.TestCase):
         self.assertEqual(sorted(t['title'] for t in tasks), ['Faturayı öde', 'Open public', 'etiket'])
         self.assertEqual(overdue, [])
 
+    def test_source_filter_rejects_drive_relative_rooted_paths(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            (vault / 'receipts').mkdir(parents=True)
+            (vault / 'TopOnly').mkdir(parents=True)
+            state.mkdir()
+            receipt = vault / 'receipts' / 'r1.md'
+            receipt.write_text('---\nkind: receipt\nvisibility: internal\n---\n# r1\n', encoding='utf-8')
+            broken = vault / 'TopOnly' / 'broken.md'
+            broken.write_text('---\nunterminated\n', encoding='utf-8')
+            (state / 'index-root.json').write_text(
+                json.dumps({'schema': 1, 'root_excluded_dirs': ['TopOnly']}), encoding='utf-8')
+            allowed = recap.source_filter(vault, state)
+            self.assertFalse(allowed('receipts/r1.md', reference=True))
+            self.assertFalse(allowed('TopOnly/broken.md', broken=True))
+            self.assertFalse(allowed('/receipts/r1.md', reference=True))
+            if os.name == 'nt':
+                rel_receipt = receipt.relative_to(vault.anchor)
+                rel_broken = broken.relative_to(vault.anchor)
+                for prefix in ('/', '\\'):
+                    self.assertFalse(allowed(prefix + rel_receipt.as_posix(), reference=True))
+                    self.assertFalse(allowed(prefix + str(rel_receipt), reference=True))
+                    self.assertFalse(allowed(prefix + rel_broken.as_posix(), broken=True))
+                    self.assertFalse(allowed(prefix + str(rel_broken), broken=True))
+                self.assertFalse(allowed(vault.drive + 'receipts/r1.md', reference=True))
+
 
 if __name__ == '__main__':
     unittest.main()
