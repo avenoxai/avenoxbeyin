@@ -507,6 +507,29 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.hook.screened('kilit 1907 ' * 40 + 'SON', self.vault, self.state, harness='claude'),
                          'kilit [REDACTED] ' * 40 + 'SON')
 
+    def test_screened_masks_every_records_envelope_and_survives_deep_nesting(self):
+        seed = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
+        seed_env = json.dumps({'records': [{'snippet': f'line1\n{seed}'}]}, ensure_ascii=False)
+        pw_env = json.dumps({'records': [{'snippet': 'line1\npassword: Kx7mQ2vLp9\nnext'}]}, ensure_ascii=False)
+        for label, prefix in (
+                ('malformed marker', 'Example {"records": [broken\n'),
+                ('empty envelope', 'Earlier {"records": []}\n'),
+                ('deeply nested', '{"records": ' + '[' * 200_000 + ']' * 200_000 + '}\n')):
+            with self.subTest(label=label, case='seed'):
+                out = self.hook.screened(prefix + seed_env, self.vault, self.state, settings={'secret_filter': True})
+                self.assertNotIn('V3 secret filter is on but cannot run', out)
+                self.assertNotIn(seed, out)
+                self.assertNotIn('winner thank year', out)
+                parsed = json.loads(out[out.rfind('{"records": ['):])
+                self.assertIn('[REDACTED]', parsed['records'][0]['snippet'])
+            with self.subTest(label=label, case='password'):
+                out = self.hook.screened(prefix + pw_env, self.vault, self.state, settings={'secret_filter': True})
+                self.assertNotIn('V3 secret filter is on but cannot run', out)
+                self.assertNotIn('Kx7mQ2vLp9', out)
+                parsed = json.loads(out[out.rfind('{"records": ['):])
+                self.assertIn('[REDACTED]', parsed['records'][0]['snippet'])
+                self.assertIn('next', parsed['records'][0]['snippet'])
+
     def test_latest_receipt_follows_created_at_not_file_mtime(self):
         # #112: git pull and sync clients rewrite mtimes; the receipt's own stamp decides.
         engine = self.seed()

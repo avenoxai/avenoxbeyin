@@ -349,16 +349,26 @@ def screened(text, vault, state, settings=None, harness=None):
     try:
         from beyin_v3_companion import fit_client
         from beyin_v3_secrets import redact
-        start, parts = text.find('{"records": ['), [text]
-        if start >= 0:
-            with suppress(ValueError):  # the notes of a prompt stand in JSON, which hides where a line starts
-                found, end = json.JSONDecoder().raw_decode(text, start)
-                parts = [text[:start], found, text[end:]]
+        decoder = json.JSONDecoder()
+        parts, cursor, search = [], 0, 0
+        marker = '{"records": ['
+        while (start := text.find(marker, search)) >= 0:
+            try:
+                found, end = decoder.raw_decode(text, start)
+            except (ValueError, RecursionError):
+                search = start + len(marker)
+                continue
+            if start > cursor:
+                parts.append(text[cursor:start])
+            parts.append(found)
+            cursor = search = end
+        if cursor < len(text) or not parts:
+            parts.append(text[cursor:])
         shown = [redact(part, state, preserve_status=True)[0] for part in parts]
         # A mask can be longer than what it covers; the client's own limit stays.
         return fit_client(harness, "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False)
                                            for part in shown))
-    except (ImportError, OSError, ValueError) as exc:
+    except (ImportError, OSError, ValueError, RecursionError) as exc:
         record_error(state, exc)
         return ("V3 secret filter is on but cannot run, so automatic vault context is paused. Run `beyin.py doctor`: "
                 "it names the file to fix, usually secret-patterns.txt. Verify current Markdown sources.")
