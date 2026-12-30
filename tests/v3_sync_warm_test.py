@@ -967,7 +967,7 @@ class FastWalkTest(WarmCase):
                 swapped.symlink_to(moved, target_is_directory=True)
                 with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
                     engine.sync()
-                    checked.assert_any_call('notes/note.md')
+                    self.assertIn('notes/note.md', [call.args[0] for call in checked.call_args_list])
 
     def test_fast_walk_leaves_a_folder_that_became_a_nested_checkout(self):
         self.settle()
