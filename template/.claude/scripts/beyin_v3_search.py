@@ -921,8 +921,10 @@ def context_for(store, harness, query, project=None, audience="internal", status
     # A note without the word that was typed is cut around the one that brought it.
     around, other = dict(wording), dict(zip((query, also), fixes))
     asked = {words: _question(words, project, False)[0] for words in set(wording.values())}
+    ranked = {}
     for _, record, number, _, words in chosen:
-        text = record["text"][slice(*passages(record)[number])]
+        ranked[record["id"]] = passages(record)[number]
+        text = record["text"][slice(*ranked[record["id"]])]
         held = _counts(text).keys()
         for word, spellings in sorted(asked[words].items()):
             forms = () if word in held else held & set().union(*spellings) or other[words].get(word, ())  # kiram: kira
@@ -934,7 +936,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
         result = pack_context(records, limit, budget_chars, stale, query=around, project=project, share=share,
-                              scores=[row[0] for row in chosen])
+                              scores=[row[0] for row in chosen], ranked=ranked if explicit else None)
     for key, words, found in zip(("corrected_terms", "also_corrected_terms"), (query, also), fixes) if explicit else ():
         if spelled := _corrections(words, found, [r for r in result["records"] if wording[r["id"]] == words]):
             result[key] = spelled

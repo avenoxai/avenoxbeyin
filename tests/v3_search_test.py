@@ -44,6 +44,32 @@ class SearchTest(unittest.TestCase):
         self.store.ingest({"id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
                            "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal", **fields})
 
+    def test_explicit_clip_keeps_distant_ranked_passage_and_local_match(self):
+        for i in range(8):
+            self.write(f"common{i}.md", "Orchid testing progress and verified feedback.")
+        history = "## History\nOrchid verified a document."
+        device = "## Device\nOrchid adapter pending."
+        pad = 'Daily log. Routine "inventory" and afternoon checks.\n' * 250
+        for i, (first, last) in enumerate(((history, device), (device, history))):
+            self.write(f"lab{i}.md", first + "\n\n" + pad + "\n\n" + last, project="lab")
+        query = "Orchid adapter verified"
+        result = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=8000)
+        self.assertEqual({r["id"] for r in result["records"]}, {"lab0", "lab1"})
+        text = {r["id"]: r["text"] for r in result["records"]}
+        self.assertIn("Orchid adapter pending.", text["lab0"])
+        self.assertIn("Orchid verified a document.", text["lab0"])
+        self.assertIn("Orchid adapter pending.", text["lab1"])
+        self.assertLess(text["lab0"].index("verified"), text["lab0"].index("adapter"))
+        self.assertIn("[…]", text["lab0"])
+        self.assertEqual(result["used_chars"], sum(len(runtime._json(item)) for key in ("records", "citations")
+                                                   for item in result[key]))
+        self.assertLessEqual(result["used_chars"], 8000)
+
+        narrow = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=1600)
+        self.assertLessEqual(narrow["used_chars"], 1600)
+        self.assertIn("Orchid verified a document.", narrow["records"][0]["text"])
+        self.assertNotIn("[…]", narrow["records"][0]["text"])
+
     def ids(self, query, strict=True, **options):
         found = self.store.context_for("claude", query, strict=strict, explicit=not strict, **options)
         return [r["id"] for r in found["records"]]
