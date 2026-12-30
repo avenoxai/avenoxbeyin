@@ -58,7 +58,6 @@ def _registry_error(state, code, text):
 
 
 _real = os.path.realpath
-_I_FOLD = str.maketrans({'İ': 'i', 'I': 'i', 'ı': 'i'})
 
 
 def _nfc(text):
@@ -71,7 +70,8 @@ def _key(text):
 
 def _name_key(text):
     """Project names compare without case, Turkish dotted and dotless i included (İZMİR = izmir)."""
-    return _nfc(text).translate(_I_FOLD).casefold().replace('i\u0307', 'i')
+    from beyin_v3 import _scope_key
+    return _scope_key(text).replace('ı', 'i')
 
 
 def _same_place(left, right):
