@@ -1712,14 +1712,16 @@ def thread_prose(text):
 
 def _steps_below(label, body):
     """The list below a label that stands alone on its line, also after a blank line, as recap reads it."""
-    from beyin_v3_compact import LEADING, _following_open_list, _iso
+    from beyin_v3_compact import ITEM, LEADING, _columns, _following_open_list, _iso
     lines, today = body.split('\n'), datetime.now().date().isoformat()
-    below = lines[[line.strip() for line in lines].index(label) + 1:]
+    index = [line.strip() for line in lines].index(label)
+    header, below = lines[index], lines[index + 1:]
+    above = _columns(header) if ITEM.match(header.lstrip(' \t')) else -1
 
     def old(item):  # an entry of the history, no step
         date = LEADING.match(unicodedata.normalize('NFC', item))
         return (_iso(date) or '') <= today if date else re.match(r'(?i)(?:Geçmiş|History)[ \t]*:', item)
-    items = takewhile(lambda item: not old(item), _following_open_list(below, 0, range(len(below))))
+    items = takewhile(lambda item: not old(item), _following_open_list(below, 0, range(len(below)), above))
     return '\n'.join([label, *('- ' + item for item in items)])
 
 
