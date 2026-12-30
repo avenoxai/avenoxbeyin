@@ -2276,5 +2276,15 @@ with locked(engine):
                           None if expected is None else expected.replace('\n', '\r\n'))
         self.assertGreater(cases, 40)
 
+    def test_regular_file_parent_component_raises_value_error(self):
+        parent_file = self.vault / 'notes/foo.md'
+        parent_file.parent.mkdir(parents=True, exist_ok=True)
+        parent_file.write_text('hi\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'not a directory'):
+            self.engine.note_read('notes/foo.md/bar.md')
+        with self.assertRaisesRegex(ValueError, 'not a directory'):
+            self.engine.note_edit({'source': 'notes/foo.md/bar.md', 'expected_sha256': None, 'content': 'x'})
+        self.assertEqual(parent_file.read_text(encoding='utf-8'), 'hi\n')
+
 if __name__ == '__main__':
     unittest.main()

@@ -269,7 +269,10 @@ def _checked_source(engine, source):
     # and never writes through any link or reparse point between the vault and the note.
     cursor = path
     while cursor != engine.root and cursor != cursor.parent:
-        _unlinked(cursor)
+        try:
+            _unlinked(cursor)
+        except NotADirectoryError:
+            raise ValueError('source parent is not a directory') from None
         cursor = cursor.parent
     return path
 
@@ -282,11 +285,14 @@ def source_path(engine, source):
             path = engine.root / engine.store._source(source)
     cursor = engine.root
     info = None
-    for part in path.relative_to(engine.root).parts:
+    parts = path.relative_to(engine.root).parts
+    for index, part in enumerate(parts):
         parent, cursor = cursor, cursor / part
         info = _unlinked(cursor)
         if info is None:
             continue
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise ValueError('source parent is not a directory')
         names = os.listdir(parent)
         if part in names:
             continue
