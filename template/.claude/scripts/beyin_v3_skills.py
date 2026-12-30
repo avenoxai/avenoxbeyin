@@ -298,6 +298,28 @@ def _entry_identity(path):
     return entry.st_dev, entry.st_ino
 
 
+def _reconcile_case_aliases(pairs, recorded):
+    """Reconcile case aliases against their recorded baseline without following symlinks."""
+    names = set().union(*(entries for _, entries in pairs)) if pairs else set()
+    present = names.copy()
+    disk_names = {}
+    for root, entries in pairs:
+        candidates = {}
+        for name in sorted(recorded.keys() - entries):
+            if (identity := _entry_identity(root / name)) is not None:
+                candidates.setdefault(identity, name)
+                present.add(name)
+        if candidates:
+            aliases = {}
+            for name in entries - recorded.keys():
+                if (identity := _entry_identity(root / name)) in candidates:
+                    recorded_name = candidates[identity]
+                    aliases[name] = recorded_name
+                    disk_names[root, recorded_name] = name
+            names = {aliases.get(name, name) for name in names}
+    return sorted(names), present, disk_names
+
+
 def _drop_dead_links(roots, names):
     """Unlink the mirrors sync wrote for a recorded skill whose folder is gone.
 
@@ -386,9 +408,16 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
                     suffix='' if harness=='.agents' else ' in '+harness
                     raise ValueError('skill name already exists'+suffix)
             _copy(source,roots[0]/name,None,vault,source_root=source,cache=cache,report=result)
-            # Only an accepted import can replace the stale baseline.
-            db.execute('DELETE FROM skills WHERE name=?',(name,))
-            existing.pop(name, None)
+            # Only an accepted import can replace the stale baseline (including case aliases on case-insensitive disks).
+            imported = _entry_identity(roots[0] / name)
+            stale = [
+                old for old in existing
+                if old == name or (imported is not None and _entry_identity(roots[0] / old) == imported)
+            ]
+            if stale:
+                db.executemany('DELETE FROM skills WHERE name=?', [(old,) for old in stale])
+                for old in stale:
+                    existing.pop(old, None)
         # Under the lock, so two syncs never race for the same parked folder.
         relocated=[]
         for root in roots:
@@ -396,24 +425,7 @@ def _sync_skills(vault, state, mode, *, skill_import=None):
             relocated+=moved;result['conflicts']+=refused
         if relocated:result['relocated_backups']=relocated
         root_names = [{p.name for p in root.iterdir() if not p.name.startswith('.')} for root in roots]
-        names = set().union(*root_names)
-        present = names.copy()
-        aliases = {}
-        disk_names = {}
-        # Reconcile case aliases against their recorded baseline without following symlinks.
-        for root, entries in zip(roots, root_names):
-            candidates = {}
-            for name in sorted(existing.keys() - entries):
-                if (identity := _entry_identity(root / name)) is not None:
-                    candidates.setdefault(identity, name)
-                    present.add(name)
-            if candidates:
-                for name in entries - existing.keys():
-                    if (identity := _entry_identity(root / name)) in candidates:
-                        recorded_name = candidates[identity]
-                        aliases[name] = recorded_name
-                        disk_names[root, recorded_name] = name
-        names = sorted({aliases.get(name, name) for name in names})
+        names, present, disk_names = _reconcile_case_aliases(list(zip(roots, root_names)), existing)
         gone = sorted(existing.keys() - present)
         if gone:
             # Drop state only after a skill is gone from every root; one-sided removal stays a conflict.
@@ -464,14 +476,16 @@ def copies_behind(vault, state):
             recorded = dict(db.execute('SELECT name, hash FROM skills'))
             cache = _TreeCache(db)  # Remembered hashes only; save() is never called here.
         roots = [vault / side / 'skills' for side in SIDES]
-        names = set()
+        pairs = []
         for root in roots:
             with suppress(OSError):
                 if _inside(root, vault):
-                    names.update(p.name for p in root.iterdir() if not p.name.startswith('.'))
+                    entries = {p.name for p in root.iterdir() if not p.name.startswith('.')}
+                    pairs.append((root, entries))
+        names, _, disk_names = _reconcile_case_aliases(pairs, recorded)
         behind = []
-        for name in sorted(names):
-            paths = [root / name for root in roots]
+        for name in names:
+            paths = [root / disk_names.get((root, name), name) for root in roots]
             with suppress(ValueError, OSError):
                 versions = _versions(paths, vault, recorded.get(name), cache)
                 if versions and len(set(versions[1])) > 1:

@@ -48,3 +48,14 @@ class SkillCopiesBehindTest(InstalledCase):
         self.write('.agents', 'ikinci')
         (self.vault / '.beyin-parts.json').write_text(json.dumps({'version': 1, 'parts': {'jobs/skill-mirror': 'off'}}), encoding='utf-8')
         self.assertEqual(self.doctor()['skill_copies_behind'], [])
+    def test_case_renamed_skill_copy_behind_uses_recorded_name(self):
+        self.mirror()
+        if not (self.vault / '.agents/skills/ORNEK').exists():
+            self.skipTest('case-sensitive filesystem')
+        for side in ('.agents', '.claude', '.kiro'):
+            root = self.vault / side / 'skills'
+            if (root / 'ornek').exists():
+                (root / 'ornek').rename(root / 'ornek-tmp')
+                (root / 'ornek-tmp').rename(root / 'ORNEK')
+        self.write('.agents', 'ikinci', name='ORNEK')
+        self.assertEqual(self.doctor()['skill_copies_behind'], ['ornek'])

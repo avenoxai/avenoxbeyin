@@ -313,6 +313,18 @@ class RemovalTest(SkillsCase):
             self.assertEqual(self.read(side, 'SAMPLE'), 'edited')
         self.assertEqual(self.rows(), [('sample',)])
 
+    def test_reimport_with_different_case_replaces_stale_baseline(self):
+        self.synced_on_a_case_insensitive_disk()
+        self.remove('sample', *SIDES)
+        source = self.outside / 'fresh-SAMPLE'
+        source.mkdir()
+        (source / 'SKILL.md').write_text('---\nname: SAMPLE\ndescription: fresh\n---\nfresh\n', encoding='utf-8')
+        result = skills.import_skill(self.vault, self.state, source, name='SAMPLE', mode='copy')
+        self.assertEqual(result['conflicts'], [])
+        self.assertEqual(self.rows(), [('SAMPLE',)])
+        for side in SIDES:
+            self.assertIn('fresh', self.read(side, 'SAMPLE'))
+
     def test_sync_refuses_linked_state_database_before_pruning(self):
         self.write('.agents', 'sample', 'skill')
         self.assert_synced('sample')
