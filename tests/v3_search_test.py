@@ -44,6 +44,42 @@ class SearchTest(unittest.TestCase):
         self.store.ingest({"id": source[:-3], "source": source, "text": text, "facts": {}, "kind": "note",
                            "status": "active", "updated_at": "2026-10-11T10:00:00Z", "visibility": "internal", **fields})
 
+    def test_explicit_clip_keeps_distant_ranked_passage_and_local_match(self):
+        for i in range(8):
+            self.write(f"common{i}.md", "Orchid testing progress and verified feedback.")
+        history = "## History\nOrchid verified a document."
+        device = "## Device\nOrchid adapter pending."
+        pad = 'Daily log. Routine "inventory" and afternoon checks.\n' * 250
+        for i, (first, last) in enumerate(((history, device), (device, history))):
+            self.write(f"lab{i}.md", first + "\n\n" + pad + "\n\n" + last, project="lab")
+        query = "Orchid adapter verified"
+        result = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=8000)
+        self.assertEqual({r["id"] for r in result["records"]}, {"lab0", "lab1"})
+        text = {r["id"]: r["text"] for r in result["records"]}
+        self.assertIn("Orchid adapter pending.", text["lab0"])
+        self.assertIn("Orchid verified a document.", text["lab0"])
+        self.assertIn("Orchid adapter pending.", text["lab1"])
+        self.assertLess(text["lab0"].index("verified"), text["lab0"].index("adapter"))
+        self.assertIn("[…]", text["lab0"])
+        self.assertEqual(result["used_chars"], sum(len(runtime._json(item)) for key in ("records", "citations")
+                                                   for item in result[key]))
+        self.assertLessEqual(result["used_chars"], 8000)
+
+        narrow = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=1600)
+        self.assertLessEqual(narrow["used_chars"], 1600)
+        # One window only: around the passage with the rarer word, which is why the note was found.
+        self.assertIn("Orchid adapter pending.", narrow["records"][0]["text"])
+        self.assertNotIn("[…]", narrow["records"][0]["text"])
+
+    def test_a_copy_of_the_question_in_a_diary_does_not_replace_the_answer(self):
+        question = "Orkide için sulama ve gübre konusunda ne karar vermiştik"
+        copy, answer = f'- (20:00) "{question}"\n', "Orkide sulama işinde gübre yerine KOD7000 seçildi."
+        self.write("bir.md", copy + LONG * 3 + "\n- (11:40) " + answer, project="bir")
+        self.assertIn("KOD7000", self.store.retrieve(question, explicit=True, project="bir")["records"][0]["text"])
+        self.write("mesajlar.md", copy + "- (20:05) Kahve molası.", project="iki")
+        self.write("orkide.md", answer + "\n" + LONG, project="iki")
+        self.assertEqual(self.ids(question, project="iki"), ["mesajlar", "orkide"])
+
     def ids(self, query, strict=True, **options):
         found = self.store.context_for("claude", query, strict=strict, explicit=not strict, **options)
         return [r["id"] for r in found["records"]]
@@ -238,6 +274,29 @@ class SearchTest(unittest.TestCase):
                 # Whoever ranks or sends the notes on asks without the diary.
                 self.assertEqual([r["id"] for r in self.store.candidates(question, strict=True)], ["eski"])
 
+    def test_a_later_diary_entry_stays_excluded_in_both_turkish_spellings(self):
+        query = "Ketenim bez torba logosu kaç cm olacak"
+        self.write("plan.md", "Bez torbalara Ketenim logosu 8 cm eninde, tam ortaya.", updated_at="2026-03-28")
+        self.write("daily/Işık/2026-04-03.md", "Ketenim torba logosu 5 santime indi, film parası almadı.", updated_at="")
+        self.assertEqual(self.ids(query), ["plan", "daily/Işık/2026-04-03"])
+        for prefix in ("daily/ışık/", "daily/IŞIK/", "daily/Işık/"):
+            with self.subTest(prefix=prefix):
+                config = {"strict_exclude": [prefix]}
+                (self.store.state_dir / "retrieval.json").write_text(json.dumps(config), encoding="utf-8")
+                self.assertEqual(self.ids(query), ["plan"])
+                self.assertIn("daily/Işık/2026-04-03", self.ids(query, False))
+
+    def test_search_starts_with_the_previous_passage_module(self):
+        import runpy
+        from types import SimpleNamespace
+        import beyin_v3_passage as passage
+        old = SimpleNamespace(**vars(passage))
+        del old._path_readings
+        with patch.dict(sys.modules, beyin_v3_passage=old):
+            search = runpy.run_path(core.__file__)
+            result = search["context_for"](self.store, "claude", "kombi bakımı ne zamandı?", strict=True)
+            self.assertEqual([row["id"] for row in result["records"]], ["a"])
+
     def test_a_diary_must_be_newer_than_the_decision_it_would_replace(self):
         query = "Yelken bahar şenliği ödül töreni hangi gün?"
         decision = "Yelken bahar şenliği ödül töreni pazar."
@@ -389,6 +448,26 @@ class SearchTest(unittest.TestCase):
                 for question in ("3 aralıkta kime söz vermiştik", "3 Aralık'taki toplantıda ne demiştik",
                                  "03.12.2026 tarihinde kime söz vermiştik"):
                     self.assertEqual(self.ids(question), [source[:-3]], question)
+
+    def test_a_short_excerpt_selects_the_requested_date_instead_of_the_first_of_that_year(self):
+        self.write("takvim.md", "2026-03-12 toplantı ertelendi.\n" + LONG + "\n2026-12-03 toplantı onaylandı.")
+        for query in ("3 Aralıkta toplantı", "03.12.2026", "2026-12-03"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    found = self.store.retrieve(query, explicit=True, **mode)["records"][0]
+                    self.assertIn("2026-12-03 toplantı onaylandı", found["text"])
+                    self.assertNotIn("2026-03-12", found["text"])
+
+    def test_a_day_written_in_words_scores_like_its_numeric_spelling_in_excerpts(self):
+        start = "2026-12-03 arşiv taraması. 2026-03-12 eski teklif."
+        meeting = "3 Aralık 2026 toplantı balkon korkuluğu için Kamil ustayla anlaşıldı."
+        self.write("takvim.md", start + "\n" + LONG + "\n" + meeting)
+        for query in ("2026-12-03 toplantı balkon korkuluğu", "03.12.2026 toplantı balkon korkuluğu"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    found = self.store.retrieve(query, explicit=True, **mode)["records"][0]
+                    self.assertIn(meeting, found["text"])
+                    self.assertNotIn("arşiv taraması", found["text"])
 
     def test_day_after_a_hyphen_in_the_file_name(self):
         self.write("Toplantı-2026-12-03.md", "Korkuluklar takılacak.")
@@ -858,9 +937,75 @@ class SearchTest(unittest.TestCase):
                         found = self.store.context_for("claude", question, explicit=True, list_mode=listed)["records"][0]
                         self.assertEqual((found["id"], said in found["text"]), (name, True))
 
+    def test_short_excerpts_keep_the_whole_amount_instead_of_a_larger_one(self):
+        for i, (number, written) in enumerate((("18500", "18.500"), ("18.500", "18.500"), ("18.500", "18500"))):
+            self.write(f"teklif{i}.md", "Yenileme 18.500.000 TL.\n" + LONG + f"\nOnarım {written} TL.", project=f"ev{i}")
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(number=number, written=written, mode=mode):
+                    result = self.store.retrieve(number, explicit=True, project=f"ev{i}", **mode)
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn(f"Onarım {written} TL", excerpt)
+                    self.assertNotIn("18.500.000", excerpt)
+
+    def test_short_excerpts_distinguish_prices_by_their_fractional_part(self):
+        self.write("teklif.md", "Yenileme 18.500,00 TL.\n" + LONG + "\nKapı onarımı 18500,50 TL.")
+        for query, expected in (("Kapı onarımı 18.500,50 TL", "18500,50"), ("18.500,50", "18500,50"),
+                                ("18500,50", "18500,50")):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    excerpt = self.store.retrieve(query, explicit=True, **mode)["records"][0]["text"]
+                    self.assertIn(expected, excerpt)
+
+    def test_a_whole_price_prefers_zero_cents_to_a_different_price(self):
+        self.write("teklif.md", "Yenileme 18.500,50 TL.\n" + LONG + "\nKapı onarımı 18500,00 TL.")
+        for query in ("Kapı onarımı 18500 TL", "18.500", "18.500,00"):
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(query=query, mode=mode):
+                    excerpt = self.store.retrieve(query, explicit=True, **mode)["records"][0]["text"]
+                    self.assertIn("18500,00", excerpt)
+
     def test_a_number_alone_finds_notes_in_the_command(self):
         self.write("kat.md", "Depo 3 numarada.")
         self.assertEqual(self.ids("3", False)[:1], ["kat"])
+
+    def test_short_excerpts_keep_the_requested_programming_language(self):
+        for i, (asked, other) in enumerate((("C++", "C#"), ("C#", "C++"))):
+            self.write(f"ders{i}.md", f"{other} dersi ertelendi.\n" + LONG + f"\n{asked} dersi perşembe.", project=f"kurs{i}")
+            for mode in ({"list_mode": True}, {"budget_chars": 900}):
+                with self.subTest(asked=asked, mode=mode):
+                    result = self.store.retrieve(asked.lower() + " dersi", project=f"kurs{i}", explicit=True, **mode)
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn(f"{asked} dersi perşembe.", excerpt)
+                    self.assertNotIn(other, excerpt)
+
+    def test_a_single_language_does_not_outweigh_the_requested_schedule(self):
+        self.write("ders.md", "C++ kursu özet.\n" + LONG + "\nDers programı: perşembe 14.00, sınıf 204.")
+        for mode in ({"list_mode": True}, {"budget_chars": 900}):
+            with self.subTest(mode=mode):
+                result = self.store.retrieve("C++ ders programı", explicit=True, **mode)
+                self.assertIn("sınıf 204", result["records"][0]["text"])
+
+    def test_repeated_languages_do_not_rescan_all_earlier_hits_for_each_block(self):
+        import beyin_v3_passage as passage
+        text = "C# dersleri.\n\n" + "C++ dersleri.\n\n" * 500 + "C++ atölyesi perşembe."
+        comparisons = 0
+
+        class Start(int):
+            def __le__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__le__(other)
+
+            def __gt__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__gt__(other)
+
+        blocks = [(head, Start(start), end) for head, start, end in passage.split_blocks(text)]
+        with patch.object(passage, "split_blocks", return_value=blocks):
+            start, end, _ = runtime._locate_matching_passage(text, "C++ atölyesi")
+        self.assertIn("perşembe", text[start:end])
+        self.assertLess(comparisons, len(blocks) * 20)
 
     def test_a_command_reads_the_notes_it_may_show_and_only_counts_the_rest(self):
         for i in range(120):
@@ -885,6 +1030,24 @@ class SearchTest(unittest.TestCase):
             self.write(f"tasks/fener{i}.md", "Zirkon fener bakımı." + " iş" * i, kind="task", status="done", title=f"Zirkon fener {i}")
             self.write(f"fener{i}.md", "Zirkon fener bakımı bekliyor. " + "Olağan işler sürüyor. " * (i + 3))
         self.assertEqual(self.ids("zirkon fener ne zaman konuşmuştuk"), ["fener0", "fener1", "fener2"])
+
+    def test_closed_tasks_do_not_fill_the_first_batch_before_open_notes(self):
+        for i in range(24):
+            self.write(f"tasks/fener{i}.md", "Zirkon fener bakımı.", kind="task", status="done", title=f"Zirkon fener {i}")
+        self.write("bakım.md", "Zirkon fener bakımı bekliyor.")
+        self.assertEqual(core.fill(self.store), 0)
+        self.assertEqual(self.ids("zirkon fener", limit=1), ["bakım"])
+        self.assertEqual([r["id"] for r in self.store.candidates("zirkon fener", limit=1)], ["bakım"])
+        self.assertEqual(len(self.ids("zirkon fener", limit=3)), 3)
+        self.assertEqual(self.ids("zirkon fener", statuses="done", limit=1), ["tasks/fener0"])
+
+    def test_a_closed_task_can_still_confirm_the_topic_after_a_title_match(self):
+        self.write("tasks/ad.md", "Zirkon fener bakım bedeli." + " iş" * 250, kind="task", status="done", title="Zirkon fener")
+        self.write("tasks/eski.md", "Zirkon fener bakım bedeli.", kind="task", status="done", title="Önceki hesap")
+        self.write("plan.md", "Zirkon fener bakımı bekliyor." + " iş" * 100)
+        query = "zirkon fener ne kadar"
+        self.assertEqual(self.ids(query, limit=2), ["plan", "tasks/ad"])
+        self.assertEqual(self.ids(query, limit=1), ["plan"])
 
     def test_short_wording_rescues_a_service_date_from_household_chatter(self):
         self.write("ev.md", "Evde sıcak su kesilince önce vanaya baktım. Tesisatçı alt katta kaçak buldu.")
@@ -926,6 +1089,18 @@ class SearchTest(unittest.TestCase):
                     result = self.store.retrieve(query, explicit=True, also=also, **mode)
                     self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
                     self.assertIn("2026/481", result["records"][0]["text"])
+
+    def test_requested_case_selects_the_excerpt_even_when_another_case_has_the_project_code(self):
+        self.write("hearing.md", "D-68 2026/512 zirkon kristal duruşma tutanağı pazartesi.\n" + LONG + "\n2026/481 duruşma cuma.")
+        for number in ("2026/481", "2026-481"):
+            for query, options in ((number + " D-68 zirkon kristal duruşma tutanağı", {"strict": True}),
+                                   (number, {"explicit": True, "also": "D-68", "list_mode": True}),
+                                   ("D-68", {"explicit": True, "also": number})):
+                with self.subTest(query=query, options=options):
+                    result = self.store.retrieve(query, budget_chars=900, **options)
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn("2026/481 duruşma cuma", excerpt)
+                    self.assertNotIn("2026/512", excerpt)
 
     def test_short_excerpts_show_the_requested_case_even_with_more_terms_elsewhere(self):
         self.write("hearing.md", "Dosya 2026/512 zirkon kristal duruşma tutanak.\n" + LONG + "\nDosya 2026/481. Cuma.")

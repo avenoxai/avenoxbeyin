@@ -194,6 +194,15 @@ class LinkTest(ReferenceCase):
         self.seed('AGENTS.md', ''.join(f'[Not]({url})\n' for url in links))
         self.assertEqual(self.dead(), [('AGENTS.md', n, path) for n, (_, path) in enumerate(dead, 1)])
 
+    def test_explicit_relative_links_do_not_match_a_suffix_in_the_archive(self):
+        self.seed('Arşiv/notlar/kira.md', 'x')
+        self.seed('notlar/İş.md', 'x')
+        self.seed('AGENTS.md', '[eski](./notlar/kira.md) [mevcut](./notlar/iş) [[notlar/kira]]\n')
+        self.seed('.agents/skills/ornek/SKILL.md', '[eski](../../../notlar/kira.md)\n')
+        self.assertCountEqual(self.dead(), [
+            ('AGENTS.md', 1, './notlar/kira.md'),
+            ('.agents/skills/ornek/SKILL.md', 1, '../../../notlar/kira.md')])
+
     def test_an_absolute_link_is_dead_when_its_note_moved_below_another_folder(self):
         self.seed('Arşiv/notlar/kira.md', 'x')
         old, new = '/notlar/kira.md', '/Arşiv/notlar/kira.md'

@@ -264,9 +264,9 @@ class ContextRefreshTest(unittest.TestCase):
                 self.assertIn('hidden', self.ids(*cases[0]))
 
     def test_unmatched_terms_do_not_use_clipped_text(self):
-        # The excerpt shows the place with two of the words; the third stands far behind it.
+        # The excerpt shows the place with two of the words; the third stands far behind it, and there is no room for both.
         self.write('supplier melamin\n' + 'delivery ' * 2000 + ' zircon')
-        output = self.ok('context', 'supplier melamin zircon', '--budget-chars', '1500')
+        output = self.ok('context', 'supplier melamin zircon', '--budget-chars', '1000')
         self.assertTrue(output['records'][0]['text_truncated'])
         self.assertNotIn('zircon', output['records'][0]['text'])
         self.assertEqual(output['unmatched_terms'], ['zircon'])

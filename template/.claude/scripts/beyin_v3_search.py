@@ -386,7 +386,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
 
     words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
     A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
-    asked, without the words of `light` and `aside`, the passage holds; 9 when it holds a code like D-68.
+    asked, without the words of `light` and `aside`, the passage holds; 9 for a code like D-68, 10 for a file number.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -405,7 +405,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
                 asked.append((weight * (NUMBERED_WEIGHT if ":" in spelled else EVERYDAY_WEIGHT if word in light else 1), spelled, word,
-                              99 if _CODE.fullmatch(word) or "/" in word else word in subject))
+                              10 if "/" in word else 9 if _CODE.fullmatch(word) else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
@@ -424,25 +424,25 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     if not asked:
         return [], fixes, {}
     best, weights, numbered = {}, {row[1]: row[0] for row in asked}, {}
-    for score, id, digest, number, held, labels, plain in db.execute(
+    for score, id, digest, number, held, labels, plain, hit in db.execute(
             f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
             "held AS (SELECT passage, subject, MAX(weight * value) AS score, MAX(instr(word, ':') > 0) AS label, "
             "MAX(weight * value * (instr(word, ':') = 0)) AS plain FROM asked CROSS JOIN postings "
             "USING (word) GROUP BY passage, meant), "
             "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held, SUM(label) AS labels, "
-            "SUM(plain) / 1000 AS plain FROM held "
-            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
-            "SELECT score, id, digest, passage & ?, held, labels, plain FROM added JOIN notes ON note = passage >> ? "
+            "SUM(plain) / 1000 AS plain, MAX(subject) AS hit FROM held "
+            "GROUP BY passage HAVING COUNT(*) >= ? OR hit >= 9) "
+            "SELECT score, id, digest, passage & ?, held, labels, plain, hit FROM added JOIN notes ON note = passage >> ? "
             "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
             [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
         if id not in best:
-            held -= 0.01 * (held < 99 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
-            best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
+            held -= 0.01 * (hit < 9 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
+            best[id] = [score, id, digest, number, None, hit if hit >= 9 else held / len(subject) if subject else 0]
             numbered[id] = labels
-        elif held >= 99 and best[id][5] != 9:
+        elif hit >= 9 and hit > best[id][5]:
             # A lower scoring passage may be the only one that holds the requested file number.
-            best[id][3:] = number, best[id][3], 9
-        elif best[id][5] != 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
+            best[id][3:] = number, best[id][3], hit
+        elif best[id][5] < 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
             best[id][3:5], numbered[id] = (number, best[id][3]), labels
         elif best[id][4] is None:
             best[id][4] = number
@@ -655,7 +655,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
             # Keep the combined score, but cut around the wording that actually found the code.
-            evidence = worse if better[5] != 9 and worse[5:6] == [9] else better
+            evidence = worse if len(worse) > 1 and worse[5] >= 9 and worse[5] > better[5] else better
             best[row[1]] = [better[0] + 0.3 * worse[0], *evidence[1:5], max(better[5:6] + worse[5:6]), evidence[6]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
     if not asks and not automatic and project and own & _tokens(query):
@@ -669,12 +669,13 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                                    "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,)):
             cases[id] = cases.get(id) or word in asks
         found = [row for row in found if cases.get(row[1])] or [row for row in found if row[1] not in cases]
-    coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
+    coded = [row for row in found if row[5] >= 9]  # a code is certain, and then nothing else is
     if coded and numbered or automatic and (coded or numbered):
         found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale, days, checked = _compile_dotted_patterns(tuple(names)), [], 0, {}, {}
-    left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
+    readings = lambda path: (_path_key(path), _path_key(path.replace("I", "ı")))  # as in pool
+    left_out = tuple(key for path in config["exclude"][2:] for key in readings(path))  # by the user, behind the two defaults
 
     def eligible(records):
         nonlocal stale
@@ -704,8 +705,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
-            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
-                        and not key.startswith(left_out) and _status_allowed(r, allowed))
+            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and _path_key(r["source"]).startswith("daily/")
+                        and not any(key.startswith(left_out) for key in readings(r["source"])) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     exact = {}  # of two wordings, none may bring a name past the file number that the other asks for
     for wording in wordings if config["floor"] < 1 and not (numbered and len(wordings) > 1) else ():
@@ -744,8 +745,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
-    while at < len(found) and (limit is None or len(chosen) < limit):
+    said = automatic and len(words) > 3 and re.compile(  # - (20:00) Ben: "the question", and nothing else on that line; no heading
+        r"(?m)^(?! *#)(?:[^\w\n]|[\d_])*(?:\w+:[^\w\n]*)?" + re.escape(_fold(query).strip(" .!?")) + r"(?:[^\w\n]|[\d_])*$")
+    size, at, named, held, later, top = 24 if dotted or doubts or asked else 8, 0, set(), 0, [], 0
+    while at < len(found) and (limit is None or len(chosen) < limit or limit and statuses is None and all(
+            _is_closed_task(row[1]) for row in chosen)):  # an open note goes before them, wherever it stands
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
                 and sum(not _is_closed_task(row[1]) for row in chosen) >= plenty):
@@ -765,7 +769,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
+            weaker = automatic and share < 9 and score < WEAKER * top
             if weaker:
                 # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
                 # in it stands before stronger ones, so those still get their turn.
@@ -785,7 +789,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 break
             if alone and not _stands(alone, wanted, fresh[id]) or not current(fresh[id]):
                 continue
-            line = 0 if score >= line or not called else line
+            if said and not chosen and said.search(_fold(fresh[id]["text"][slice(*passages(fresh[id])[number])])):
+                limit = min(limit, 2)  # a diary that repeats the question measures no other note: the best of those comes too
+            else:
+                line, top = 0 if score >= line or not called else line, top or score
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
     if limit is None or len(chosen) < limit:
@@ -921,8 +928,9 @@ def context_for(store, harness, query, project=None, audience="internal", status
     # A note without the word that was typed is cut around the one that brought it.
     around, other = dict(wording), dict(zip((query, also), fixes))
     asked = {words: _question(words, project, False)[0] for words in set(wording.values())}
-    for _, record, number, _, words in chosen:
-        text = record["text"][slice(*passages(record)[number])]
+    for _, record, number, second, words in chosen:
+        spans = passages(record)
+        text = record["text"][slice(*spans[number])]
         held = _counts(text).keys()
         for word, spellings in sorted(asked[words].items()):
             forms = () if word in held else held & set().union(*spellings) or other[words].get(word, ())  # kiram: kira
@@ -930,6 +938,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
                 days = _DATED.finditer(text if word in held else record["text"])
                 forms = [day[0] for day in days if word in _folded_identifiers(day[0])][:1]
             around[record["id"]] += "".join(" " + form for form in sorted(forms))
+        around[record["id"]] = (around[record["id"]], *(spans[at] for at in (number, second) if at is not None))
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:

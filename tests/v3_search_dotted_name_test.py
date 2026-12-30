@@ -7,6 +7,16 @@ PAD = 'Ek teknik ayrıntılar ve bağlam notları bu bölümde tutulur. ' * 6
 
 
 class SearchDottedNamePriorityTest(v3_passage_test.Vault):
+    def test_short_excerpts_distinguish_two_variants_on_one_page(self):
+        root = 'https://catalog.example.com?id=AB42.'
+        text = root + '2 Lamba tükendi.\n' + 'Olağan işler. ' * 42 + '\n' + root + '1 Lamba stokta.'
+        self.ingest('prices', text, 'notes/catalog.md')
+        for suffix, expected in (('1', 'stokta'), ('2', 'tükendi')):
+            for opts in ({'explicit': True}, {'explicit': True, 'list_mode': True}, {'strict': True}):
+                with self.subTest(suffix=suffix, opts=opts):
+                    excerpt = self.store.retrieve(root + suffix, budget_chars=700, **opts)['records'][0]['text']
+                    self.assertIn('Lamba ' + expected, excerpt)
+
     def test_exact_beats_subpart_beats_scattered(self):
         cases = [
             (('api.fxtwitter.com', 'https://api.fxtwitter.com/user/status/1'),

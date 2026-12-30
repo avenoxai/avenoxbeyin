@@ -132,7 +132,8 @@ def _dead(vault, source, target, index):
         if _inside(vault, path):
             inside = True
             relative = os.path.relpath(os.path.normpath(path), vault)
-            if _exists(path) or _scope_key(Path(relative).as_posix()) in index:
+            place = '/' if target.startswith(('./', '../')) else ''  # ./ names one place, unlike the end of a path in Obsidian
+            if _exists(path) or _scope_key(place + Path(relative).as_posix()) in index:
                 return False
     return inside
 
