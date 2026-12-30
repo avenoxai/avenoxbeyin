@@ -68,6 +68,22 @@ class YakalaNoticeGenerationTest(YakalaCase):
         pin.write_text(text, encoding='utf-8-sig')
         self.assertEqual(reader.session_notice(self.vault), plain)
 
+    def test_saved_inbox_accepts_single_utf8_bom_and_rejects_double_bom(self):
+        folder = self.vault / 'custom-cards'
+        folder.mkdir()
+        self.state.mkdir()
+        (folder / 'sample.md').write_text('---\ntur: yakala\ndurum: bekliyor\n---\n', encoding='utf-8')
+        raw = json.dumps({'klasor': 'custom-cards'}).encode('utf-8')
+        state_file = self.state / 'yakala.json'
+        state_file.write_bytes(b'\xef\xbb\xbf' + raw)
+        self.assertEqual(reader.find_inbox(self.vault, self.state), 'custom-cards')
+        self.assertEqual(yakala.find_inbox(self.vault, self.state), 'custom-cards')
+        self.assertEqual(yakala._saved_setup(self.state), {'klasor': 'custom-cards'})
+        self.assertIn('custom-cards', reader.session_notice(self.vault, self.state))
+        state_file.write_bytes(b'\xef\xbb\xbf\xef\xbb\xbf' + raw)
+        self.assertEqual(reader.find_inbox(self.vault, self.state), reader.DEFAULT_INBOX)
+        self.assertEqual(yakala._saved_setup(self.state), {})
+
 class YakalaNoticeInstalledHookTest(InstalledCase):
     def test_installed_hook_says_the_same_notice_with_or_without_the_reader(self):
         helper = self.vault / '.claude/scripts/beyin_v3_yakala_notice.py'

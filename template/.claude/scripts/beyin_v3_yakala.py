@@ -868,7 +868,7 @@ def _same_folder(first, second):
 def _saved_inbox(vault, state=None):
     """The folder `kur` wrote to yakala.json, while it is still a folder inside the vault."""
     try:
-        saved = json.loads(_state_path(state or resolve_state(vault)).read_text(encoding='utf-8')).get('klasor')
+        saved = json.loads(_state_path(state or resolve_state(vault)).read_text(encoding='utf-8-sig')).get('klasor')
         if saved and isinstance(saved, str):
             relative = chosen_inbox(vault, saved)
             return relative if (Path(vault) / relative).is_dir() else None
@@ -8491,7 +8491,7 @@ def _state_path(state):
 def _saved_setup(state):
     """yakala.json as `kur` wrote it; {} when it is missing or damaged."""
     try:
-        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
+        saved = json.loads(_state_path(state).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return {}
     return saved if isinstance(saved, dict) else {}
