@@ -3,15 +3,6 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-import stat
-try:
-    from beyin_v3_files import sqlite_uri
-except ImportError:  # an older one or none beside this file (interrupted update, rollback)
-    sqlite_uri = lambda file, mode='ro': file.as_uri() + '?mode=' + mode
-
-
-def _is_link(info):
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0))
 
 
 class OutsideSecretRefused(ValueError):
@@ -34,11 +25,7 @@ def record(state, count):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = state / 'secret-filter.sqlite3'
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        info = None
-    if info is not None and _is_link(info):
+    if path.is_symlink():
         raise ValueError('secret filter health database must not be a symlink')
     with closing(sqlite3.connect(path, timeout=10)) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL, last_count INTEGER NOT NULL, last_at TEXT)')
@@ -55,19 +42,12 @@ def record(state, count):
 
 
 def health(state):
-    empty = {'total': 0, 'last_count': 0, 'last_at': None}
     path = Path(state) / 'secret-filter.sqlite3'
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return empty
-    if _is_link(info) or not stat.S_ISREG(info.st_mode):
+    if not path.exists() or not path.stat().st_size:  # a full disk leaves the new file empty
+        return {'total': 0, 'last_count': 0, 'last_at': None}
+    if path.is_symlink() or not path.is_file():
         raise ValueError('secret filter health database must be a regular file')
-    try:
-        with closing(sqlite3.connect(sqlite_uri(path.resolve()), uri=True, timeout=2)) as db:
-            row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
-    except sqlite3.OperationalError as exc:
-        if 'no such table: health' in str(exc):
-            return empty
-        raise
-    return {'total': row[0], 'last_count': row[1], 'last_at': row[2]} if row else empty
+    with closing(sqlite3.connect(path, timeout=2)) as db:
+        row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
+    return ({'total': row[0], 'last_count': row[1], 'last_at': row[2]}
+            if row else {'total': 0, 'last_count': 0, 'last_at': None})
