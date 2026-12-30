@@ -14,6 +14,7 @@ import unicodedata
 
 import strategy
 import weekly
+import weekly_auto
 
 MAX_INPUT = 72_000
 MAX_NOTES = 64
@@ -30,13 +31,11 @@ def _schema():
         props = {k: {"type": "string"} for k in keys}
         if "kind" in props:
             props["kind"]["enum"] = sorted(strategy.KINDS)
-        return dict(type="array", items=dict(type="object", properties=props,
-                    required=list(keys), additionalProperties=False))
+        return weekly_auto._list(weekly_auto._object(**props))
 
-    return dict(type="object", required=list(LIMITS), additionalProperties=False,
-                properties=dict(goals=rows("id","note","target"),
-                                events=rows("goal","note","kind","fact","pattern"),
-                                patterns=rows("id","relation")))
+    return weekly_auto._object(goals=rows("id", "note", "target"),
+                               events=rows("goal", "note", "kind", "fact", "pattern"),
+                               patterns=rows("id", "relation"))
 
 
 def _instructions(end):
