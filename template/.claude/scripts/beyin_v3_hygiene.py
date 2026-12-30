@@ -268,15 +268,22 @@ def _front_lines(text):
     return None
 
 
-def read_head(path, encoding='utf-8-sig', size=4096):
+def read_head(path, encoding=None, size=4096):
     """The first `size` characters of a note, extended past its closing `---` when the frontmatter is longer.
 
     A body is never read whole: without frontmatter only `size` characters are read, and an
     unterminated header stops within twice FRONT_LIMIT.
     """
-    with path.open(encoding=encoding, errors='replace') as handle:
+    path = Path(path)
+    if encoding is None:
+        with path.open('rb') as probe:
+            bom = probe.read(2)
+        encoding, errors = ('utf-16', 'replace') if bom in (b'\xff\xfe', b'\xfe\xff') else ('utf-8-sig', 'beyin-cp1254')
+    else:
+        errors = 'replace'
+    with path.open(encoding=encoding, errors=errors) as handle:
         head = handle.read(size)
-        if (head.splitlines() or [''])[0].lstrip('\ufeff').strip().startswith('---'):  # as _front_lines reads it
+        if (head.splitlines() or [''])[0].lstrip('\ufeff').strip() == '---':  # as _front_lines reads it
             while _front_lines(head) is None and len(head) < FRONT_LIMIT:
                 chunk = handle.read(len(head))  # doubling keeps the repeated header check linear
                 if not chunk:

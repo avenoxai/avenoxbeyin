@@ -498,6 +498,19 @@ class InboxReportTest(HygieneCase):
         self.cli('preferences', '--note-language', 'en')
         self.assertFalse(self.cli('preferences', '--note-language=').get('note_language'))
 
+    def test_read_head_decodes_cp1254_utf16_and_skips_horizontal_rule(self):
+        inbox = self.vault / 'Inbox'
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / 'done_cp1254.md').write_bytes('---\ntur: yakala\ndurum: işlendi\n---\n# Kart\n'.encode('cp1254'))
+        (inbox / 'done_utf16.md').write_bytes('---\ntur: yakala\ndurum: islendi\n---\n# Kart\n'.encode('utf-16'))
+        (inbox / 'idx_utf16.md').write_bytes('---\ntype: index\n---\n# Indeks\n'.encode('utf-16'))
+        rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
+        self.assertEqual(rows.get('Inbox', {}).get('notes', 0), 0)
+
+        hr = self.vault / 'hr.md'
+        hr.write_text('----\n' + 'a' * 20000, encoding='utf-8')
+        self.assertEqual(len(hygiene.read_head(hr)), 4096)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
