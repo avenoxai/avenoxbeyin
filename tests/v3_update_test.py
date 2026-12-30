@@ -1104,6 +1104,42 @@ class OfflineUpdateTest(InstalledUpdate):
         self.assertEqual(self.version(), '3.0.0')
         self.assertEqual([path.name for path in locked if writable(path)], [])
 
+    def test_rollback_helpers_accept_utf8_bom_json_files(self):
+        BOM = b'\xef\xbb\xbf'
+        other_vault = self.base / 'Other Vault'
+        managed = self.module._managed_helpers()
+        install_record = self.state / 'v3-install.json'
+        orig_install = install_record.read_bytes()
+        install_record.write_bytes(BOM + json.dumps({
+            'commands': [f'python3 beyin.py --vault "{other_vault.as_posix()}"'],
+        }).encode('utf-8'))
+        self.assertEqual(self.module._names_another_vault(managed, self.vault, self.state), other_vault.as_posix())
+        install_record.write_bytes(orig_install)
+
+        runtime_pin = self.vault / '.beyin-runtime.json'
+        orig_pin = runtime_pin.read_bytes()
+        missing_state = self.base / 'missing-state'
+        runtime_pin.write_bytes(BOM + json.dumps({'state': str(missing_state)}).encode('utf-8'))
+        self.assertEqual(self.module._rolled_back(self.vault, self.state, (), None)['memory_left_in'], str(self.state))
+        runtime_pin.write_bytes(orig_pin)
+
+        stamp = '2026-12-30T10:00:00Z'
+        marker = self.state / 'v2-migration.json'
+        marker.write_bytes(BOM + json.dumps({
+            'status': 'succeeded', 'cutover_at': stamp, 'migration': 'v2-cutover',
+        }).encode('utf-8'))
+        pending = self.state / 'update-journal.json'
+        pending.write_bytes(json.dumps({
+            'schema': 1,
+            'vault': str(self.vault.resolve()),
+            'direction': 'update',
+            'operations': [],
+            'migration_plan': {'cutover_at': stamp, 'migration': 'v2-cutover'},
+            'migration_backup': None,
+        }).encode('utf-8'))
+        self.module.rollback(self.vault, self.state)
+        self.assertFalse(marker.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
