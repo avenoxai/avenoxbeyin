@@ -2189,5 +2189,41 @@ class CheckpointTest(CheckpointFixture):
                             and line not in kept]
                     self.assertEqual(lost, [], attempt)
 
+    def test_withheld_refs_handles_cp1254_utf16_glob_and_missing_wikilink(self):
+        import beyin_v3_checkpoint as cp
+        import beyin_v3_companion as comp
+        import beyin_v3_sync as sync_mod
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            v, s = root / "v", root / "s"
+            v.mkdir()
+            s.mkdir()
+            cdir = comp.directory(v, strict=False)
+            cdir.mkdir(parents=True)
+            (cdir / "Last-Session.md").write_text("# Last Session\n", encoding="utf-8")
+            (v / "Notlar").mkdir()
+            (v / "Notlar/gizli.md").write_text("---\nvisibility: private\n---\nSecret\n", encoding="utf-8")
+            (s / "index.json").write_text(json.dumps({"schema": 1, "excluded_dirs": ["OzelKlasor"]}), encoding="utf-8")
+            (v / "receipts").mkdir()
+            rec = ("---\nkind: receipt\nevent_id: r1\nharness: claude\nrefs:\n"
+                   "  - Notlar/gizli.md\nvisibility: internal\n---\nÖzet şğı\n")
+            (v / "receipts/r_cp1254.md").write_bytes(rec.encode("cp1254"))
+            (v / "receipts/r_utf16.md").write_bytes(rec.encode("utf-16"))
+            (v / "receipts/r_[1].md").write_text(
+                "---\nkind: receipt\nrefs: []\nvisibility: internal\n---\nok\n", encoding="utf-8")
+            (v / "receipts/r_[1].md.private-123").write_text("", encoding="utf-8")
+            for ref in ("receipts/r_cp1254.md", "receipts/r_utf16.md",
+                        "receipts/r_[1].md", "[[OzelKlasor/silinmis]]"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(cp._withheld_refs(v, s, [ref]), [ref])
+            eng = sync_mod.SyncEngine(v, s)
+            self.addCleanup(eng.store.close)
+            res = run_checkpoint(eng, v, s, {
+                "card": {"label": "leak", "body": "SECRET_LEAK"},
+                "receipt": {"event_id": "e1", "summary": "done", "refs": ["receipts/r_cp1254.md"]},
+            }, harness="claude", session="s1")
+            self.assertEqual(res["steps"]["card"]["status"], "needs_attention")
+            self.assertNotIn("SECRET_LEAK", (cdir / "Last-Session.md").read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
