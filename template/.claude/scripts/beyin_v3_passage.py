@@ -278,7 +278,7 @@ def settings(state_dir):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
             return result
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return result
     if not isinstance(value, dict):

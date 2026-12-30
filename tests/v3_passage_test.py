@@ -529,6 +529,16 @@ class ConfigAndCacheTest(Vault):
         self.store.update_task('a', 1, {'text': 'Kobalt deposu için karar.'})
         self.assertEqual(self.sources('kobalt deposu'), ['knowledge/a.md'])
 
+    def test_utf8_bom_retrieval_json_applies_exclusions_and_floor(self):
+        self.ingest('draft', 'Zirkon kovası yedekleme taslak kaydı.', 'taslak/gizli-not.md')
+        self.assertEqual(self.sources('zirkon kovası yedekleme'), ['taslak/gizli-not.md'])
+        (self.store.state_dir / passage.CONFIG_NAME).write_bytes(
+            ('\ufeff' + json.dumps({'strict_exclude': ['taslak/'], 'strict_floor': 0.5})).encode('utf-8'))
+        cfg = passage.settings(self.store.state_dir)
+        self.assertEqual(cfg['floor'], 0.5)
+        self.assertIn('taslak/', cfg['exclude'])
+        self.assertEqual(self.sources('zirkon kovası yedekleme'), [])
+
 
 if __name__ == '__main__':
     unittest.main()
