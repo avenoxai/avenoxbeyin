@@ -2795,7 +2795,14 @@ _FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
 
 
 def _card_attachment_links(meta, body):
-    links = [m[1] for line in _section(body, 'Dosyalar').splitlines()
+    def target(link):
+        # Only the stored filename excludes # and |. The inbox can be called Inbox#1.
+        folder, sep, name = link.partition('/' + FILES + '/')
+        if not sep:
+            folder, sep, name = link.rpartition('/')
+        return folder + sep + name.split('|', 1)[0].split('#', 1)[0]
+
+    links = [target(m[1]) for line in _section(body, 'Dosyalar').splitlines()
              if (m := _FILES_SECTION_LINK.fullmatch(line.strip()))]
     return links + [item for item in _attached_files(meta) if item not in links]
 
