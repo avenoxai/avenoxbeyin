@@ -28,6 +28,14 @@ _CREATE = ("CREATE TABLE IF NOT EXISTS hook_done_ledger ("
            "key TEXT PRIMARY KEY, harness TEXT NOT NULL, event TEXT NOT NULL) WITHOUT ROWID")
 
 
+def _is_redirected(path):
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+
+
 def recover_index(state):
     """Let SQLite undo a write that a power cut or a kill stopped halfway.
 
@@ -36,7 +44,7 @@ def recover_index(state):
     connection does it. A live writer's journal is neither touched nor waited for, and a state
     folder that refuses writes stays as it was."""
     database = Path(state) / "memory.sqlite3"
-    if database.is_symlink() or not database.is_file():
+    if _is_redirected(database) or not database.is_file():
         return
     try:
         with closing(sqlite3.connect(sqlite_uri(database.resolve(), 'rw'), uri=True, timeout=0)) as db:
@@ -49,7 +57,7 @@ def recover_index(state):
 def _reader(state):
     """Read only an existing bound runtime DB; never create one from a hook/doctor."""
     database = Path(state) / "memory.sqlite3"
-    if database.is_symlink():
+    if _is_redirected(database):
         raise ValueError("hook ledger database must not be a symlink")
     if not database.is_file():
         yield None
@@ -78,7 +86,7 @@ def _markers(done, now=None):
             continue
         try:
             info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or info.st_size > MAX_EVENT_BYTES:
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) or info.st_size > MAX_EVENT_BYTES:
                 continue
             if now is not None and (not stat.S_ISREG(info.st_mode) or now - info.st_mtime < RETENTION_SECONDS):
                 continue
@@ -99,7 +107,7 @@ def prune(store, now=None):
     """
     now = time.time() if now is None else now
     done = store.state_dir / "hook-done"
-    if done.is_symlink() or not done.is_dir():
+    if _is_redirected(done) or not done.is_dir():
         return 0
     batch = []
     try:
@@ -137,7 +145,7 @@ def prune(store, now=None):
     complete = 0 < len(batch) < BATCH_SIZE
     for path, *_ in batch:
         try:
-            if path.is_symlink():
+            if _is_redirected(path):
                 complete = False
                 continue
             path.unlink()
@@ -170,7 +178,7 @@ def summary(state, harnesses):
     observed = {harness: set() for harness in harnesses}
     done = Path(state) / "hook-done"
     keys = []
-    if not done.is_symlink():
+    if not _is_redirected(done):
         for path, event in _markers(done):
             keys.append(path.stem)
             if event.get("harness") in observed:

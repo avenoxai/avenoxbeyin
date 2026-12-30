@@ -153,6 +153,38 @@ class HookDoneLedgerTest(unittest.TestCase):
         self.assertEqual(ledger.prune(self.store), 0)
         self.assertEqual(old.read_bytes(), before)
 
+    def test_junction_archive_directory_is_not_pruned_or_summarized(self):
+        from types import SimpleNamespace
+        key, old = self.marker('junction-history')
+        before = old.read_bytes()
+        real_lstat = Path.lstat
+
+        def dir_junction(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == self.done:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        with patch.object(Path, "lstat", dir_junction):
+            self.assertEqual(ledger.prune(self.store), 0)
+            self.assertEqual(ledger.summary(self.state, ("claude",))["acknowledged_events"], 0)
+        self.assertTrue(old.exists())
+        self.assertEqual(old.read_bytes(), before)
+        self.assertFalse(ledger.acknowledged(self.state, key))
+
+        def file_reparse(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == old:
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                       st_mtime=info.st_mtime, st_reparse_tag=0xA000000C)
+            return info
+
+        with patch.object(Path, "lstat", file_reparse):
+            self.assertEqual(ledger.prune(self.store), 0)
+        self.assertTrue(old.exists())
+        self.assertEqual(old.read_bytes(), before)
+        self.assertFalse(ledger.acknowledged(self.state, key))
+
     def test_actual_queue_drain_and_late_replay(self):
         (self.vault / 'task.md').write_text('# Task\nSynthetic task body.\n', encoding='utf-8')
         payload = {"event_id": "e2e-replay", "session_id": "synthetic",
