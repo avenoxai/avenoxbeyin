@@ -27,8 +27,18 @@ def _is_type(path, kind):
         return False
 
 
+def _is_dir_link(entry):
+    if entry.is_symlink():
+        return True
+    try:
+        info = entry.stat(follow_symlinks=False)
+    except OSError:
+        return True
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+
+
 def _walk(root, *, skip_hidden=False):
-    """Like walk without suppressed scan/type errors; never descend directory symlinks."""
+    """Like walk without suppressed scan/type errors; never descend directory symlinks or junctions."""
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -38,7 +48,7 @@ def _walk(root, *, skip_hidden=False):
                     continue
                 path = Path(entry.path)
                 yield path
-                if directory and not entry.is_symlink():
+                if directory and not _is_dir_link(entry):
                     pending.append(path)
 
 

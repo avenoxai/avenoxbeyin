@@ -270,6 +270,90 @@ class DiscoveryTest(ReferenceCase):
         for key in ('excluded', 'excludedalso', '.hidden-folder'):
             self.assertNotIn(key, index)
 
+    def test_walk_does_not_descend_into_windows_directory_junctions(self):
+        import stat
+        import subprocess
+        from types import SimpleNamespace
+
+        junc_dir = self.vault / 'linked-junc'
+        (junc_dir).mkdir()
+        (junc_dir / 'ExcludedAlso.md').write_text('# outside\n', encoding='utf-8')
+        cloud_dir = self.vault / 'cloud-dir'
+        cloud_dir.mkdir()
+        (cloud_dir / 'CloudNote.md').write_text('# cloud\n', encoding='utf-8')
+        nested_skill = self.vault / '.claude' / 'skills' / 'nested-junc'
+        nested_skill.mkdir(parents=True)
+        (nested_skill / 'Skill.md').write_text('# skill\n', encoding='utf-8')
+
+        real_scandir = os.scandir
+
+        class EntryProxy:
+            def __init__(self, entry, tag):
+                self._entry = entry
+                self._tag = tag
+                self.name = entry.name
+                self.path = entry.path
+
+            def is_dir(self, *, follow_symlinks=True):
+                return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+            def is_symlink(self):
+                return False
+
+            def stat(self, *, follow_symlinks=True):
+                if not follow_symlinks:
+                    return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=self._tag)
+                return self._entry.stat(follow_symlinks=follow_symlinks)
+
+        class ScanProxy:
+            def __init__(self, ctx):
+                self._ctx = ctx
+
+            def __enter__(self):
+                items = []
+                for entry in self._ctx.__enter__():
+                    p = Path(entry.path)
+                    if p in (junc_dir, nested_skill):
+                        items.append(EntryProxy(entry, 0xA0000003))
+                    elif p == cloud_dir:
+                        items.append(EntryProxy(entry, 0x9000001A))
+                    else:
+                        items.append(entry)
+                return iter(items)
+
+            def __exit__(self, *args):
+                return self._ctx.__exit__(*args)
+
+        with patch('beyin_v3_references.os.scandir', side_effect=lambda p: ScanProxy(real_scandir(p))):
+            index = references._note_index(self.vault)
+            self.assertNotIn('excludedalso', index)
+            self.assertIn('cloudnote', index)
+            self.assertNotIn('.claude/skills/nested-junc/Skill.md', self.found())
+
+        if os.name == 'nt':
+            for d in (junc_dir, nested_skill, cloud_dir):
+                for child in list(d.iterdir()):
+                    child.unlink()
+                d.rmdir()
+            outside = self.vault.parent / 'ext-junc'
+            outside.mkdir()
+            (outside / 'ExcludedAlso.md').write_text('# outside\n', encoding='utf-8')
+            outside_skills = self.vault.parent / 'ext-skills'
+            outside_skills.mkdir()
+            (outside_skills / 'Skill.md').write_text('# skill\n', encoding='utf-8')
+            linked = self.vault / 'linked-dir'
+            skill_link = self.vault / '.claude' / 'skills' / 'nested-junc'
+            loop_link = self.vault / 'loop-junc'
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(linked), str(outside)], check=True, capture_output=True)
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(skill_link), str(outside_skills)], check=True, capture_output=True)
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(loop_link), str(self.vault)], check=True, capture_output=True)
+            self.addCleanup(lambda: linked.rmdir() if linked.exists() else None)
+            self.addCleanup(lambda: skill_link.rmdir() if skill_link.exists() else None)
+            self.addCleanup(lambda: loop_link.rmdir() if loop_link.exists() else None)
+            self.assertNotIn('excludedalso', references._note_index(self.vault))
+            self.assertNotIn('.claude/skills/nested-junc/Skill.md', self.found())
+            self.assertEqual(references.check(self.vault)['dead'], [])
+
     def test_companion_selection_preserves_named_custom_ambiguous_and_ignored_folders(self):
         self.seed('custom/Soul.md')
         self.seed('custom/Kurallar.md')
