@@ -159,9 +159,7 @@ def _heading_anchors(text):
 # (group 4: one level of balanced parentheses), as CommonMark reads it: [a](Toplantı%20(eski).md).
 # \[ opens no link; after \\ or \! one does.
 MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\["
-                                   # In the label \] is text, while \\] still closes it.
-                                   # Check for a nearby ]( first to keep long runs of [ cheap.
-                                   r"((?=[^\r\n]{1,500}\]\()(?:[^\]\\\r\n]|\\[^\r\n]){1,500}|(?<=!\[))\]\("
+                                   r"((?:[^\]\\\r\n]|\\[^\r\n]){1,500}+|(?<=!\[))\]\("  # \] is text in a label
                                    r"(?:[ \t]{0,500}<([^<>\r\n]{1,500})>"
                                    # an optional "title", 'title' or (title) after <...> may hold parentheses
                                    r"(?:[ \t]{1,500}(?:\"[^\"\r\n]{0,500}\"|'[^'\r\n]{0,500}'|\([^()\r\n]{0,500}\)))?"
@@ -462,7 +460,6 @@ def lint_vault(vault_root, folder=None, *, state=None):
     receipts = vault_index.get("receipts", {})
     target_set = set(visible.values())
     if folder and folder != ".":
-        # A folded index key can belong to two files. Filter the actual paths, including both spellings.
         prefix = _norm_key(folder.strip().strip("/")) + "/"
         target_set = {path for path in target_set if _norm_key(path).startswith(prefix)}
 
@@ -545,9 +542,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
                         incoming.add(resolved)
                     continue
             elif selected:
-                # A visible dotted note wins over attachments. Hidden targets count but never create edges.
+                # A visible dotted note wins over attachments, which Markdown can link without an extension
+                # (LICENSE). Hidden targets count but never create edges.
                 hidden = markdown and key in withheld["by_rel"]
-                # An exact Markdown path can also name a file without an extension (e.g. LICENSE).
                 if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
                     exact = key if markdown else None
                     if _attachment_exists(vault_index, target, source, exact):
@@ -823,12 +820,10 @@ def _generate_moc(vault_root, target_folder, moc_filename):
         raise ValueError("MOC folder must remain inside the vault")
     if not folder_path.is_dir():
         raise ValueError(f"target folder not found in vault: {target_folder}")
-    folder_rel = folder_path.relative_to(vault_root).as_posix()
-    for part in folder_path.relative_to(vault_root).parts:
-        if part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES:
-            raise ValueError("MOC folder must be a regular note folder")
-    if folder_rel != "." and _withheld_path(folder_rel + "/MOC.md"):
-        raise ValueError("MOC folder must not be a sensitive or archive folder")
+    folder_rel = folder_path.relative_to(vault_root)
+    if _withheld_path((folder_rel / "MOC.md").as_posix()) or any(
+            part.startswith(".") or part.casefold() in EXCLUDED_DIR_NAMES for part in folder_rel.parts):
+        raise ValueError("MOC folder must be a regular note folder, not a private or archive folder")
 
     moc_path = folder_path / _moc_name(moc_filename)
     # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.

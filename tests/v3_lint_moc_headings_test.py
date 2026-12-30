@@ -449,7 +449,7 @@ class PrivacyTest(MocVault):
         for folder in ('Kasa', 'Secrets', 'Arşiv'):
             with self.subTest(folder=folder):
                 self.write({f'{folder}/not.md': '# Gizli\n'})
-                with self.assertRaisesRegex(ValueError, 'sensitive or archive'):
+                with self.assertRaisesRegex(ValueError, 'private or archive'):
                     linter.generate_moc(self.vault, folder)
                 self.assertFalse((self.vault / folder / 'MOC.md').exists())
 
