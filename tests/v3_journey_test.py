@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from types import SimpleNamespace
 import unicodedata
 import unittest
 from unittest import mock
@@ -341,6 +342,56 @@ class CountsTest(JourneyCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('Aylik kayit sayilari', done.stdout.decode('ascii'))
         self.assertIn('2026-09', done.stdout.decode('ascii'))
+
+    def test_journey_guards_archive_junctions_private_threads_and_lowercase_archive(self):
+        # 1. Lowercase archive/ inside companion directory is structural, not a user note.
+        self.write('🔮 850-Companion/archive/old-note.md', '---\ncreated: 2026-08-10\n---\nEski.\n')
+        self.assertTrue(journey._is_companion_structural(
+            '🔮 850-Companion/archive/old-note.md', {'🔮 850-Companion'}))
+        self.output('sync')
+        self.assertEqual(self.run_json('journey', '--json')['totals']['notes'], 0)
+
+        # 2. NTFS junction on Arşiv/ must not be traversed for archived_threads.
+        arch_dir = self.threads.parent / 'Arşiv'
+        arch_dir.mkdir(parents=True, exist_ok=True)
+        (arch_dir / 'Threads-2026-10.md').write_text('### Eski\n', encoding='utf-8')
+        real_lstat = Path.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == arch_dir:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(store.close)
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            with mock.patch.object(Path, 'lstat', fake_lstat):
+                junction_result = journey.collect_journey(
+                    self.vault, self.state, store, db, today=date(2026, 10, 20))
+            self.assertFalse(junction_result['omitted']['archived_threads'])
+
+            # 3. Private Threads.md must not leak archived_threads from a real Arşiv/.
+            self.threads.write_text('---\nvisibility: private\n---\n# Threads\n', encoding='utf-8')
+            private_result = journey.collect_journey(
+                self.vault, self.state, store, db, today=date(2026, 10, 20))
+            self.assertFalse(private_result['omitted']['archived_threads'])
+
+        # 4. Real symlinked Arşiv/ pointing outside vault must not be traversed either.
+        (arch_dir / 'Threads-2026-10.md').unlink()
+        arch_dir.rmdir()
+        outside = self.root / 'outside-archive'
+        outside.mkdir()
+        (outside / 'Threads-2026-10.md').write_text('### Outside\n', encoding='utf-8')
+        self.threads.write_text('# Threads\n', encoding='utf-8')
+        try:
+            arch_dir.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            return
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            symlink_result = journey.collect_journey(
+                self.vault, self.state, store, db, today=date(2026, 10, 20))
+        self.assertFalse(symlink_result['omitted']['archived_threads'])
 
 
 class PublicationTest(JourneyCase):
