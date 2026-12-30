@@ -522,13 +522,12 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
-    from beyin_v3_source_paths import stamped_copy
-    if stamped_copy(Path(source).name):
-        return True
     import beyin_v3_sync
-    # Yakala's file copies stay out of the index too. Older releases have no such rule (interrupted update).
+    # Conflict copies and Yakala's file copies stay out of the index too. Older releases lack the second rule
+    # (interrupted update).
     captured = getattr(beyin_v3_sync, '_captured_files', None)
-    if captured and any(captured(engine.root / parent) for parent in Path(source).parents[:-1]):
+    if beyin_v3_sync.stamped_copy(Path(source).name) or (
+            captured and any(captured(engine.root / parent) for parent in Path(source).parents[:-1])):
         return True
     from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
     excluded_keys, report = index_exclusions(engine.state, engine.root)
@@ -730,7 +729,6 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
         before = _edited_lines(text[first:last], first)
         after = _edited_lines(text[first:start] + new + text[end:last], first)
         gone, written = (before - after) & removed, (after - before) & added
-        # A later edit may use an anchor introduced earlier in the same request.
         previous, text = text, _replace_anchor(text, start, end, new, crlf)
         if in_context:
             if not gone or not written:
