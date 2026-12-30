@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import unicodedata
 
 from beyin_v3 import CLOSED_TASK_STATUSES, _status_word, _trusted_record, effective_visibility
@@ -116,14 +115,6 @@ def _first_inline_date(text: str) -> date | None:
     return None
 
 
-def _is_redirected(path: Path) -> bool:
-    try:
-        info = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
-
-
 def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
     rel = unicodedata.normalize('NFC', source.replace('\\', '/'))
     if Path(rel).name == 'Kurallar.md':
@@ -132,34 +123,24 @@ def _is_companion_structural(source: str, comp_dirs: set[str]) -> bool:
         prefix = unicodedata.normalize('NFC', cdir.rstrip('/')) + '/'
         if rel.startswith(prefix):
             sub = rel[len(prefix):]
-            head, sep, _ = sub.partition('/')
-            if sub in _COMPANION_STRUCTURAL_FILES or (sep and fold(head) in ('arsiv', 'archive')):
+            if sub in _COMPANION_STRUCTURAL_FILES or fold(sub.partition('/')[0]) in ('arsiv', 'archive'):
                 return True
     return False
 
 
-def _companion_body(path, vault, allowed) -> list[str] | None:
+def _companion_lines(path, vault, allowed):
     """Unfenced body lines, only of a file that is allowed, visible and trusted."""
-    if path is None or _is_redirected(path) or not path.is_file():
-        return None
-    if not allowed(path.relative_to(vault).as_posix()):
-        return None
+    if path is None or not path.exists() or not allowed(path.relative_to(vault).as_posix()):
+        return
     try:
         from beyin_v3_sync import parse
         text = path.read_text(encoding='utf-8').lstrip('\ufeff')
         meta, _ = parse(text)
     except (OSError, ValueError, TypeError):
-        return None
+        return
     if effective_visibility(meta) in ('public', 'internal') and _trusted_record(meta):
         lines = text.split('\n')  # as the opening: no reader sees a code block that starts behind U+2028
-        return list(_unfenced_thread_lines(lines[_frontmatter_end(lines):]))
-    return None
-
-
-def _companion_lines(path, vault, allowed):
-    body = _companion_body(path, vault, allowed)
-    if body is not None:
-        yield from body
+        yield from _unfenced_thread_lines(lines[_frontmatter_end(lines):])
 
 
 _CARDS = re.compile(r'(?m)^(?=###[ \t]+\S)')
@@ -263,15 +244,14 @@ def collect_journey(vault: Path, state: Path | None, store, db, *, months: int |
 
     opened = Counter()
     threads_source, _ = _threads_source(vault, state)
-    threads_body = _companion_body(threads_source, vault, allowed)
-    for opening, closed, day in _threads(threads_body or ()):
+    for opening, closed, day in _threads(_companion_lines(threads_source, vault, allowed)):
         if opening:
             opened[opening.isoformat()[:7]] += 1
         if closed:
             bump(day.isoformat()[:7] if day else None, 'closed_threads')
 
     folders = [folder for name in companion_names(vault, state)
-               if (folder := vault / name).is_relative_to(vault) and not _is_redirected(folder) and folder.is_dir()]
+               if (folder := vault / name).is_relative_to(vault) and folder.is_dir() and not folder.is_symlink()]
     if threads_source is not None:
         folders.append(threads_source.parent)
     comp_dirs = {folder.relative_to(vault).as_posix() for folder in folders}
@@ -279,13 +259,7 @@ def collect_journey(vault: Path, state: Path | None, store, db, *, months: int |
     if threads_source is not None:
         folder = threads_source.parent
         journal = folder / 'Journal.md'
-        if threads_body is not None and not _is_redirected(folder):
-            arch_dir = folder / archive_directory(folder)
-            if not _is_redirected(arch_dir) and arch_dir.is_dir() and arch_dir.resolve().is_relative_to(vault):
-                archived = any(
-                    not _is_redirected(p) and p.is_file() and p.resolve().is_relative_to(vault)
-                    for p in arch_dir.glob('Threads-????-??.md')
-                )
+        archived = any((folder / archive_directory(folder)).glob('Threads-????-??.md'))
     else:
         candidates = (vault / folder / 'Journal.md' for folder in sorted(comp_dirs))
         journal = next((path for path in candidates if path.exists()), None)
