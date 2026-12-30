@@ -744,7 +744,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
     alone = _only_name(query, words.keys() - light - aside) if automatic and words else None
     wanted = set().union(*(forms for word in _tokens(alone or "") & words.keys()
                            for forms in (*words[word], fixes.get(word, ()))))
-    size, at, named, held, later = 24 if dotted or doubts or asked else 8, 0, set(), 0, []
+    said = _fold(query).strip(" .!?") if automatic and len(words) > 3 else None
+    size, at, named, held, later, top = 24 if dotted or doubts or asked else 8, 0, set(), 0, [], 0
     while at < len(found) and (limit is None or len(chosen) < limit):
         _check_deadline()
         if (plenty and at >= 2 * size and project is None and statuses is None and found[at][0] < found[at - 1][0]
@@ -765,7 +766,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             if id not in fresh:
                 continue
             # The best note a reader may get decides, not the best one there is.
-            weaker = automatic and bool(chosen) and share < 9 and score < WEAKER * chosen[0][0]
+            weaker = automatic and share < 9 and score < WEAKER * top
             if weaker:
                 # It may hold the newer decision. That the person asks for notes is settled by now. One with the name
                 # in it stands before stronger ones, so those still get their turn.
@@ -785,7 +786,10 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                 break
             if alone and not _stands(alone, wanted, fresh[id]) or not current(fresh[id]):
                 continue
-            line = 0 if score >= line or not called else line
+            if said and not chosen and said in _fold(fresh[id]["text"][slice(*passages(fresh[id])[number])]):
+                limit = min(limit, 2)  # a diary that repeats the question measures no other note: the best of those comes too
+            else:
+                line, top = 0 if score >= line or not called else line, top or score
             held = held if chosen else share
             chosen.append([score, fresh[id], number, second, wording])
     if limit is None or len(chosen) < limit:
