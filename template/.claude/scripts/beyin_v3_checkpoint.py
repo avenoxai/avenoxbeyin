@@ -2,7 +2,6 @@
 from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timezone
-import glob
 import hashlib
 import io
 from itertools import pairwise
@@ -231,11 +230,12 @@ def _own_cards(content, short):
             yield start, end, card[1], _receipt_lf(text).strip()
 
 
-_GOAL_QUESTION = 'Hedef tamamlandı mı? Hedef dışında neye dokunuldu?'
-
-
-def _card_body(text):
-    body = _receipt_lf(text.strip())
+def _prepare_card(content, card, session, now, seen=None, saved=None):
+    """(the note with the card, mode, the card's (id, label, text), keys to save before and after the write)."""
+    label = (card.get("label") or card.get("title") or "").strip().removesuffix("(önceki)").strip() or "oturum"
+    if label.splitlines() != [label]:
+        raise ValueError("checkpoint card label must be one line")
+    body = _receipt_lf((card.get("body") or "").strip())
     # An open fence would hide the cards written below it. Close it with its own indent: at the margin it
     # would open a new fence over the rest of the file.
     if fence := _left_open(body):
@@ -243,16 +243,6 @@ def _card_body(text):
     # A card ends at the next `## `, so its own `#` and `##` headings become `###`.
     for start in reversed(_line_headings(body, "1,2")):
         body = body[:start] + "###" + body[start:].lstrip("#")
-    return body
-
-
-def _prepare_card(content, card, session, now, seen=None, saved=None):
-    """(the note with the card, mode, the card's (id, label, text), keys to save before and after the write)."""
-    label = (card.get("label") or card.get("title") or "").strip().removesuffix("(önceki)").strip() or "oturum"
-    if label.splitlines() != [label]:
-        raise ValueError("checkpoint card label must be one line")
-    body = _card_body(card.get("body") or "")
-    intro = _card_body(card.get("_goal_intro", ""))
     short = ((session if re.fullmatch(r"[0-9a-f]{24}", session) else receipt_session(session)) if session
              else _step_key(session, "card", label, body))[:8]
     # The id in a heading proves no ownership, and a person may have typed into the card. Only a text that is
@@ -261,21 +251,12 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     cards = [(card[2:] == (label, body) or _step_key(session, "card", *card[2:]) in saved, *card)
              for card in _own_cards(content, short)]
     ours, start, stop, *known = max(cards, key=lambda card: card[0], default=(False, 0, 0))
-    generated = ""
-    if ours and not body and card.get("body", "") is not None:
-        body = known[1]  # a new label alone keeps the text
-        generated = saved.get(_step_key(session, "card", *known), "")
-        if intro and generated:
-            # Remove only a prefix whose hash this machine stored when generating the previous card.
-            head, sep, tail = body.partition("\n" + _GOAL_QUESTION)
-            if sep and _step_key(session, "card-goal", head + sep) == generated:
-                body = tail.removeprefix("\n")
-    if intro:
-        generated = _step_key(session, "card-goal", intro)
-        if body != intro and not body.startswith(intro + "\n"):
-            body = (intro + "\n" + body).strip()
+    if ours and (not body or card.get("_goal_only")) and card.get("body", "") is not None:
+        # A new label alone keeps the text. A goal that comes with it replaces the one above that text.
+        kept = re.sub(r"(?s)\AOturum hedefi: .*?neye dokunuldu\?\n?", "", known[1]) if body else known[1]
+        body = (body + "\n" + kept).strip()
     owner, key = _step_key(session, "card-owner"), _step_key(session, "card", label, body)
-    asked = (short, label, body), {key: generated, owner: saved.get(owner, "")}, {owner: key}
+    asked = (short, label, body), {key: "", owner: saved.get(owner, "")}, {owner: key}
     if seen is not None:
         seen.append(content[start:stop].rstrip())
     if known == [label, body] or cards and not ours and saved.get(owner) == key:
@@ -678,12 +659,7 @@ def _ref_paths(vault, ref):
         for key in (lambda path: unicodedata.normalize("NFC", path).casefold(), dir_key):
             wanted = tuple(map(key, names))
             found = found or [Path(file) for file in files if key(file).endswith(wanted)]
-    base = [vault / ref]
-    if link and plain:
-        stripped = plain.partition("#")[0].strip().lstrip("/\\")
-        if stripped:
-            base.append(vault / stripped)
-    return [*dict.fromkeys(base), *found]
+    return [vault / plain, *found]
 
 
 def _withheld_refs(vault, state, refs, seen=()):
@@ -694,7 +670,7 @@ def _withheld_refs(vault, state, refs, seen=()):
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
     from beyin_v3_source_paths import EXCLUDED_DIRS
-    from beyin_v3_sync import note_text, parse, raw_header_hides
+    from beyin_v3_sync import parse, raw_header_hides
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
@@ -714,8 +690,8 @@ def _withheld_refs(vault, state, refs, seen=()):
                     hidden = raw_header_hides(raw)
                     if not hidden and source.casefold().startswith("receipts/") and source not in seen:
                         # sync leaves a .private- marker beside it; the note may have moved since.
-                        hidden = any(path.parent.glob(glob.escape(path.name) + ".private-*")) or bool(_withheld_refs(
-                            vault, state, _cited_sources({"receipt": parse(note_text(raw))[0]}), (*seen, source)))
+                        hidden = any(path.parent.glob(path.name + ".private-*")) or bool(_withheld_refs(
+                            vault, state, _cited_sources({"receipt": parse(raw.decode("utf-8"))[0]}), (*seen, source)))
             except (OSError, ValueError, RecursionError):  # missing, or outside the vault: its own step says so
                 continue
             if hidden:
@@ -813,8 +789,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         lines = ['Oturum hedefi: ' + review['text']]
         if review['other_named_sources']:
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
-        lines.append(_GOAL_QUESTION)
-        card = dict(card, _goal_intro='\n'.join(lines))
+        lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
+        text = card.get('body') or ''
+        card = dict(card, body='\n'.join(lines) + '\n' + text, _goal_only=not text.strip())
     for step, data, filename, kind in (("card", card, "Last-Session.md", "card"),
                                         ("threads", request.get("threads"), "Threads.md", "next step")):
         if not data:
