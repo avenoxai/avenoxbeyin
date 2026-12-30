@@ -186,6 +186,33 @@ class StateRetentionTest(unittest.TestCase):
         back = now + 60 * DAY
         self.assertEqual([retention.compact(self.store, now=back + later)['events_removed'] for later in (0, 10, DAY)], [0, 0, 5])
 
+    def test_compact_respects_clock_jump_due_for_file_and_marker_sweeps(self):
+        retention.maintain(self.store, now=T0)
+        cue = self.state / 'correction-cues' / ('claude-' + 'a' * 24 + '.json')
+        reminder = self.state / 'receipt-reminders' / ('b' * 64 + '.edited')
+        temp = self.state / 'hook-queue' / ('c' * 64 + '.tmp')
+        jev = self.state / '.cache' / 'jev' / ('d' * 64 + '.json')
+        vault_tmp = self.vault / '.beyin-note-abcd1234.tmp'
+        for path, body in (
+            (cue, '{}'),
+            (reminder, '{}'),
+            (temp, '{}'),
+            (jev, json.dumps({'created_at': T0})),
+            (vault_tmp, 'x'),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding='utf-8')
+            os.utime(path, (T0, T0))
+        ahead = T0 + 35 * DAY
+        plan = retention.compact(self.store, dry_run=True, now=ahead)
+        for key in ('stale_temp_files', 'stale_vault_temp_files', 'expired_jev_cache', 'stale_session_markers'):
+            self.assertEqual(plan[key], 0, key)
+        res = retention.compact(self.store, now=ahead)
+        for key in ('temp_files_removed', 'vault_temp_files_removed', 'jev_cache_removed', 'session_markers_removed'):
+            self.assertEqual(res[key], 0, key)
+        for path in (cue, reminder, temp, jev, vault_tmp):
+            self.assertTrue(path.exists(), path)
+
     def test_a_vault_opened_once_a_month_still_ages_out(self):
         for month in range(6):
             if month:

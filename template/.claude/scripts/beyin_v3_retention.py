@@ -599,10 +599,10 @@ def compact(store, dry_run=False, now=None):
         write_log_prunable = _write_log_retention(store, due, dry_run=True)
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
-                    stale_temp_files=len(stale_temp_files(store.state_dir, now)),
-                    stale_vault_temp_files=len(stale_vault_temp_files(store, now)),
-                    expired_jev_cache=len(expired_jev_cache(store.state_dir, now)),
-                    stale_session_markers=len(stale_session_markers(store.state_dir, now)))
+                    stale_temp_files=len(stale_temp_files(store.state_dir, due)),
+                    stale_vault_temp_files=len(stale_vault_temp_files(store, due)),
+                    expired_jev_cache=len(expired_jev_cache(store.state_dir, due)),
+                    stale_session_markers=len(stale_session_markers(store.state_dir, due)))
     result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
               'database_bytes_before': before['database_bytes']}
     due = None
@@ -629,11 +629,15 @@ def compact(store, dry_run=False, now=None):
         if not _busy(exc):
             raise
         result.update(status='busy', vacuum='skipped')  # the uncommitted batch rolled back whole
-    result['temp_files_removed'] = sweep_temp_files(store.state_dir, now)
-    # After the batches: the vault lock is taken before, never inside, a database transaction.
-    result['vault_temp_files_removed'] = sweep_vault_temp_files(store, now)
-    result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
-    result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
+    if due is None:
+        result.update(temp_files_removed=0, vault_temp_files_removed=0,
+                      jev_cache_removed=0, session_markers_removed=0)
+    else:
+        result['temp_files_removed'] = sweep_temp_files(store.state_dir, due)
+        # After the batches: the vault lock is taken before, never inside, a database transaction.
+        result['vault_temp_files_removed'] = sweep_vault_temp_files(store, due)
+        result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, due)
+        result['session_markers_removed'] = sweep_session_markers(store.state_dir, due)
     if result['status'] == 'compacted':
         try:
             with closing(sqlite3.connect(store.database, timeout=store.busy_timeout, isolation_level=None)) as db:
