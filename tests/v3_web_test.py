@@ -856,6 +856,15 @@ class WebSnippetTest(unittest.TestCase):
         text = 'Ön bilgi. ' * 20 + 'Işık ayarı' + ' Son bilgi.' * 20
         self.assertEqual(web._snippet(text, 'isik'), '…' + text[120:360] + '…')
 
+    def test_turkish_combining_dot_i_matches_in_text_and_query(self):
+        text = 'Ön bilgi. ' * 25 + 'İSTANBUL'.lower() + ' kararı alındı. ' + 'Son bilgi. ' * 25
+        for query in ('istanbul', 'İstanbul', 'İSTANBUL'):
+            with self.subTest(query=query):
+                self.assertIn('kararı alındı.', web._snippet(text, query, width=80))
+        plan_text = 'Ön bilgi. ' * 25 + 'İş planı burada. ' + 'Son bilgi. ' * 25
+        self.assertIn('İş planı burada.', web._snippet(plan_text, 'İŞ'.lower(), width=80))
+        self.assertEqual(web._snippet('Kısa metin.', '   ', width=80), 'Kısa metin.')
+
 
 class WebAssetTest(unittest.TestCase):
     def test_page_script_and_style_load_nothing_from_the_network(self):

@@ -136,16 +136,24 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 
 def _snippet(text, query, width=240):
     text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
-    folded = text.translate(_TURKISH_FOLD)
+    folded_chars, offsets = [], []
+    for index, char in enumerate(text):
+        if char == '\u0307' and folded_chars and folded_chars[-1] in ('i', 'I'):
+            continue
+        folded_chars.append(char.translate(_TURKISH_FOLD))
+        offsets.append(index)
+    folded = ''.join(folded_chars)
     query = ' '.join(unicodedata.normalize('NFC', query).split())
-    words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
+    folded_query = re.sub(r'(?i)i\u0307', 'i', query.translate(_TURKISH_FOLD))
+    words = [word for word in re.findall(r'\w+', folded_query) if len(word) >= 2]
     match = None
-    for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
-        # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
-        match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
+    for word in (folded_query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
+        if not word:
+            continue
+        match = re.search(re.escape(word), folded, re.IGNORECASE)
         if match:
             break
-    start = max(0, match.start() - width // 3) if match else 0
+    start = max(0, offsets[match.start()] - width // 3) if match else 0
     start = min(start, max(0, len(text) - width))
     piece = text[start:start + width]
     return ('…' if start else '') + piece + ('…' if start + width < len(text) else '')
