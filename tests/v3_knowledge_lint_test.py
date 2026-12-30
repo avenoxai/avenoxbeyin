@@ -834,6 +834,21 @@ class RegularFileTest(LintVault):
             self.assertEqual(report['scanned_files_count'], 2)
             self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
 
+    def test_norm_key_collision_keeps_folder_scan_moc_and_exact_links(self):
+        self.write({
+            'Notes/Iş.md': '# Alpha\n[[yok-bir]]\n',
+            'Notes/İş.md': '# Beta\n[[yok-iki]]\n',
+            'Notes/ref.md': '[[Iş#alpha]]\n[[Notes/Iş#alpha]]\n[a](Iş.md#alpha)\n',
+            'knowledge/İş.md': '---\nvisibility: private\n---\n# Gizli\n',
+            'knowledge/Iş.md': '# Görünür Not\n',
+        })
+        report = linter.lint_vault(self.vault, folder='Notes')
+        self.assertEqual(report['scanned_files_count'], 3)
+        self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
+        moc = linter.generate_moc(self.vault, 'knowledge')
+        self.assertEqual(moc['indexed_notes_count'], 1)
+        self.assertIn('knowledge/Iş.md', (self.vault / 'knowledge/MOC.md').read_text(encoding='utf-8'))
+
 
 class InstalledTest(LintVault):
     def setUp(self):

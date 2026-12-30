@@ -427,10 +427,15 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
 
     key = _norm_key(target_with_ext)
     for paths in (by_rel, receipts):
+        if target_with_ext in paths:
+            return {"exists": True, "resolved_path": paths[target_with_ext]}
         if key in paths:
             return {"exists": True, "resolved_path": paths[key]}
     if source_file:
-        beside = _norm_key(posixpath.normpath(posixpath.join(posixpath.dirname(source_file), target_with_ext)))
+        beside_raw = posixpath.normpath(posixpath.join(posixpath.dirname(source_file), target_with_ext))
+        if beside_raw in by_rel:
+            return {"exists": True, "resolved_path": by_rel[beside_raw]}
+        beside = _norm_key(beside_raw)
         if beside in by_rel:
             return {"exists": True, "resolved_path": by_rel[beside]}
 
@@ -442,7 +447,9 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
         candidates = sorted((path for path in candidates if ("/" + _norm_key(path)).endswith("/" + key)),
                             key=lambda path: (path.count("/"), path))
     if candidates:
-        return {"exists": True, "resolved_path": candidates[0], "candidate_count": len(candidates)}
+        stem = posixpath.basename(target_with_ext)[:-3]
+        best = next((path for path in candidates if posixpath.basename(path)[:-3] == stem), candidates[0])
+        return {"exists": True, "resolved_path": best, "candidate_count": len(candidates)}
     return {"exists": False, "resolved_path": None}
 
 
@@ -460,7 +467,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
     target_set = set(visible.values())
     if folder and folder != ".":
         prefix = _norm_key(folder.strip().strip("/"))
-        target_set = {path for key, path in visible.items() if key == prefix or key.startswith(prefix + "/")}
+        target_set = {path for path in target_set if _norm_key(path) == prefix or _norm_key(path).startswith(prefix + "/")}
 
     broken_links = []
     ambiguous_links = []
@@ -524,8 +531,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
             if markdown:
                 name = target.replace("\\", "/")
                 relative = name.lstrip("/") if name.startswith("/") else posixpath.join(posixpath.dirname(source), name)
-                key = _norm_key(posixpath.normpath(relative))
-                resolved = visible.get(key) or receipts.get(key)
+                norm_rel = posixpath.normpath(relative)
+                key = _norm_key(norm_rel)
+                resolved = visible.get(norm_rel) or visible.get(key) or receipts.get(norm_rel) or receipts.get(key)
             else:
                 match = resolve_wikilink(vault_root, target, source, vault_index)
                 resolved = match["resolved_path"]
@@ -877,7 +885,7 @@ def _generate_moc(vault_root, target_folder, moc_filename):
 
         rel_to_vault = f_path.relative_to(vault_root).as_posix()
         # Lint leaves these file names unread; a map lists such a note like any other.
-        if _norm_key(rel_to_vault) in withheld_paths and f_path.name.casefold() not in EXCLUDED_FILE_NAMES:
+        if rel_to_vault in withheld_paths and f_path.name.casefold() not in EXCLUDED_FILE_NAMES:
             continue
         reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
         if not reason and moc_remote and not remote(metadata, rel_to_vault):
