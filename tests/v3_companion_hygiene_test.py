@@ -1359,3 +1359,22 @@ class CompactionRaceTest(unittest.TestCase):
         self.assertNotIn('companion-compact', project_line)
         self.live.unlink()
         self.assertEqual(self.project_notice(), [project_line])
+
+    def test_indented_frontmatter_fence_does_not_bypass_privacy_or_fault(self):
+        indented_private = '---\ntitle: demo\n  ---\nvisibility: private\n---\n' + 'x' * 3500 + '\n'
+        self.live.write_bytes(indented_private.encode('utf-8'))
+        self.assertTrue(companion_module._front_matter_withheld(self.live))
+        self.assertTrue(companion_module._front_matter_fault(self.live))
+        report = companion_module.hygiene(self.vault, self.state)
+        self.assertTrue(report['files']['Last-Session.md']['withheld'])
+        self.assertTrue(report['files']['Last-Session.md']['unreadable'])
+        self.assertNotIn('Last-Session.md', companion_module.hygiene_notice(report))
+
+        benign = self.directory / 'Benign.md'
+        benign.write_bytes(b'---\ntitle: demo\n  ---\nNormal body\n')
+        self.assertFalse(companion_module._front_matter_withheld(benign))
+
+        oversized = self.directory / 'Oversized.md'
+        oversized.write_bytes(('---\ntitle: demo\n  ---\n' + 'a' * (companion_module.FRONT_MATTER_READ + 100)
+                               + '\nvisibility: private\n---\n').encode('utf-8'))
+        self.assertTrue(companion_module._front_matter_withheld(oversized))
