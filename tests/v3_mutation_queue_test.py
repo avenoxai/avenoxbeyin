@@ -1045,15 +1045,15 @@ class CrashTest(Base):
         matching_meta = {'id': 't-junc', 'title': 'Junc Task', **TASK}
         self.sync.task_create('tasks/sub/t1.md', 'Junc body', dict(matching_meta))
         junc_path = (self.vault / 'tasks/sub').resolve()
-        real_lstat = os.lstat
+        real_lstat = Path.lstat
 
-        def fake_lstat(path, *args, **kwargs):
-            if Path(path) == junc_path:
+        def fake_lstat(candidate, *args, **kwargs):
+            if candidate == junc_path:
                 return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
-            return real_lstat(path, *args, **kwargs)
+            return real_lstat(candidate, *args, **kwargs)
 
         self.enqueue('task_create', 'tasks/sub/t1.md', {'text': 'Junc body', 'metadata': matching_meta})
-        with patch('beyin_v3_mutation.os.lstat', side_effect=fake_lstat):
+        with patch.object(Path, 'lstat', fake_lstat):
             outcome = self.replay(failed=1)['mutations'][0]
         self.assertEqual(outcome['status'], 'failed')
 
