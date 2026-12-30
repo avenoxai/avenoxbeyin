@@ -927,6 +927,18 @@ class SearchTest(unittest.TestCase):
                     self.assertEqual([r["id"] for r in result["records"]], ["hearing"])
                     self.assertIn("2026/481", result["records"][0]["text"])
 
+    def test_requested_case_selects_the_excerpt_even_when_another_case_has_the_project_code(self):
+        self.write("hearing.md", "D-68 2026/512 zirkon kristal duruşma tutanağı pazartesi.\n" + LONG + "\n2026/481 duruşma cuma.")
+        for number in ("2026/481", "2026-481"):
+            for query, options in ((number + " D-68 zirkon kristal duruşma tutanağı", {"strict": True}),
+                                   (number, {"explicit": True, "also": "D-68", "list_mode": True}),
+                                   ("D-68", {"explicit": True, "also": number})):
+                with self.subTest(query=query, options=options):
+                    result = self.store.retrieve(query, budget_chars=900, **options)
+                    excerpt = result["records"][0]["text"]
+                    self.assertIn("2026/481 duruşma cuma", excerpt)
+                    self.assertNotIn("2026/512", excerpt)
+
     def test_short_excerpts_show_the_requested_case_even_with_more_terms_elsewhere(self):
         self.write("hearing.md", "Dosya 2026/512 zirkon kristal duruşma tutanak.\n" + LONG + "\nDosya 2026/481. Cuma.")
         for number in ("2026/481", "2026-481", "2026_481"):

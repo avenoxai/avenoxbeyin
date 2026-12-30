@@ -386,7 +386,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
 
     words: {word: [spellings, those of a vault without the first ones]}. meant: {word: the user's own words for it}.
     A score is counted in words that only one note holds: 1.0 is one such word, met once. share: how much of what was
-    asked, without the words of `light` and `aside`, the passage holds; 9 when it holds a code like D-68.
+    asked, without the words of `light` and `aside`, the passage holds; 9 for a code like D-68, 10 for a file number.
     """
     # Three notes say nothing about which words are rare, so a small vault counts as one of a hundred.
     # Only the notes this reader may see count: private ones must not change what the others bring.
@@ -405,7 +405,7 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
             if 0 < found <= common:
                 weight = share * math.log(1 + (total - found + 0.5) / (found + 0.5)) / math.log(2 * total + 2)
                 asked.append((weight * (NUMBERED_WEIGHT if ":" in spelled else EVERYDAY_WEIGHT if word in light else 1), spelled, word,
-                              99 if _CODE.fullmatch(word) or "/" in word else word in subject))
+                              10 if "/" in word else 9 if _CODE.fullmatch(word) else word in subject))
         return any(found for _, found in rows)
     subject = words.keys() - light - aside
     for word in sorted(words, key=lambda word: (-len(word), word)):
@@ -424,25 +424,25 @@ def rank(db, words, level, long=False, light=frozenset(), meant={}, aside=frozen
     if not asked:
         return [], fixes, {}
     best, weights, numbered = {}, {row[1]: row[0] for row in asked}, {}
-    for score, id, digest, number, held, labels, plain in db.execute(
+    for score, id, digest, number, held, labels, plain, hit in db.execute(
             f"WITH asked(weight, word, meant, subject) AS (VALUES {','.join(['(?,?,?,?)'] * len(asked))}), "
             "held AS (SELECT passage, subject, MAX(weight * value) AS score, MAX(instr(word, ':') > 0) AS label, "
             "MAX(weight * value * (instr(word, ':') = 0)) AS plain FROM asked CROSS JOIN postings "
             "USING (word) GROUP BY passage, meant), "
             "added AS (SELECT passage, ROUND(SUM(score) / 1000, 6) AS score, SUM(subject) AS held, SUM(label) AS labels, "
-            "SUM(plain) / 1000 AS plain FROM held "
-            "GROUP BY passage HAVING COUNT(*) >= ? OR MAX(subject) = 99) "
-            "SELECT score, id, digest, passage & ?, held, labels, plain FROM added JOIN notes ON note = passage >> ? "
+            "SUM(plain) / 1000 AS plain, MAX(subject) AS hit FROM held "
+            "GROUP BY passage HAVING COUNT(*) >= ? OR hit >= 9) "
+            "SELECT score, id, digest, passage & ?, held, labels, plain, hit FROM added JOIN notes ON note = passage >> ? "
             "WHERE level <= ? AND NOT retired ORDER BY score DESC, updated DESC, id, passage",
             [value for row in asked for value in row] + [LONG_TOGETHER if long else 1, (1 << BITS) - 1, BITS, level]):
         if id not in best:
-            held -= 0.01 * (held < 99 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
-            best[id] = [score, id, digest, number, None, 9 if held >= 99 else held / len(subject) if subject else 0]
+            held -= 0.01 * (hit < 9 and labels and plain < NAMED)  # the 2 of "2. adımı yap" makes no note NAMED that adım does not
+            best[id] = [score, id, digest, number, None, hit if hit >= 9 else held / len(subject) if subject else 0]
             numbered[id] = labels
-        elif held >= 99 and best[id][5] != 9:
+        elif hit >= 9 and hit > best[id][5]:
             # A lower scoring passage may be the only one that holds the requested file number.
-            best[id][3:] = number, best[id][3], 9
-        elif best[id][5] != 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
+            best[id][3:] = number, best[id][3], hit
+        elif best[id][5] < 9 and labels > numbered[id]:  # Bölüm 8 of a book, unless a code already settled it
             best[id][3:5], numbered[id] = (number, best[id][3]), labels
         elif best[id][4] is None:
             best[id][4] = number
@@ -655,7 +655,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for row in rows:  # a note is as good as the better wording says, and better when both bring it
             better, worse = sorted((best.get(row[1], [0]), [*row, wording]), key=lambda row: -row[0])
             # Keep the combined score, but cut around the wording that actually found the code.
-            evidence = worse if better[5] != 9 and worse[5:6] == [9] else better
+            evidence = worse if len(worse) > 1 and worse[5] >= 9 and worse[5] > better[5] else better
             best[row[1]] = [better[0] + 0.3 * worse[0], *evidence[1:5], max(better[5:6] + worse[5:6]), evidence[6]]
     found = sorted(best.values(), key=lambda row: -row[0]) if len(wordings) > 1 else list(best.values())
     if not asks and not automatic and project and own & _tokens(query):
@@ -669,7 +669,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
                                    "word > '19' AND word < '21' AND word LIKE '____/%'", (BITS,)):
             cases[id] = cases.get(id) or word in asks
         found = [row for row in found if cases.get(row[1])] or [row for row in found if row[1] not in cases]
-    coded = [row for row in found if row[5] == 9]  # a code is certain, and then nothing else is
+    coded = [row for row in found if row[5] >= 9]  # a code is certain, and then nothing else is
     if coded and numbered or automatic and (coded or numbered):
         found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
