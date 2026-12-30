@@ -604,7 +604,12 @@ def reconcile(engine, *, on_write=None):
                 current = live_note(source)
                 metadata, body = parse(current['content'])
                 _check_source(home, metadata, body, page, source, binding['record_id'], superseded, scopes, ValueError)
-                value = _fact(metadata, field)
+                try:
+                    value = _fact(metadata, field)
+                except ValueError as exc:
+                    # A removed fact should not block the remaining, independently bound fields.
+                    result['warnings'].append(dict(homepage=page, **cell_of, reason=str(exc)))
+                    continue
                 base = binding['base']
                 base_display = _display(base)
                 displayed = _shown(original[2])

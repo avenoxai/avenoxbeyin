@@ -74,6 +74,16 @@ class HomepageTest(Applications):
                     source.unlink()
                     os.replace(moved, source)
 
+    def test_a_removed_fact_does_not_block_an_independent_edit_on_the_same_homepage(self):
+        self.change('notes/aksam.md', facts={'adres': 'Eski adres'})
+        self.home_edit('-->Eski adres<!--', '-->Yeni adres<!--')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(self.values(), {'adres': 'Yeni adres'})
+        self.assertEqual(report['conflicts'], [])
+        warning, = report['warnings']
+        self.assertEqual((warning['source'], warning['field']), ('notes/aksam.md', 'facts.gorusme'))
+        self.assert_replay()
+
     def test_independent_edits_merge_with_personal_text(self):
         path = self.state / 'homepage-selections.json'
         path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
