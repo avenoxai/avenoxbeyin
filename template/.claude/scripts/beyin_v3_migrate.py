@@ -227,11 +227,8 @@ def migration_guard(vault_root, state_dir):
                 try:
                     manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
                 except (OSError, ValueError) as exc:
-                    # Windows also refuses to open a folder: that one is damage, not a missing permission.
-                    if isinstance(exc, PermissionError) and not manifest.is_dir():
-                        raise RuntimeError('v3-install.json cannot be read: access denied; '
-                                           'make it readable for this user, then rerun') from exc
-                    raise RuntimeError('invalid v3-install.json; reconcile the install manifest before migration') from exc
+                    raise RuntimeError(('unreadable' if isinstance(exc, OSError) else 'invalid') +
+                                       ' v3-install.json; reconcile the install manifest before migration') from exc
                 if not isinstance(manifest_data, dict):
                     raise RuntimeError('invalid v3-install.json; expected an object')
             kept = manifest_data.get('kept_legacy', [])

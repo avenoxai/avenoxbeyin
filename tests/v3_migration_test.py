@@ -183,14 +183,14 @@ class CutoverTest(MigrationCase):
             return read_text(path, *args, **kwargs)
 
         with mock.patch.object(Path, 'read_text', refused):
-            self.assert_blocked('v3-install.json cannot be read: access denied')
+            self.assert_blocked('^unreadable v3-install.json')
         self.assertEqual(manifest.read_text(encoding='utf-8'), content)
         with self.guard() as plan:  # readable again: nothing to repair
             self.assertNotIn('kept_legacy', plan)
 
-    def test_a_folder_in_place_of_the_install_manifest_is_still_invalid(self):
+    def test_a_folder_in_place_of_the_install_manifest_still_stops(self):
         (self.state / 'v3-install.json').mkdir(parents=True)
-        self.assert_blocked('invalid v3-install.json')
+        self.assert_blocked('^unreadable v3-install.json')
 
 
 class LegacyWriterTest(MigrationCase):
