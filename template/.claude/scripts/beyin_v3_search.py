@@ -674,7 +674,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         found = coded
     allowed, config = _allowed_statuses(statuses), settings(store.state_dir)
     dotted, chosen, stale, days, checked = _compile_dotted_patterns(tuple(names)), [], 0, {}, {}
-    left_out = tuple(map(_path_key, config["exclude"][2:]))  # by the user, behind the two defaults
+    readings = lambda path: (_path_key(path), _path_key(path.replace("I", "ı")))  # as in pool
+    left_out = tuple(key for path in config["exclude"][2:] for key in readings(path))  # by the user, behind the two defaults
 
     def eligible(records):
         nonlocal stale
@@ -704,8 +705,8 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         if automatic:
             seen, fresh = fresh, pool(store, fresh, statuses, config["exclude"], superseded=(), strict_keep=config.get("strict_keep", ()))
             kept = {r["id"] for r in fresh}
-            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and (key := _path_key(r["source"])).startswith("daily/")
-                        and not key.startswith(left_out) and _status_allowed(r, allowed))
+            days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and _path_key(r["source"]).startswith("daily/")
+                        and not any(key.startswith(left_out) for key in readings(r["source"])) and _status_allowed(r, allowed))
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     exact = {}  # of two wordings, none may bring a name past the file number that the other asks for
     for wording in wordings if config["floor"] < 1 and not (numbered and len(wordings) > 1) else ():
