@@ -262,6 +262,24 @@ class HookDoneLedgerTest(unittest.TestCase):
                 self.assertEqual(ledger.prune(self.store, now=now), 1)
             self.assertEqual(self.last_scan(), now + 100)
 
+    def test_summary_handles_null_and_non_string_marker_fields_without_crashing(self):
+        self.marker("good", harness="claude", event="SessionEnd", old=False)
+        for name, data in (
+            ("null-event", {"harness": "claude", "event": None}),
+            ("list-harness", {"harness": ["claude"], "event": "Stop"}),
+            ("list-event", {"harness": "claude", "event": ["Stop"]}),
+        ):
+            key = hashlib.sha256(name.encode()).hexdigest()
+            (self.done / (key + ".json")).write_text(json.dumps(data), encoding="utf-8")
+        (self.done / "weird.json").mkdir()
+        report = ledger.summary(self.state, ("claude",))
+        self.assertEqual(report["acknowledged_events"], 4)
+        self.assertEqual(
+            report["lifecycle"]["claude"],
+            {"status": "observed_metadata", "events": ["SessionEnd", "unknown"]},
+        )
+        self.assertEqual(self.doctor()["acknowledged_events"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

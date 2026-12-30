@@ -78,9 +78,9 @@ def _markers(done, now=None):
             continue
         try:
             info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or info.st_size > MAX_EVENT_BYTES:
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVENT_BYTES:
                 continue
-            if now is not None and (not stat.S_ISREG(info.st_mode) or now - info.st_mtime < RETENTION_SECONDS):
+            if now is not None and now - info.st_mtime < RETENTION_SECONDS:
                 continue
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -173,8 +173,10 @@ def summary(state, harnesses):
     if not done.is_symlink():
         for path, event in _markers(done):
             keys.append(path.stem)
-            if event.get("harness") in observed:
-                observed[event["harness"]].add(event.get("event", "unknown"))
+            harness = event.get("harness")
+            if isinstance(harness, str) and harness in observed:
+                ev = event.get("event")
+                observed[harness].add(ev if isinstance(ev, str) else "unknown")
     count = len(keys)
     with _reader(state) as db:
         if db is not None:
