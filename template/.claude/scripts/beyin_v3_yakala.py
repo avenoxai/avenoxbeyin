@@ -2904,7 +2904,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         warnings = []
         vault_root = Path(vault).resolve()
         budget, deadline = FILE_TEXT_LIMIT, _card_clock() + FILE_CARD_SECONDS
-        seen, skipped = set(), {}
+        seen, skipped, unread = set(), {}, 0
 
         def keep(path, text, cut=False):
             nonlocal budget
@@ -2916,7 +2916,6 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             if cut:
                 document_issues.append(path.name + ': output_text_limit')
 
-        unsupported = 0
         for link in _card_attachment_links(meta, body):
             path = _card_file(vault_root, card, link)
             found_file = path.stat()
@@ -2966,11 +2965,11 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 if result['state'] != 'ready':
                     document_issues.append(path.name + ': ' + ', '.join(result['issues']))
             elif path.suffix.lower() != '.pdf':
-                unsupported += 1
+                unread += 1
             if path.suffix.lower() == '.pdf':
                 warnings.append(f'{path.name}: PDF metni çıkarılamadı')
-        if parts and unsupported:
-            skipped['desteklenmeyen dosya türü'] = unsupported
+        if parts and unread:
+            skipped['desteklenmeyen dosya türü'] = unread
         for reason, count in skipped.items():
             document_issues.append(f'okunmayan {count} dosya: {reason}')
         note = 'İçerik çıkarılamayan dosyalar: ' + '; '.join(warnings) + '. Dosyaları ajan doğrudan incelemeli.' if warnings else None
