@@ -363,6 +363,38 @@ class EditorWriteLogTest(LogCase):
                 'tool_input': {'file_path': str(path)}})
             self.assertEqual(result, [])
 
+    def test_inside_rejects_directory_junction_and_reparse_parent(self):
+        import shutil
+        from types import SimpleNamespace
+        from unittest import mock
+        import beyin_v3_writelog as writelog
+        sub = self.vault / 'notes/sub'
+        sub.mkdir(parents=True)
+        doc = sub / 'doc.md'
+        doc.write_text('hello\n', encoding='utf-8')
+        self.assertEqual(writelog.inside(self.vault, 'notes/sub/doc.md'), doc.resolve())
+        resolved_sub = sub.resolve()
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if Path(path) == resolved_sub:
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size, st_reparse_tag=0xA0000003)
+            return info
+
+        with mock.patch.object(os, 'lstat', fake_lstat):
+            self.assertIsNone(writelog.inside(self.vault, 'notes/sub/doc.md'))
+
+        if os.name == 'nt':
+            import _winapi
+            moved = self.vault / 'moved_sub'
+            moved.mkdir()
+            (moved / 'doc.md').write_text('hello\n', encoding='utf-8')
+            shutil.rmtree(sub)
+            _winapi.CreateJunction(str(moved), str(sub))
+            self.addCleanup(sub.rmdir)
+            self.assertIsNone(writelog.inside(self.vault, 'notes/sub/doc.md'))
+
     def test_queue_and_replay_store_only_path_key_and_hash(self):
         source = 'notes/private-name.md'
         self.edit(source, '# Secret words\n', 'editor-session')

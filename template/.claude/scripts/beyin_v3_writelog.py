@@ -185,12 +185,16 @@ def check_source(source):
 
 
 def inside(vault, source):
-    """The regular file at `source` with no symlink on its way down from the vault, or None."""
+    """The regular file at `source` with no symlink or junction on its way down from the vault, or None."""
     root = Path(vault).resolve()
     path = root
     for part in PurePosixPath(source).parts:
         path = path / part
-        if path.is_symlink():
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return None
+        if stat.S_ISLNK(info.st_mode) or (getattr(info, 'st_reparse_tag', 0) or 0) & 0x20000000:
             return None
     return path if path.is_file() and path.resolve().is_relative_to(root) else None
 
