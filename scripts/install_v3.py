@@ -453,8 +453,11 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
             text = current.decode("utf-8-sig")
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or managed.DOTTED_HOOKS_ON.search(text)
-                        or managed.hooks_already_on(managed.toml_loads(text)))
+            parsed = managed.toml_loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("features"), dict):
+                return parsed["features"].get("hooks") is True
+            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", text) or managed.DOTTED_HOOKS_ON.search(text)
+                        or managed.hooks_already_on(parsed))
         if name in (*HOOK_SETTINGS, ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
