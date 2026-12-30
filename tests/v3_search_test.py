@@ -71,6 +71,17 @@ class SearchTest(unittest.TestCase):
         self.assertIn("Orchid adapter pending.", narrow["records"][0]["text"])
         self.assertNotIn("[…]", narrow["records"][0]["text"])
 
+    def test_a_narrow_excerpt_reads_on_below_a_heading_that_ends_the_found_passage(self):
+        """A paragraph is one line in many notes, so its heading stays at the end of the passage before it."""
+        line = "Usta sabah uğradı, liste masanın üstünde duruyor. " * 13
+        parts = {"Garanti": "iki yıl, belge KOD1", "Depozito": "iki kira, makbuz KOD2", "Sigorta": "yangın dahil, poliçe KOD3"}
+        self.write("karavan.md", "# Karavan\n\n" + "".join(f"## {name}\n\n{line}{name} {fact}.\n\n" for name, fact in parts.items()))
+        for name, fact in parts.items():
+            for budget in (900, 2000):
+                with self.subTest(name=name, budget=budget):
+                    found = self.store.retrieve("karavan " + name.lower(), explicit=True, budget_chars=budget)["records"][0]
+                    self.assertIn(fact, found["text"])
+
     def test_a_copy_of_the_question_in_a_diary_does_not_replace_the_answer(self):
         question = "Orkide için sulama ve gübre konusunda ne karar vermiştik"
         copy, answer = f'- (20:00) "{question}"\n', "Orkide sulama işinde gübre yerine KOD7000 seçildi."

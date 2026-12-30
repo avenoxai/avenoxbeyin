@@ -713,11 +713,12 @@ class WebWriteTest(WebFixture):
 
     def test_a_task_closed_in_its_body_is_open_here_only_when_triage_keeps_it_open(self):
         for name, status, body in (('bitti', 'status: open\n', 'Durum: Tamamlandı'), ('durumsuz', '', '**Status:** done'),
+                                   ('yeniden', '', 'Status: done\nStatus: active'),
                                    ('cumle', '', 'Durum: eski vana sızdırıyor'), ('aktif', 'status: active\n', 'Durum: Tamamlandı')):
             self.write(f'tasks/{name}.md', f'---\nid: g-{name}\nkind: task\n{status}---\n# {name}\n\n{body}\n')
         self.core.run('sync')
         data = self.api('gorevler')
-        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle'})
+        self.assertEqual({g['id'] for g in data['gorevler'] if g['acik']}, {'acik-gorev', 'g-aktif', 'g-cumle', 'g-yeniden'})
         self.assertEqual(data['acik_sayilari']['toplam'], self.api('gozden-gecir')['gorevler']['open_count'])
 
     def test_the_status_of_a_task_file_without_id_or_revision_can_change_here(self):

@@ -296,21 +296,21 @@ def _stale_report(items, now, stale_days, kind):
 
 
 def _closed_by_body(lines, closed):
-    """One `status: done` line closes a task. `Durum:` may also head a section or a sentence ("Durum: eski vana
-    sızdırıyor"), so it does only when every such line is a closed word, alone or with a date or an emoji."""
+    """The last `Status:` line decides, as in recap: `done` closes a task. `Durum:` may also head a section or a
+    sentence ("Durum: eski vana sızdırıyor"), so it closes only when every such line is a closed word, alone or
+    with a date or an emoji."""
     from beyin_v3 import _marker, _status_word
     from beyin_v3_compact import DATE
-    durum = []
+    durum, state = [], False
     for line in _unfenced_thread_lines(lines):  # four spaces or a tab: a code example, not task metadata
         if not (match := re.match(r'(?i) {0,3}\**(status|durum)\**:\**\s*(.*)', line)):
             continue
         if match[1].lower() == 'status':
-            if _status_word({'status': match[2]}) in closed:
-                return True
+            state = _status_word({'status': match[2]}) in closed if match[2] else state
         else:
             words = re.findall(r'[^\W\d_]+', _marker(DATE.sub(' ', match[2])))  # the month is no second word
             durum.append(len(words) == 1 and words[0] in closed)
-    return bool(durum) and all(durum)
+    return state or bool(durum) and all(durum)
 
 
 def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path | None = None) -> dict:

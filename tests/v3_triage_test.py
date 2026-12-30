@@ -219,14 +219,16 @@ class TaskTest(TriageCase):
                 ('prose', {}, 'Durum: eski vana hâlâ sızdırıyor'),
                 ('prose-month', {}, 'Durum: Bitti sanıldı, fayans 24 Aralık 2026 gelecek'),
                 ('sections', {}, '## Banyo\nDurum: Bitti\n## Mutfak\nDurum: Fayans bekleniyor'),
-                ('example', {}, '```text\nstatus: Tamamlandı\n```')):
+                ('example', {}, '```text\nstatus: Tamamlandı\n```'),
+                ('reopened', {}, 'Status: done\nTekrar açıldı.\n**Status:** active'),  # recap lists it too
+                ('closed-again', {}, 'Status: active\nStatus: done\n```text\nStatus: active\n```')):
             header = dict(head, title=name, updated_at='2026-09-01')
             self.note(f'tasks/{name}.md', '---\n' + json.dumps(header) + '\n---\n' + body)
-        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'prose-month', 'sections',
-                                               'structured', 'waiting'])
-        self.assertEqual(self.tasks()['open_count'], 8)
+        self.assertEqual(self.stale_titles(), ['active', 'active-done', 'example', 'prose', 'prose-month', 'reopened',
+                                               'sections', 'structured', 'waiting'])
+        self.assertEqual(self.tasks()['open_count'], 9)
         self.note('tasks/yaml.md', '---\ntitle: yaml\ndurum: Arşivlendi (2026-09-20)\n---\nBody\n')
-        self.assertEqual(self.tasks()['open_count'], 8)
+        self.assertEqual(self.tasks()['open_count'], 9)
 
     def test_titles_of_tasks_and_notes(self):
         folded = 'title: {}\n  Kira artış oranı\n  nasıl hesaplanır\n'
