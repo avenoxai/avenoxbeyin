@@ -694,6 +694,15 @@ class Delivery(DeliveryFixture):
         self.assertEqual(self.c.execute('select state from cards').fetchone()[0],'rejected')
         self.assertFalse(self.call())
 
+    def test_capitalizing_the_same_sentence_does_not_supply_a_second_source(self):
+        path = self.dir / 's.md'
+        text = self.refs['t']['text'].replace('İkinci', 'ikinci')
+        path.write_text(text, encoding='utf8')
+        self.refs['s'].update(text=text, source_hash=q.digest(path.read_bytes()))
+        self.assertEqual(self.publish()['published'], 0)
+        reason, = self.c.execute("SELECT json_extract(data,'$.reason') FROM delivery_log WHERE kind='quarantined'").fetchone()
+        self.assertEqual(reason, 'duplicate evidence')
+
     def test_same_evidence_different_action_survives(self):
         self.answer('reddet')
         self.card.update(action='Kabloyu sök ve fotoğraf çek')
@@ -725,6 +734,22 @@ class Delivery(DeliveryFixture):
         for action in ['Ana pano kilidini kapat','Ana pano kilidini açma','Ana pano kablosunu aç']:
             self.card.update(action=action)
             self.assertEqual(self.publish()['published'],1,action)
+
+    def test_a_rejected_c_card_keeps_cpp_and_csharp_available(self):
+        self.card.update(kind='link', target='C eğitimi', action='Örnekleri gözden geçir')
+        key, = self.publish()['ids']
+        with self.c:
+            q.respond(self.c, self.v, self.h, 'answer', key, 'reddet')
+        for language in ('C++', 'C#'):
+            with self.subTest(language=language):
+                self.card.update(target=language+' eğitimi')
+                self.assertEqual(self.publish()['published'], 1)
+                self.assertEqual(self.publish()['published'], 0)
+        self.card.update(target='C eğitimi!')
+        self.assertEqual(self.publish()['published'], 0)
+        message = self.call()
+        self.assertIn('C++ eğitimi', message)
+        self.assertIn('C# eğitimi', message)
 
     def test_legacy_oppositions(self):
         for i,(first,second) in enumerate([('al','alma'),('ertele','iptal et'),('aç','kapat')]):

@@ -445,6 +445,15 @@ class CenterTests(unittest.TestCase):
             center.render(**self.args, encoder=model)
         self.assertEqual(model.encode.call_count, 12)
 
+    def test_research_date_disappears_when_the_next_cycle_is_no_longer_permitted(self):
+        self.trial_db(interval_hours=48, continuous=True)
+        enabled = dict(astra=True, research=True, continuous=True)
+        for grant in ("research", "astra"):
+            with self.subTest(grant=grant), patch.object(ruya_settings, "SETTINGS", enabled), \
+                 patch.object(ruya_settings, "read", return_value={**enabled, grant:False}):
+                page = center.render(**self.args)[center.HOME]
+                self.assertIn("| Araştırma | Kayıt yok | Plan yok |", page)
+
     def test_next_research_time_follows_the_cadence_and_the_continuous_grant(self):
         old = self.now.timestamp() - 8 * 86400 - 3600
         later = "2029-01-02 16.00"
@@ -460,8 +469,9 @@ class CenterTests(unittest.TestCase):
             with self.subTest(meta=meta, granted=granted):
                 (self.trial / "trial.db").unlink(missing_ok=True)
                 self.trial_db(**meta)
-                with patch.object(ruya_settings, "SETTINGS", {"continuous": True}), \
-                     patch.object(ruya_settings, "read", return_value={"continuous": granted}):
+                enabled = dict(astra=True, research=True, continuous=True)
+                with patch.object(ruya_settings, "SETTINGS", enabled), \
+                     patch.object(ruya_settings, "read", return_value=dict(enabled, continuous=granted)):
                     self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
                     if meta.get("continuous") and not granted and "start" not in meta:
                         later_args = dict(self.args, now=datetime(2029, 1, 6, 17, tzinfo=timezone.utc))
@@ -789,6 +799,40 @@ class CenterTests(unittest.TestCase):
         path = self.weekly()
         (path / "copy").hardlink_to(path / "REPORT.md")
         self.assertNotIn("REPORT.md", self.all_pages())
+
+    def test_research_preaggregates_run_queries_in_constant_queries(self):
+        start = self.trial_db()
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            for i in range(20):
+                run_id = f"run-{i:02d}"
+                c.execute("INSERT INTO runs VALUES(?,?,?,?)",
+                          (run_id, start + i, "ok", json.dumps({"published": i % 2, "jev": 3, "jev_scored": 1})))
+                c.execute("INSERT INTO events VALUES(?,?,?,?)",
+                          (start + i + 5, run_id, "model", json.dumps({"input": 100 + i, "output": 10})))
+                c.execute("INSERT INTO delivery_log VALUES(?,?,?)",
+                          (start + i + 2, "published", json.dumps({"id": f"{i:016x}", "run": run_id})))
+                if i % 3 == 0:
+                    c.execute("INSERT INTO delivery_log VALUES(?,?,?)",
+                              (start + i + 3, "quarantined", json.dumps({"id": f"{i:016x}", "run": run_id})))
+        queries = [0]
+        real_connect = sqlite3.connect
+        class CountingConn:
+            def __init__(self, conn):
+                self._conn = conn
+            def execute(self, *args, **kwargs):
+                queries[0] += 1
+                return self._conn.execute(*args, **kwargs)
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+            def close(self):
+                self._conn.close()
+        rows = {k: [] for k in ("reports", "runs", "reviews", "review_groups", "outcomes", "closed", center.REJECT)}
+        with patch.object(center.sqlite3, "connect", lambda *a, **kw: CountingConn(real_connect(*a, **kw))):
+            center._research(self.vault, self.trial, self.now, rows, shown=lambda *_: True)
+        self.assertEqual(len(rows["runs"]), 20)
+        self.assertIn("kart 1 · karantina olayı 1", rows["runs"][-1])  # run-00 (oldest)
+        self.assertIn("kart 1 · karantina olayı 0", rows["runs"][-2])  # run-01
+        self.assertLessEqual(queries[0], 15, f"expected O(1) queries, got {queries[0]}")
 
 
 if __name__ == "__main__":

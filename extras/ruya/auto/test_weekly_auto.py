@@ -66,6 +66,8 @@ class WeeklyAuto(unittest.TestCase):
         for bad in (
             answer(candidate(refs=["m1","none"])),answer(candidate(refs=["m1"])),
             answer(dict(candidate(),topic="**sarı**")), answer(dict(candidate(),action="email@invalid.test")),
+            answer(dict(candidate(),topic="# Başlık")), answer(dict(candidate(),topic="C# ve #etiket")),
+            answer(dict(candidate(),topic="(#2026/plan)")),
             dict(answer(),decision="accept"),answer(dict(candidate(),source_ids=[["x"]])),
             answer(dict(candidate(),action="C:/Data/Deneme")),
         ):

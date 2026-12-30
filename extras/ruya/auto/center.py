@@ -1,7 +1,7 @@
 """Private Obsidian views. Optional offline comparisons, no deliveries or approvals."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
@@ -69,7 +69,7 @@ def _label(value, limit=120):
     if (weekly._mask(text) != text or re.search(r"[\[\]<>]|://|(?i:\b(?:www\.|"
             r"banka hesabı|maaş|hesap numarası|adresim|telefonum|kimlik numarası))", text)):
         return "ayrıntı gizli"
-    safe = " ".join(re.sub(r"[^\w .,()'’%+?/-]", " ", text).replace("_", " ").split())
+    safe = " ".join(re.sub(r"(?<!\w)#|[^\w .,()'’%+?/#-]", " ", text).replace("_", " ").split())
     return (safe[:limit] + "…" if len(safe) > limit else safe) or "ayrıntı gizli"
 
 
@@ -279,25 +279,27 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
         next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
-        upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
+        due = active and next_time < end and allowed("research") and allowed("astra")
+        upcoming = stamp(next_time) if due else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
+        usage = defaultdict(list)
+        for run, raw in c.execute("SELECT run,data FROM events WHERE event='model'"):
+            usage[run].append(json.loads(raw))
+        last_event = dict(c.execute("SELECT run,max(at) FROM events GROUP BY run"))
+        counts = Counter(c.execute("SELECT json_extract(data,'$.run'),kind FROM delivery_log WHERE kind IN ('quarantined','published')"))
         runs = c.execute("SELECT id,started,status,summary FROM runs ORDER BY started DESC")
         for run, started, state, summary in runs:
             data = json.loads(summary or "{}")
-            usage = [json.loads(v) for (v,) in c.execute(
-                "SELECT data FROM events WHERE run=? AND event='model'", (run,))]
-            last_event, = c.execute("SELECT max(at) FROM events WHERE run=?", (run,)).fetchone()
-            last_activity = datetime.fromtimestamp(max(started, last_event or 0), now.tzinfo)
+            last_activity = datetime.fromtimestamp(max(started, last_event.get(run) or 0), now.tzinfo)
             release = data.get("release", meta["version"])
             if not re.fullmatch(r"\d+\.\d+\.\d+", release):
                 release = "?"
-            counts = dict(c.execute("SELECT kind,count(*) FROM delivery_log WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run')=? GROUP BY kind",(run,)))
-            delivered = max(int(data.get("published") or 0), counts.get("published",0))
-            held = counts.get("quarantined",0)
+            delivered = max(int(data.get("published") or 0), counts[run,"published"])
+            held = counts[run,"quarantined"]
             rows["runs"].append(f"{stamp(started)} · {release} · {_status(state, last_activity, now)} · "
                                 f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
-                                f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")
+                                f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage[run])}")
         shown = shown or _Shown(vault, meta["bind"][1])
         refs = {key: json.loads(raw).get("refs") or None for key, raw in c.execute("SELECT id,body FROM cards")}
 

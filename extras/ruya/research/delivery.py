@@ -83,7 +83,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                     continue
                 # Only sanitized, reviewed summaries. Never paste source text or feedback.
                 title=p['title']
-                if not re.fullmatch(r"[\w .,()'’+/-]{1,85}",title):title=''
+                if not re.fullmatch(r"[\w .,()'’+/#-]{1,85}",title):title=''
                 selected.append((ident,' · '.join(filter(None,[ident[:8],labels[p['kind']],title]))))
                 if len(selected)==3:break
             while selected:

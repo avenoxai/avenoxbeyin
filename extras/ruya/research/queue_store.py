@@ -3,6 +3,7 @@ import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
 from ruya_files import rename_file,write_file
+from repeat_review import phrase as _phrase
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
 OPEN=('ready','small','hold','offered')
@@ -109,7 +110,7 @@ def card(p,refs,docs,vault):
         # contain locally substituted names, so retain their verified coordinates.
         if not ref.get('doc_id') and ref['text'].strip() not in '\n'.join(lines[a-1:b]):
             raise ValueError('wrong evidence range')
-        evidence.add(digest(' '.join(ref['text'].casefold().split())))
+        evidence.add(digest(' '.join(ref['text'].casefold().replace('\u0307','').split())))
         proof.add((ident in p['counter_ids'],digest(' '.join(ref['text'].casefold().split()))))
         r=dict(path=path,start=a,end=b,source_hash=sha,role='Hedef' if ident==target else
                'Karşı örnek' if ident in p['counter_ids'] else 'Dayanak')
@@ -127,7 +128,7 @@ def card(p,refs,docs,vault):
     if len(evidence)<2:raise ValueError('duplicate evidence')
     target_text=clean(p['target'])
     item=dict(kind=kind,target=target_text,reason=clean(p['reason']),action=clean(p['action']),
-              title=re.sub(r"[^\w .,()'’+/-]",' ',target_text)[:85],refs=sources,
+              title=re.sub(r"(?<!\w)#|[^\w .,()'’+/#-]",' ',target_text)[:85],refs=sources,
               important=bool(p.get('important') or kind=='skill'),policy=_ruya3_policy(vault))
     if p.get('scope','').strip():item['scope']=clean(p['scope'])
     names=[Path(r['path']).stem.casefold() for r in sources]
@@ -146,10 +147,6 @@ def card(p,refs,docs,vault):
 # evidence validity, trial usage counters and source notes. Never send it to a model.
 RESOLUTIONS = {'reddet':'Ret', 'not':'Not alındı', 'test':'Yalnız deney',
                'kosullu':'Koşullu kullanım', 'kapsam':'Kapsam dışı'}
-
-def _phrase(value):
-    return ' '.join(re.findall(r'[^\W_]+',value.casefold().replace('\u0307','').replace('ı','i')))
-
 
 def _feedback(c, key, item, choice, note, *, origin, aliases=()):
     if choice not in RESOLUTIONS or not isinstance(note,str) or not re.fullmatch('[a-f0-9]{16}',key):
@@ -292,7 +289,7 @@ def display(c,vault,home):
             group=detail.get('group')
             label=(' · '+group) if group and re.fullmatch('[0-9a-f]{16}',group) else ''
             title=item.get('title','')
-            if re.fullmatch(r"[\w .,()'’+/-]{1,85}",title):
+            if re.fullmatch(r"[\w .,()'’+/#-]{1,85}",title):
                 try:label+=' · '+render(clean(title))
                 except ValueError:pass
             reviews.append('- '+k+label+' · '+_ruya3_labels()[reason])

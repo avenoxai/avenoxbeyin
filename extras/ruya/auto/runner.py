@@ -40,8 +40,10 @@ def refresh(now, encoder=None):
     weekly._directory(TRIAL,optional=True)
     TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
     import center
+    # The setup writes both dates, also for the report nobody chose.
+    first = {mode:day if config.permitted("astra",mode) else date.max for mode,day in FIRST.items()}
     return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
-                          now=now, first=FIRST, encoder=encoder, state=STATE,
+                          now=now, first=first, encoder=encoder, state=STATE,
                           permitted=lambda:config.permitted("center"))
 
 
@@ -91,6 +93,10 @@ def problem(exc):
     return dict(error=type(exc.__cause__ or ValueError()).__name__,mesaj=str(exc))
 
 
+class NoSources(RuntimeError):
+    unsent=True # an empty scan costs nothing, so notes that arrive later still get their report
+
+
 @contextmanager
 def lock(folder, tries=1):
     path = folder / "runner.lock"
@@ -119,8 +125,7 @@ def snapshot():
 
 
 def safe_line(text):
-    text = " ".join(str(text).split())
-    return re.sub(r"[\x60<>\[\]\\|~*_#]"," ",text)
+    return weekly_auto.MARKUP.sub(" "," ".join(str(text).split()))
 
 
 def summary_weekly(check, scope):
@@ -150,7 +155,8 @@ def knowledge_check(fact):
     # Only the local index is checked. An unmatched sentence is not proof of absence.
     path=VAULT/"knowledge/index.md"
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
-    text=weekly._topic(path.read_text("utf8"))
+    try: text=weekly._topic(path.read_text("utf8"))
+    except (OSError,UnicodeError): return None # the paid answer is worth more than this one check
     phrase=weekly._topic(fact)
     if phrase and f" {phrase} " in f" {text} ": return True
     return None
@@ -158,15 +164,16 @@ def knowledge_check(fact):
 
 def covered(end):
     """How many days of notes no weekly report has seen, and when the last one read the chat. Four weeks at most."""
-    days=None
+    days,first=None,7
     for back in range(7,29,7):
         try:
             last=load(PRIVATE/f"weekly-{end-timedelta(days=back)}"/"status.json")
+            first=min(back+7,28) # also the week of a first run that failed
             if last["status"]!="ok": continue
             days=days or back
             if last["counts"]["chat_status"]=="ok": return days,last["start"]
         except (ValueError,LookupError,TypeError): continue # no such report, or one nobody can read
-    return days or 7,None
+    return days or first,datetime.combine(end-timedelta(days=first),time(12),TZ).isoformat()
 
 
 def inputs(mode, end, now):
@@ -244,17 +251,17 @@ def run_review(mode,end,now,dest,*,probe=False):
         scope["guard"]=guard()
         return scope
     def ask(prompt,schema):
-        if not guard(): raise PermissionError("authorization changed")
         reader=modelio.Session(mode,None)
         reader.guard=guard
         reader.permitted=permitted
         try:
+            if not guard(): raise PermissionError("authorization changed")
             with reader:
                 result=reader.ask(prompt,schema)
                 elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
                 return result
         except Exception as exc:
-            exc.unsent=not elapsed and reader.thread is None # it never reached the model
+            exc.unsent=not elapsed and not reader.turn_started
             raise
     commit_packet=None
     if mode=="weekly":
@@ -263,7 +270,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                  or scope["messages_seen"]>scope["eligible_messages"])
         packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
         scope.update(checked["coverage"])
-        if not elapsed: raise RuntimeError("no weekly sources")
+        if not elapsed: raise NoSources("no weekly sources")
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
         summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
                      uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
@@ -289,7 +296,7 @@ def run_review(mode,end,now,dest,*,probe=False):
     else:
         info={}
         data=monthly_auto.build(notes,end.isoformat(),ask,diagnostics=info,knowledge_check=knowledge_check)
-        if not elapsed: raise RuntimeError("no monthly sources")
+        if not elapsed: raise NoSources("no monthly sources")
         scope.update(info)
         if PROJECT.is_dir():
             data["weeks"]=weekly.history(PROJECT,PRIVATE/"history",enabled=True)

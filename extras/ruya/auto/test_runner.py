@@ -40,6 +40,19 @@ class Flow(unittest.TestCase):
         # weekly, monthly and astra are allowed here; center is not.
         self.assertEqual(r.refresh(self.now), dict(status="disabled"))
 
+    def test_center_shows_only_the_reports_that_can_run(self):
+        import center
+        for grants, weekly, monthly in (
+            (("astra", "monthly"), "Plan yok", "2027-01-01 12.30"),
+            (("astra", "weekly"), "2026-12-27 12.00", "Plan yok"),
+            (("weekly", "monthly"), "Plan yok", "Plan yok"),
+        ):
+            with self.subTest(grants=grants), self.only("center", *grants), patch.object(center, "refresh") as refresh:
+                r.refresh(self.now)
+                first = refresh.call_args.kwargs["first"]
+                self.assertEqual(center._next(self.now, "weekly", first), weekly)
+                self.assertEqual(center._next(self.now, "monthly", first), monthly)
+
     def test_a_broken_status_file_is_named_beside_the_error_type(self):
         folder=self.dest/"weekly-2026-12-20"
         folder.mkdir()
@@ -89,9 +102,9 @@ class Flow(unittest.TestCase):
         project.mkdir()
         def ago(days):return (self.now-r.timedelta(days=days)).isoformat()
         (project/"demo.jsonl").write_text("".join(json.dumps(dict(type="user",timestamp=ago(days),message=dict(
-            content=f"{days} gün önce")))+"\n" for days in (15,13,6.5,2)),encoding="utf8")
+            content=f"{days} gün önce")))+"\n" for days in (29,27,15,13,6.5,2)),encoding="utf8")
         def report(days,status="ok",chat="ok"):
-            folder=self.dest/("weekly-"+ago(days)[:10])
+            folder=r.PRIVATE/("weekly-"+ago(days)[:10])
             folder.mkdir(exist_ok=True)
             (folder/"status.json").write_text(json.dumps(dict(status=status,start=ago(days),counts=dict(chat_status=chat))))
         with patch.object(r,"PROJECT",project),patch.object(r.ozet,"motor",return_value=None), \
@@ -101,6 +114,18 @@ class Flow(unittest.TestCase):
                 view=r.inputs("weekly",self.now.date(),self.now+r.timedelta(days=late))[2]
                 return notes.call_args.kwargs["days"],[float(m["text"].split()[0]) for m in view["messages"]]
             self.assertEqual(reach(),(7,[6.5,2]))  # the first report
+            self.assertEqual(reach(late=1),(7,[6.5,2]))
+            # There is no earlier successful scan to tell us how far back to look.
+            with patch.object(r,"PRIVATE",self.dest/"first"):
+                r.PRIVATE.mkdir()
+                report(7,"failed")
+                self.assertEqual(reach(),(14,[13,6.5,2]))
+                self.assertEqual(reach(late=1),(14,[13,6.5,2]))
+                report(7,chat="ValueError")
+                self.assertEqual(reach(),(7,[13,6.5,2]))
+                report(7,"failed")
+                report(28,"running")
+                self.assertEqual(reach(),(28,[27,15,13,6.5,2]))
             report(14)
             for status in (None,"failed","running"):
                 if status:report(7,status)
@@ -196,20 +221,59 @@ class Flow(unittest.TestCase):
         scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0))
         self.now=datetime(2027,1,1,12,30,tzinfo=r.TZ)
         blocked=RuntimeError("Canlı Codex kotası bilinmiyor")
-        def run(**session):
+        def run(guard=None,**session):
             with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},None,[],None,scope)), \
-                 patch.object(r.notes_auto,"guard",return_value=True),self.session({"monthly","astra"}), \
+                 patch.object(r.notes_auto,"guard",side_effect=guard,return_value=True),self.session({"monthly","astra"}), \
                  patch.multiple(r.modelio,**session):
                 result=r.execute("monthly","run",self.now)
                 return result["status"],result["attempt"]
         lost=MagicMock(side_effect=RuntimeError("Codex stopped or timed out"))
         for _ in range(3):
             self.assertEqual(run(remaining=MagicMock(side_effect=blocked)),("failed",0))
+        # A thread may be open even though turn/start was never sent.
+        for checks,quota in ((None, [50, None]), ([False], []), ([True, True, False], [50, 50])):
+            result = run(guard=checks, remaining=MagicMock(side_effect=quota))
+            self.assertEqual(self.sent, [])
+            self.assertEqual(result, ("failed", 0))
         self.assertEqual(run(_ask=lost),("failed",1))
         self.assertEqual(run(remaining=lambda:None),("failed",1))
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(lost.call_count,2)
+
+    def test_a_period_can_recover_after_two_empty_scans(self):
+        now = datetime(2027, 1, 3, 12, 30, tzinfo=r.TZ)
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        scope = dict(notes_scan=dict(eligible_passages=1, source_read_errors=0),
+                     chat_status="FileNotFoundError", messages_seen=0, eligible_messages=0)
+        note = dict(id="n1", date="2026-12-30", project="p1", text="Vana ölçümü tamamlandı.")
+        for mode in ("monthly", "weekly"):
+            notes = []
+            reader = MagicMock(stats=[dict(seconds=1)])
+            reader.ask.return_value = (dict(goals=[], events=[], patterns=[]) if mode=="monthly"
+                                       else dict(candidates=[], audit=[]))
+            sample = (notes, {"n1":{"path":"x.md"}}, view if mode=="weekly" else None, [], None, dict(scope))
+            with self.subTest(mode=mode), patch.object(r, "inputs", return_value=sample), \
+                 patch.object(r.notes_auto, "guard", return_value=True), patch.object(r.modelio, "Session", return_value=reader):
+                empty = [r.execute(mode, "run", now) for _ in range(2)]
+                reader.ask.assert_not_called()
+                notes.append(note)
+                later = r.execute(mode, "run", now)
+                self.assertEqual((later["status"], later["attempt"]), ("ok", 1))
+                self.assertEqual([item["attempt"] for item in empty], [0, 0])
+                reader.ask.assert_called_once()
+
+    def test_blocked_repair_still_counts_the_first_paid_turn(self):
+        notes = [dict(id="n1", date="2026-12-10", project="p1", text="İkinci sera için ölçüm tamamlandı.")]
+        view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        sample = (notes, {}, view, [], None, dict(chat_status="ok", messages_seen=0, eligible_messages=0))
+        # A malformed answer triggers a second request. Only that request fails its final quota check.
+        with patch.object(r, "inputs", return_value=sample), patch.object(r.notes_auto, "guard", return_value=True), \
+             self.session({"weekly", "astra"}), patch.object(r.modelio, "remaining", side_effect=[50, 50, 50, None]), \
+             patch.object(r.modelio, "_ask", return_value=({}, {}, "t")) as send:
+            result = r.execute("weekly", "run", self.now)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual((result["status"], result["attempt"]), ("failed", 1))
 
     def test_stop(self):
         (self.dest/"DUR").touch()
@@ -416,7 +480,7 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
             self.assertIs(r.load(self.dest/"packet.json")["automation"]["expanded_astra"],wide)
 
-    def example(self,mode,real=False,guarded=False,**coverage):
+    def example(self,mode,real=False,guarded=False,monthly_kind="progress",**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
         note2="Bahçenin ilk bölümünde vana denetimi tamamlandı."
@@ -433,7 +497,7 @@ class Flow(unittest.TestCase):
         def ask(prompt,schema):
             if monthly:
                 return dict(goals=[dict(id="aa",note="n2",target=note1)],
-                            events=[dict(goal="aa",note="n1",kind="progress",fact=note2,pattern="")],patterns=[])
+                            events=[dict(goal="aa",note="n1",kind=monthly_kind,fact=note2,pattern="")],patterns=[])
             return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                         reason="Tarihi kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
         session=nullcontext()
@@ -524,6 +588,22 @@ class Flow(unittest.TestCase):
         self.assertNotIn("Sohbet taraması", report)
 
 
+    def test_csharp_is_a_language_name_throughout_the_weekly_report(self):
+        import center
+        view = dict(batch="demo", project="notes", messages=[], accepted=[], pending=[], rejected=[])
+        notes = [dict(id="n1", date="2026-12-03", project="p1", text="C# örneklerini güncelle.")]
+        proposal = dict(kind="learning", topic="C# örnekleri", reason="C# 8 örnekleri eksik.",
+                        action="C#8 örneklerini gözden geçir.", source_ids=["n1"], confidence="high")
+        ask = MagicMock(return_value=dict(candidates=[proposal], audit=[]))
+        _, result = r.weekly_auto.build(view, notes, ask)
+        ask.assert_called_once()
+        report = r.summary_weekly(result, dict(result["coverage"], messages_seen=0))
+        self.assertIn("### C# örnekleri", report)
+        self.assertIn(proposal["action"], report)
+        with patch.object(r.ozet, "tam_suzgec", return_value=True):
+            self.assertEqual(center._label(proposal["topic"]), proposal["topic"])
+        self.assertIsNone(r.weekly_auto.MARKUP.search("Issue #42 kapanışı"))
+
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
         for hours,day in ((10,"20"),(-5,"19")):
@@ -531,6 +611,22 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
                 self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
 
+
+    def test_unreadable_knowledge_index_keeps_the_finished_monthly_review(self):
+        index = self.dest / "knowledge/index.md"
+        index.parent.mkdir()
+        index.write_bytes("Ölçüm verileri".encode("cp1254"))
+        with patch.object(r, "VAULT", self.dest):
+            counts = self.example("monthly", monthly_kind="lesson")
+        self.assertEqual((counts["goals"], counts["lessons"], counts["uncertain"]), (1, 0, 1))
+        self.assertIn("Öğrenimin arama kanıtı", (self.dest / "REPORT.md").read_text("utf8"))
+
+    def test_knowledge_index_removed_during_read_is_unknown(self):
+        index = self.dest / "knowledge/index.md"
+        index.parent.mkdir()
+        index.touch()
+        with patch.object(r, "VAULT", self.dest), patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertIsNone(r.knowledge_check("Ölçüleri ayrı yaz."))
 
     def test_knowledge_check_does_not_confirm_partial_words(self):
         index=self.dest/"knowledge/index.md"
