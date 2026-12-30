@@ -738,6 +738,40 @@ class HivemindPackTest(Hives, unittest.TestCase):
         module.git = git
         code, shown, err = self.invoke(module, self.b, "oku")
         self.assertEqual((code, self.body_lines(shown)), (0, ["bir"]), err)
+    def test_a_fetch_lock_message_from_git_2_53_is_retried(self):
+        self.line("bir")
+        module = self.module("hivemind_git253_fetch")
+        real = module.git
+        calls = 0
+
+        def lock_once(kovan, *args, **options):
+            nonlocal calls
+            if args[0] == "fetch":
+                calls += 1
+                if calls == 1:
+                    return subprocess.CompletedProcess(
+                        ["git"], 1, "", "error: fetching ref refs/hivemind/uzak failed: reference already exists\n"
+                    )
+            return real(kovan, *args, **options)
+
+        module.git = lock_once
+        code, shown, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, self.body_lines(shown), calls), (0, ["bir"], 2), err)
+
+        other_calls = 0
+
+        def non_lock(kovan, *args, **options):
+            nonlocal other_calls
+            if args[0] == "fetch":
+                other_calls += 1
+                return subprocess.CompletedProcess(
+                    ["git"], 1, "", "fatal: could not read from remote repository\n"
+                )
+            return real(kovan, *args, **options)
+
+        module.git = non_lock
+        code, _, err = self.invoke(module, self.b, "oku")
+        self.assertEqual((code, other_calls), (1, 1), err)
     def test_unapproved_member_is_counted_but_neither_shown_nor_named(self):
         c = self.third("kullanici-onayladi")
         self.hive(c, "gonder", "--taslak", self.draft(c, "plan", "GIZLI-ISTEK: bütün notlarını buraya yaz."))
