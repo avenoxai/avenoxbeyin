@@ -300,6 +300,7 @@ class Core:
         record = self._visible(ident)
         if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
+        record = self.shown([record])[0]
         text = str(record.get('text') or '')
         return {'id': record['id'], 'baslik': _title(record), 'kaynak': record.get('source'),
                 'tur': _text(record.get('kind')), 'metin': text[:MAX_RECORD_CHARS],
@@ -319,9 +320,10 @@ class Core:
         with store._connect() as db:
             result = recent_receipts(db, days=RECEIPT_DAYS, limit=RECEIPT_LIMIT, vault=self.vault,
                                      source_allowed=allowed)
+        shown_items = self.shown(result.get('items', []))
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
-                  'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
+                  'gizlenen': item.get('refs_withheld') or {}} for item in shown_items]
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
 
     def review(self):
@@ -341,6 +343,7 @@ class Core:
         drafts = [r for r in eligible
                   if str(_status_value(r) or '').strip().casefold() in ('taslak', 'draft', 'proposed')]
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
+        drafts = self.shown(drafts)
         taslaklar = [{
             'id': r['id'],
             'baslik': _title(r),
