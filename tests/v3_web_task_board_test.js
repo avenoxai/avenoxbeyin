@@ -23,7 +23,7 @@ class Element {
   append(...children) { this.children.push(...children); }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute() {}
-  addEventListener() {}
+  addEventListener(name, handler) { this[name] = handler; }
   all() { return [this, ...this.children.flatMap(child => (child.all ? child.all() : []))]; }
 }
 
@@ -33,7 +33,7 @@ const gorevler = {
   toplam: 8, kisaltildi: false, eski: 0,
   acik_sayilari: { toplam: 5, aktif: 1, engellenmis: 1 },
   gorevler: [
-    { id: 'a', baslik: 'Aktif', durum: 'active', acik: true },
+    { id: 'a', baslik: 'Aktif', durum: 'active', acik: true, proje: 'Atlas' },
     { id: 'b', baslik: 'Engelli', durum: 'blocked', acik: true },
     { id: 't', baslik: 'Yapilacak', durum: 'todo', acik: true },
     { id: 'n', baslik: 'Durumsuz', durum: '   ', acik: true },
@@ -119,6 +119,14 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 20));
     window.hashchange();
     await settle();
     assert.equal(left, expected);
+    if (!left) {
+      // A draft keeps the tab open. Filtering must not bring back the previous session's tasks.
+      const board = get('gorev-pano');
+      assert.equal(board.firstChild.textContent, 'Oturum yok');
+      get('proje-filtre').change();
+      assert.equal(board.firstChild.textContent, 'Oturum yok');
+      assert.equal(form.baslik.value, 'Kira');
+    }
     form.baslik.value = '';
   }
 })().catch(error => { console.error(error); process.exit(1); });

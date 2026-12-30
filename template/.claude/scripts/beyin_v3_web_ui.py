@@ -409,7 +409,10 @@ APP_JS = r"""
   }
   async function gorevler() {
     try { gorevVerisi = await api('/api/gorevler'); }
-    catch (error) { bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message })); return; }
+    catch (error) {
+      gorevVerisi = null;  // the project filter must not bring the old tasks back over the error
+      bosalt($('gorev-pano')).append(el('p', { class: 'bos', text: error.message })); return;
+    }
     const projeler = Array.from(new Set(gorevVerisi.gorevler.map(function (g) { return g.proje; }).filter(Boolean))).sort();
     const filtre = $('proje-filtre'); const onceki = filtre.value;
     bosalt(filtre).append(el('option', { value: '', text: 'Tüm projeler' }));
@@ -449,6 +452,8 @@ APP_JS = r"""
     event.preventDefault();
     const istek = ++sonAramaIstek;
     onizlemeler.delete('onizleme');
+    $('onizleme-baslik').textContent = 'Önizleme';
+    $('onizleme').textContent = '';
     const sorgu = $('arama-sorgu').value.trim();
     const liste = bosalt($('arama-sonuclari'));
     if (sorgu.length < 2) { liste.append(el('li', { class: 'bos', text: 'En az iki harf yaz.' })); return; }

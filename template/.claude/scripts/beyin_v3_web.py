@@ -135,9 +135,9 @@ _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 
 
 def _snippet(text, query, width=240):
-    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split()))
+    text = unicodedata.normalize('NFC', ' '.join(str(text or '').split())).replace('i\u0307', 'i')  # 'İ'.lower()
     folded = text.translate(_TURKISH_FOLD)
-    query = ' '.join(unicodedata.normalize('NFC', query).split())
+    query = ' '.join(unicodedata.normalize('NFC', query).split()).replace('i\u0307', 'i')
     words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
     match = None
     for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
@@ -297,7 +297,7 @@ class Core:
                               'ozet': _snippet(r.get('text'), query)} for r in found]}
 
     def record(self, ident):
-        record = self._visible(ident)
+        record = self.shown([self._visible(ident)])[0]
         if not record:
             raise WebError(404, 'Kayıt bulunamadı ya da bu görünümde gösterilmiyor')
         text = str(record.get('text') or '')
@@ -321,7 +321,7 @@ class Core:
                                      source_allowed=allowed)
         items = [{'zaman': item.get('created_at'), 'ozet': str(item.get('summary') or '')[:2000],
                   'ozet_gizli': bool(item.get('summary_withheld')), 'kaynaklar': list(item.get('refs') or [])[:20],
-                  'gizlenen': item.get('refs_withheld') or {}} for item in result.get('items', [])]
+                  'gizlenen': item.get('refs_withheld') or {}} for item in self.shown(result.get('items', []))]
         return {'makbuzlar': items, 'toplam': result.get('total', 0), 'gun': RECEIPT_DAYS}
 
     def review(self):
@@ -347,7 +347,7 @@ class Core:
             'kaynak': r.get('source'),
             'durum': _text(_status_value(r)),
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
-        } for r in drafts]
+        } for r in self.shown(drafts)]
         tasks = triage_res.get('tasks') or {}
         threads = triage_res.get('threads') or {}
         return {
