@@ -243,7 +243,7 @@ def _clean_link(value):
 
 def _read_registry(state, vault=None):
     try:
-        data = json.loads((Path(state) / REGISTRY).read_text(encoding='utf-8'))
+        data = json.loads((Path(state) / REGISTRY).read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return [], None
     except (OSError, ValueError):
@@ -329,7 +329,7 @@ def _locked(state):
 
 def _stored_vault(state, name):
     try:
-        value = json.loads((Path(state) / name).read_text(encoding='utf-8')).get('vault')
+        value = json.loads((Path(state) / name).read_text(encoding='utf-8-sig')).get('vault')
     except (OSError, ValueError, AttributeError):
         return None
     return value if isinstance(value, str) else None
@@ -890,7 +890,7 @@ def skill_text(vault):
 def _read_record(state):
     path = Path(state) / RECORD
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:

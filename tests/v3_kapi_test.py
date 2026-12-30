@@ -1357,6 +1357,26 @@ class BridgeKapiTest(InstalledBase):
         self.assertIn(str(copy / 'beyin.py'), kapi.skill_path('claude').read_text(encoding='utf-8'))
         self.assertIn(str(copy), decoded(bridge.global_hook_path('claude')))
 
+    def test_utf8_bom_in_kapi_json_and_kapi_kur_preserves_reads_and_owner_guard(self):
+        BOM = b'\xef\xbb\xbf'
+        self.kur('claude')
+        copy = self.root / 'Kopya BOM Kasa'
+        shutil.copytree(self.vault, copy, symlinks=True)
+        record_file = self.state / kapi.RECORD
+        record_file.write_bytes(BOM + record_file.read_bytes())
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.owner_guard(copy, self.state)
+        self.assertEqual(caught.exception.code, 'other_vault')
+        self.assertEqual(kapi._read_record(self.state)['hooks'].keys(), {'claude'})
+        self.assertEqual(kapi.status(self.vault, self.state)['status'], 'ok')
+        self.link(self.app)
+        registry_file = self.state / kapi.REGISTRY
+        registry_file.write_bytes(BOM + registry_file.read_bytes())
+        self.assertTrue(kapi.read_links(self.state, self.vault))
+        with self.assertRaises(kapi.KapiError) as caught:
+            kapi.owner_guard(copy, self.state)
+        self.assertEqual(caught.exception.code, 'other_vault')
+
     def test_a_moved_state_folder_does_not_make_the_bridge_another_vaults(self):
         self.kur('claude', 'opencode')
         self.link(self.app)
