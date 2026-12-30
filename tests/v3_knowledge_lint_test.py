@@ -834,6 +834,19 @@ class RegularFileTest(LintVault):
             self.assertEqual(report['scanned_files_count'], 2)
             self.assertEqual({item['target'] for item in report['broken_links']}, {'yok-bir', 'yok-iki'})
 
+    def test_frontmatter_comments_and_fences_do_not_affect_headings_or_links(self):
+        report = self.lint({
+            'target.md': '---\ntitle: T\n# YAML yorumu\n---\n# Gerçek Başlık\n',
+            'ref.md': '[[target#YAML yorumu]]\n[x](target.md#yaml-yorumu)\n',
+            'src.md': '---\ntitle: Test\nnote: |\n  ```\n---\n[[yok-link]]\n',
+        })
+        broken = {(item['source'], item['line'], item['target']) for item in report['broken_links']}
+        self.assertEqual(broken, {
+            ('ref.md', 1, 'target'),
+            ('ref.md', 2, 'target.md'),
+            ('src.md', 6, 'yok-link'),
+        })
+
 
 class InstalledTest(LintVault):
     def setUp(self):

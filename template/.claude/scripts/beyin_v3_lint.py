@@ -83,10 +83,21 @@ def _blank_inline_code(line):
     return "".join(parts) + line[kept:]
 
 
-def _lines_outside_code(text, *, blank_inline_code=True):
+def _frontmatter_end(lines):
+    """Index of the first body line after a closed `--- ... ---` header, or 0 without one."""
+    if lines and lines[0].lstrip("\ufeff").strip() == "---":
+        for end in range(1, len(lines)):
+            if lines[end].strip() == "---":
+                return end + 1
+    return 0
+
+
+def _lines_outside_code(text, *, blank_inline_code=True, skip_frontmatter=False):
     """Number only CR and LF line breaks, keeping editor line numbers across pasted text."""
     from beyin_v3_passage import visible_lines
-    for line_idx, line in enumerate(visible_lines(LINE_END_PATTERN.split(text)), 1):
+    lines = LINE_END_PATTERN.split(text)
+    start = _frontmatter_end(lines) if skip_frontmatter else 0
+    for line_idx, line in enumerate(visible_lines(lines[start:]), start + 1):
         if line is None:
             continue
         line = line.replace("\0", " ")
@@ -96,7 +107,7 @@ def _lines_outside_code(text, *, blank_inline_code=True):
 def _heading_rows(text):
     """(level, title without comments, title as written) of each ATX heading outside code and comments."""
     raw = LINE_END_PATTERN.split(text)
-    for line_idx, line in _lines_outside_code(text, blank_inline_code=False):
+    for line_idx, line in _lines_outside_code(text, blank_inline_code=False, skip_frontmatter=True):
         # Match the raw line: a masked `a` span must not pass for heading indentation.
         match = HEADING_PATTERN.fullmatch(line)
         if match:
@@ -130,13 +141,14 @@ def _heading_paths(text):
 
 
 def _block_ids(text):
-    return {match[1].lower() for _, line in _lines_outside_code(text) for match in BLOCK_ID_PATTERN.finditer(line)}
+    return {match[1].lower() for _, line in _lines_outside_code(text, skip_frontmatter=True)
+            for match in BLOCK_ID_PATTERN.finditer(line)}
 
 
 def _heading_anchors(text):
     """Number duplicate Markdown slugs before adding plain-i aliases. Wikilinks use literal headings."""
     anchors, next_suffix = set(), {}
-    for _, line in _lines_outside_code(text, blank_inline_code=False):
+    for _, line in _lines_outside_code(text, blank_inline_code=False, skip_frontmatter=True):
         match = HEADING_PATTERN.fullmatch(line)
         if not match:
             continue
@@ -183,7 +195,7 @@ def _extract(text, *, wiki=True, markdown=True):
     markdown = markdown and isinstance(text, str) and "](" in text
     if not wiki and not markdown:
         return wikilinks, markdown_links
-    for line_idx, shown in _lines_outside_code(text, blank_inline_code=False):
+    for line_idx, shown in _lines_outside_code(text, blank_inline_code=False, skip_frontmatter=True):
         line = _blank_inline_code(shown)
         for match in WIKILINK_PATTERN.finditer(line) if wiki else ():
             # Find the link and alias outside code, then recover code in the destination at the same offsets.
