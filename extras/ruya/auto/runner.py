@@ -153,11 +153,9 @@ def summary_weekly(check, scope):
 def knowledge_check(fact):
     # Only the local index is checked. An unmatched sentence is not proof of absence.
     path=VAULT/"knowledge/index.md"
-    try:
-        if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
-        text=weekly._topic(path.read_text("utf8"))
-    except (OSError, UnicodeError):
-        return None
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
+    try: text=weekly._topic(path.read_text("utf8"))
+    except (OSError,UnicodeError): return None # the paid answer is worth more than this one check
     phrase=weekly._topic(fact)
     if phrase and f" {phrase} " in f" {text} ": return True
     return None
