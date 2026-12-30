@@ -84,6 +84,14 @@ class HomepageTest(Applications):
         self.assertEqual((warning['source'], warning['field']), ('notes/aksam.md', 'facts.gorusme'))
         self.assert_replay()
 
+    def test_a_deleted_note_does_not_block_an_edit_of_another_notes_fact(self):
+        (self.vault / 'notes/aksam.md').unlink()
+        before, _, after = self.home.read_text(encoding='utf-8').rpartition('-->12 Kasım<!--')
+        self.home.write_text(before + '-->15 Kasım<!--' + after, encoding='utf-8')
+        report = self.cli('sync')['workspace_homepages']
+        self.assertEqual(self.values('gunduz')['gorusme'], '15 Kasım')
+        self.assertEqual({warning['source'] for warning in report['warnings']}, {'notes/aksam.md'})
+
     def test_independent_edits_merge_with_personal_text(self):
         path = self.state / 'homepage-selections.json'
         path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())

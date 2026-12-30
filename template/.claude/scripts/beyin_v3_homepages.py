@@ -599,15 +599,15 @@ def reconcile(engine, *, on_write=None):
                 cell_of = {}
                 field, source = binding['field'], binding['source']
                 cell_of = dict(source=source, field=field)
-                if source not in indexed or source == page:
-                    raise ValueError('selected source must be a separate indexed human note')
-                current = live_note(source)
-                metadata, body = parse(current['content'])
-                _check_source(home, metadata, body, page, source, binding['record_id'], superseded, scopes, ValueError)
                 try:
+                    if source not in indexed or source == page:
+                        raise ValueError('selected source must be a separate indexed human note')
+                    current = live_note(source)
+                    metadata, body = parse(current['content'])
+                    _check_source(home, metadata, body, page, source, binding['record_id'], superseded, scopes, ValueError)
                     value = _fact(metadata, field)
-                except ValueError as exc:
-                    # A removed fact should not block the remaining, independently bound fields.
+                except (ValueError, OSError, NoteConflict) as exc:
+                    # A removed fact or a note that is gone must not hold back the page's other facts.
                     result['warnings'].append(dict(homepage=page, **cell_of, reason=str(exc)))
                     continue
                 base = binding['base']
