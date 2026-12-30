@@ -184,6 +184,38 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertEqual([self.ask_depot('two', p) for p in (both, both, address, hours)],
                          [(True, True), (False, False), (False, False), (False, False)])
 
+    def test_long_heading_path_does_not_collide_different_passages_in_window_hash(self):
+        self.dedupe('on')
+        heading = (
+            '# Quartz Observatory Infrastructure Migration And Operational Architecture Handbook\n\n'
+            '## Production Rollback Procedures Emergency Escalation Matrix And Recovery Checklist\n\n'
+        )
+        opening = 'Observatory handbook covers seasonal maintenance schedules across all stations. ' * 16 + '\n\n'
+        alpha = 'Alpha beacon uses the amber switch for dawn calibration. ' * 24 + '\n\n'
+        omega = 'Omega turbine uses the cobalt lever for midnight shutdown. ' * 24 + '\n'
+        self.save(heading + opening + alpha + omega)
+        store = runtime.MemoryStore(self.state, self.vault)
+        self.addCleanup(store.close)
+
+        ctx1 = store.retrieve('alpha beacon amber switch', strict=True, budget_chars=1800)
+        _, del1 = runtime.render_context(ctx1, 1800)
+        self.assertEqual(len(del1['records']), 1)
+        self.assertIn('amber switch', del1['records'][0]['text'])
+        self.assertNotIn('cobalt lever', del1['records'][0]['text'])
+        dedupe.record_delivered(self.state, 'claude', 's-long', del1['records'], passages=dedupe.passages_of(ctx1))
+
+        ctx2 = store.retrieve('omega turbine cobalt lever', strict=True, budget_chars=1800)
+        kept2, dups2 = dedupe.drop_delivered(self.state, 'claude', 's-long', ctx2)
+        self.assertEqual(dups2, [])
+        self.assertEqual(len(kept2['records']), 1)
+        self.assertIn('cobalt lever', kept2['records'][0]['text'])
+
+        _, del2 = runtime.render_context(kept2, 1800)
+        dedupe.record_delivered(self.state, 'claude', 's-long', del2['records'], passages=dedupe.passages_of(kept2))
+        ctx3 = store.retrieve('omega turbine cobalt lever', strict=True, budget_chars=1800)
+        kept3, dups3 = dedupe.drop_delivered(self.state, 'claude', 's-long', ctx3)
+        self.assertEqual((len(kept3['records']), len(dups3)), (0, 1))
+
     def test_the_other_section_comes_when_the_budget_holds_only_the_given_one(self):
         self.dedupe('on')
         filler = 'The rest of this section lists older entries one after another. ' * 11
