@@ -445,6 +445,14 @@ class PrivacyTest(MocVault):
         self.assertNotIn('LaterCanary', text)
         self.assertNotIn('sonra', text)
 
+    def test_generate_moc_rejects_sensitive_and_archive_folders(self):
+        for folder in ('Kasa', 'Secrets', 'Arşiv'):
+            with self.subTest(folder=folder):
+                self.write({f'{folder}/not.md': '# Gizli\n'})
+                with self.assertRaisesRegex(ValueError, 'private or archive'):
+                    linter.generate_moc(self.vault, folder)
+                self.assertFalse((self.vault / folder / 'MOC.md').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
