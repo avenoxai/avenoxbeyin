@@ -108,12 +108,12 @@ def rule_signature(vault):
 def _remote_control(payload):
     """True when a person types through Claude Code's Remote Control (phone or claude.ai). Its environment
     reads like `claude -p` (`sdk-cli`, attended=0) and an inner `claude -p` inherits the rest; the entrypoint
-    on the transcript's newest rows tells them apart. `claude remote-control` as a server hands its hooks a
-    second log, <session>/remote-control/<session>.jsonl, whose rows say `sdk-cli` too: there the place, or
-    the newest prompt a client app sent, names the person. No message is kept."""
+    on the transcript's newest rows tells them apart. No message is kept."""
     path = payload.get('transcript_path')
     if not isinstance(path, str) or not path.endswith('.jsonl') or path.startswith(('\\\\', '//')):
         return False
+    if Path(path).parts[-3:-1] == (Path(path).stem, 'remote-control'):
+        return True  # `claude remote-control` as a server: the rows of this second log say `sdk-cli` too
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return False
@@ -123,24 +123,13 @@ def _remote_control(payload):
             tail = handle.read(TRANSCRIPT_TAIL)
     except (OSError, ValueError):
         return False
-    if Path(path).parts[-3:-1] == (Path(path).stem, 'remote-control'):
-        return True
-    entry = None
     for line in reversed((tail.partition(b'\n')[2] if start else tail).splitlines()):
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(row, dict):
-            continue
-        if entry is None and isinstance(row.get('entrypoint'), str):
-            entry = row['entrypoint']
-            if entry != 'sdk-cli':
-                return entry == 'remote-control'
-        origin = row.get('origin') if isinstance(row.get('origin'), dict) else {}
-        if row.get('type') == 'user' and row.get('promptSource') and origin.get('kind') not in ('task-notification', 'peer'):
-            # `claude -p` leaves both fields empty, also when it resumes a session a person typed in.
-            return origin.get('kind') == 'human' and bool(row.get('clientPlatform'))
+        if isinstance(row, dict) and isinstance(row.get('entrypoint'), str):
+            return row['entrypoint'] == 'remote-control'
     return False
 
 

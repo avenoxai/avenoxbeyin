@@ -185,23 +185,14 @@ class CorrectionCueTest(unittest.TestCase):
                   'CLAUDE_CODE_ENVIRONMENT_KIND': 'bridge'}
         def row(kind='assistant', **fields):
             return json.dumps({'type': kind, 'entrypoint': 'sdk-cli', 'message': {'content': 'tamam'}, **fields}) + '\n'
-        phone = row('user', promptSource='sdk', origin={'kind': 'human'}, clientPlatform='android')
         printed = row('user', promptSource='sdk')
-        task = row('user', promptSource='system', origin={'kind': 'task-notification'})
         cases = (('server log', '{0}/remote-control/{0}.jsonl', row(), True),
                  ('server log, half-written', '{0}/remote-control/{0}.jsonl', row() + '{"entry', True),
                  ('server log, no entrypoint', '{0}/remote-control/{0}.jsonl', '{"type":"mode"}\n', True),
                  ('another log in that folder', '{0}/remote-control/other.jsonl', row(), False),
                  ('project folder of that name', 'remote-control/{0}.jsonl', row(), False),
                  ('sub-agent of the session', '{0}/subagents/{0}.jsonl', row(), False),
-                 ('client app', '{0}.jsonl', phone + row(), True),
-                 ('client app, then a finished task', '{0}.jsonl', phone + row() + task + row(), True),
-                 ('claude -p inside', '{0}.jsonl', printed + row(), False),
-                 ('claude -p with a finished task', '{0}.jsonl', printed + row() + task + row(), False),
-                 ('resumed by claude -p', '{0}.jsonl', phone + row() + printed + row(), False),
-                 ('background agent', '{0}.jsonl', row('user', promptSource='typed', origin={'kind': 'human'}), False),
-                 ('quoted in a message', '{0}.jsonl', printed + row(message={'content': phone}), False),
-                 ('odd origin', '{0}.jsonl', row('user', promptSource='sdk', origin='human', clientPlatform='ios'), False))
+                 ('claude -p inside', '{0}.jsonl', printed + row(), False))
         for index, (label, name, text, counted) in enumerate(cases):
             with self.subTest(label):
                 session = f'session-s{index}'
