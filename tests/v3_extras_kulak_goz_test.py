@@ -160,6 +160,26 @@ class StreamAndFindingsTest(Base):
                 self.assertEqual([tool["parametre"] for tool in tools], [{"CommandLine": text}])
                 self.assertEqual(result, {"status": "SUCCESS", "response": text})
 
+    def test_a_summary_given_as_a_list_is_readable(self):
+        for summary, expected in ((["Sert kesme", " Büyük yazı "], "- Sert kesme\n- Büyük yazı"), ("tek", "tek"),
+                                  ([], ""), (None, "")):
+            with self.subTest(summary=summary):
+                self.assertEqual(kg.bulgulari_cikar({"yanit": answer(summary=summary)}, self.FIRST, True), ([], expected))
+
+    def report(self, *slices):
+        return kg.bulgular_md({"kaynak": "a.mp4", "istek": "i", "model": "m", "olusturma": "t", "bulgular": [],
+                               "dilimler": [{"no": n, "aralik": "0:00-1:00", **s} for n, s in enumerate(slices, 1)]})
+
+    def test_a_long_summary_stays_in_its_own_item(self):
+        text = self.report({"durum": "tamam", "ozet": "Kurallar:\n\n- hızlı kesme\n# büyük yazı"},
+                           {"durum": "tamam", "ozet": "son"})
+        self.assertIn("- Dilim 1 (0:00-1:00): Kurallar:\n\n  - hızlı kesme\n  # büyük yazı\n- Dilim 2 (0:00-1:00): son\n", text)
+
+    def test_a_fenced_answer_does_not_end_its_own_block(self):
+        raw = "```json\n{\"findings\": [\n```"
+        text = self.report({"durum": "cevap_okunamadi", "ham_yanit": raw}, {"durum": "cevap_okunamadi", "ham_yanit": "düz"})
+        self.assertIn(f"### Dilim 1\n\n````text\n{raw}\n````\n\n### Dilim 2\n\n```text\ndüz\n```\n", text)
+
     def test_absolute_time_conversion(self):
         self.assertEqual(kg.mutlak_zaman(12, 225, 465, True), (237, "dilim_ici_cevrildi"))
         self.assertEqual(kg.mutlak_zaman(900, 225, 465, True), (900, "saat_aralik_disi"))
