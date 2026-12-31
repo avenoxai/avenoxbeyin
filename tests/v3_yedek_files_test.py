@@ -82,6 +82,28 @@ class BackupFilesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             files.read(self.vault, 'example.md', old)
 
+    def test_windows_open_and_path_have_distinct_clocks_but_detect_changes_within_each(self):
+        name = 'örnek.md'
+        self.put(name)
+        expected = self.scan()[name]
+        dev, ino, size, modified, created = expected
+        opened = SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0, st_nlink=1,
+                                 st_dev=dev, st_ino=ino, st_size=size,
+                                 st_mtime_ns=modified, st_ctime_ns=created + 1)
+        with patch.object(files, '_WINDOWS', True, create=True):
+            with patch.object(os, 'fstat', return_value=opened):
+                self.assertEqual(files.read(self.vault, name, expected), b'example')
+            for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'):
+                changed = SimpleNamespace(**vars(opened))
+                setattr(changed, field, getattr(changed, field) + 1)
+                with self.subTest(field=field), patch.object(os, 'fstat', side_effect=[opened, changed]):
+                    with self.assertRaises(ValueError):
+                        files.read(self.vault, name, expected)
+                if field != 'st_ctime_ns':
+                    with self.subTest(field=field), patch.object(os, 'fstat', return_value=changed):
+                        with self.assertRaises(ValueError):
+                            files.read(self.vault, name, expected)
+
     def test_reparse_points_are_never_files(self):
         info = SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
         with self.assertRaises(ValueError):

@@ -14,6 +14,7 @@ except ImportError:
 from beyin_v3_notes import MAX_SOURCE_BYTES, validate_source_name
 from beyin_v3_source_paths import EXCLUDED_FILES
 
+_WINDOWS = os.name == 'nt'
 MAX_BYTES = 48 << 20
 EXTENSIONS = ('.md', '.markdown', '.txt', '.csv', '.pdf', '.docx', '.xlsx', '.pptx',
               '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.avif',
@@ -142,10 +143,15 @@ def read(vault: Path, name: str, fingerprint: tuple) -> bytes:
         flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
                  | getattr(os, 'O_NONBLOCK', 0))
         with os.fdopen(os.open(path, flags), 'rb') as source:
-            if _fingerprint(os.fstat(source.fileno())) != fingerprint:
+            # On Windows CPython can report creation time in lstat's ctime
+            # and change time in fstat's. Compare each clock only with itself.
+            opened = _fingerprint(os.fstat(source.fileno()))
+            if opened != fingerprint and not (_WINDOWS and opened[:4] == fingerprint[:4]):
                 raise ValueError(_CHANGED)
             data = source.read(fingerprint[2] + 1)
-            if len(data) != fingerprint[2] or _fingerprint(os.fstat(source.fileno())) != fingerprint:
+            if len(data) != fingerprint[2] or _fingerprint(os.fstat(source.fileno())) != opened:
+                raise ValueError(_CHANGED)
+            if _WINDOWS and _fingerprint(path.lstat()) != fingerprint:
                 raise ValueError(_CHANGED)
             return data
     except OSError:
