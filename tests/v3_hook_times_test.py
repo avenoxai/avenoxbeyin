@@ -11,8 +11,8 @@ import unittest
 from contextlib import closing
 from unittest.mock import Mock, patch
 
-from v3_in_process import beyin_here
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_in_process import beyin_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, snapshot
 
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -98,7 +98,7 @@ class HookTimesTest(unittest.TestCase):
         base = ['--vault', self.vault, '--state', state, '--harness', 'claude']
         for args, payload in (([], {'hook_event_name': 'SessionEnd', 'session_id': 'one', 'event_id': 'end',
                                     'cwd': str(self.vault)}), (['--drain-queue'], None)):
-            self.assertEqual(run_python(hook, [*base, *args], self.vault, env, payload).returncode, 0)
+            self.assertEqual(run_here(hook, [*base, *args], self.vault, env, payload).returncode, 0)
 
         report = json.loads(doctor('--json'))
         found = report['claude_hook_times']
