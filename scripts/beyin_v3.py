@@ -2387,7 +2387,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
             flag("--hermes-reset-platforms", "Reset Hermes platform overrides to defaults"),
             epilog=_preferences_env_epilog(), formatter_class=argparse.RawDescriptionHelpFormatter)
     command("companion-compact", "Move older Last-Session/Threads entries verbatim into a private archive; deletes nothing",
-            flag("--dry-run", "Report what would move without writing"))
+            flag("--dry-run", "Report what would move without writing"),
+            flag("--repair-links", "Only respace old archive delta records that Obsidian shows as links; every month"))
     command("state-compact", "Drop event snapshots past retention and stale temp files "
             "from local state, then VACUUM the index; in the vault it removes only leftover staging "
             "copies of interrupted writes, never a note",
@@ -3709,7 +3710,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                      shared_unscoped=args.shared_unscoped)
         elif args.command == "companion-compact":
             import beyin_v3_compact
-            result = beyin_v3_compact.compact(vault, state, dry_run=args.dry_run)
+            result = beyin_v3_compact.compact(vault, state, dry_run=args.dry_run, repair_links=args.repair_links)
             if any(entry['status'] == 'compacted' for entry in result['files'].values()):
                 # Index the shorter sources and the private archive before anyone reads them.
                 result['sync'] = {'status': load_sync()(vault, state).sync().get('status')}

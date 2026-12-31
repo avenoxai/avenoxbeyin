@@ -465,6 +465,34 @@ class DeltaTest(Base):
         damaged = new.replace('"parts": [ ', '"parts": [\t', 1)
         self.assertNotIn(compact._hash(changed), compact._records(full + damaged, SOURCE)[1])
 
+    def test_repair_links_respaces_older_delta_lines_in_every_month(self):
+        base = 'Common first line.\n' * 80 + 'Old line.\n'
+        changed = 'Common first line.\n' * 80 + 'New line.\n'
+        delta = json.dumps(dict(base=compact._hash(base), parts=compact._delta_parts(base, changed)))
+        self.assertIn('"parts": [[', delta)
+        old = compact._record('delta', SOURCE, compact._hash(changed), delta, '\n')
+        # A full backup that quotes an old record must keep its bytes.
+        quoting = compact._record('full', SOURCE, compact._hash(old), old, '\n')
+        for month, newline in (('2026-08', '\n'), ('2026-10', '\r\n')):
+            content = compact._record('full', SOURCE, compact._hash(base), base, '\n') + old + quoting
+            self.write(self.archive(month=month), content.replace('\n', newline))
+        self.write(self.threads, '# Threads\n')
+        self.limits(3000)
+        before = {month: self.archive(month=month).read_bytes() for month in ('2026-08', '2026-10')}
+
+        self.assertEqual(self.run_compact()['status'], 'within_limit')  # a normal run never touches them
+        self.assertEqual(self.run_compact(repair_links=True, dry_run=True)['relinked_records'], 2)
+        self.assertEqual(before, {month: self.archive(month=month).read_bytes() for month in before})
+        self.assertEqual(self.run_compact(repair_links=True)['relinked_records'], 2)
+
+        for month, newline in (('2026-08', '\n'), ('2026-10', '\r\n')):
+            content = self.archive(month=month).read_bytes().decode('utf-8')
+            self.assertEqual(content.count('"parts": [['), 1)  # only the quoted one
+            self.assertIn(quoting.replace('\n', newline), content)
+            versions = compact._records(content, SOURCE)[1]
+            self.assertEqual(versions[compact._hash(changed)], changed)
+        self.assertEqual(self.run_compact(repair_links=True)['relinked_records'], 0)
+
     def test_bad_delta_ranges_hash_and_metadata_never_suppress_backup(self):
         self.backup(OVERSIZED)
         for number, parts in enumerate(([[0, len(OVERSIZED) + 1]], [[True, 1]], [OVERSIZED + 'wrong'])):
