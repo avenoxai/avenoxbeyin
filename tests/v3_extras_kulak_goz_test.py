@@ -219,6 +219,17 @@ class StreamAndFindingsTest(Base):
             with self.subTest(value=value):
                 self.assertEqual(kg.guven_oku(value), expected)
 
+    def test_a_finding_over_the_slice_edge_keeps_its_later_end(self):
+        first, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end="4:00", note="n"))}, self.FIRST, True)
+        for end, expected in (("5:10", "5:10"), ("3:55", "4:00"), (None, "4:00")):
+            with self.subTest(end=end):
+                second, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end=end, note="n"))}, self.SECOND, True)
+                (merged,) = kg.birlestir(first + second)
+                self.assertEqual((merged["dilim"], merged["bitis_an"]), ([1, 2], expected))
+        del first[0]["bitis_an"]
+        second, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end="5:10", note="n"))}, self.SECOND, True)
+        self.assertEqual(kg.birlestir(first + second)[0]["bitis_an"], "5:10")
+
 def fake_agy_factory(responses, calls):
     """Stand-in for kulak_goz.agy_cagir: writes stream-json like the real CLI."""
     def fake(command, cwd, log, err, timeout):

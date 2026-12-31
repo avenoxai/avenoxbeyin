@@ -1300,6 +1300,9 @@ def birlestir(bulgular, pay=3.0):
         es["dilim"] = sorted(set(es["dilim"]) | set(b["dilim"]))
         if b.get("ihlal"):
             es["ihlal"] = True
+        # İlk dilim olayın yalnız başını duyar ve bitişi kendi sonunda sanır; sonraki dilim gerçek bitişi verir.
+        if (zaman_oku(b.get("bitis_an")) or 0) > (zaman_oku(es.get("bitis_an")) or 0):
+            es["bitis_an"] = b["bitis_an"]
         if GUVEN_SIRA[b["guven"]] > GUVEN_SIRA[es["guven"]]:
             es["guven"] = b["guven"]
         farkli = (bool(b.get("alinti") and es.get("alinti") and b["alinti"] != es["alinti"])
