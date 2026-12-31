@@ -91,6 +91,25 @@ class KontrolTest(Base):
         self.assertIn("satır 1", rapor[0]["ayrinti"])
         self.assertEqual([call.args[0] for call in read.call_args_list].count(target), 1)
 
+    def recorder(self, project, system="Linux", **env):
+        """What the check says about Playwright's ffmpeg, with an empty home folder."""
+        kontrol, report = load_module("threejs_kontrol_ffmpeg", PACK / "arac/kontrol.py"), []
+        clean = {k: v for k, v in os.environ.items() if k not in ("PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME")}
+        with patch.dict(os.environ, {**clean, **env}, clear=True), patch.object(kontrol.platform, "system", return_value=system), \
+                patch.object(kontrol.Path, "home", return_value=self.tmp / "ev"):
+            kontrol.ffmpeg_bak(report, project)
+        return report[0]["durum"]
+
+    def test_ffmpeg_in_the_cache_folder_of_the_user(self):
+        cache = self.tmp / "onbellek"
+        self.assertEqual(self.recorder(self.tmp, XDG_CACHE_HOME=str(cache)), "yok")
+        (cache / "ms-playwright/ffmpeg-1011").mkdir(parents=True)
+        self.assertEqual(self.recorder(self.tmp, XDG_CACHE_HOME=str(cache)), "tamam")
+        self.assertEqual(self.recorder(self.tmp, XDG_CACHE_HOME=""), "yok")
+        self.assertEqual(self.recorder(self.tmp, "Darwin", XDG_CACHE_HOME=str(cache)), "yok")  # Playwright reads it on Linux only
+        (self.tmp / "ev/.cache/ms-playwright/ffmpeg-1011").mkdir(parents=True)
+        self.assertEqual(self.recorder(self.tmp), "tamam")
+
     def test_copy_above_the_project_is_not_installed(self):
         project, above = self.tmp / "kullanici/sahne", self.tmp / "node_modules"
         project.mkdir(parents=True)
