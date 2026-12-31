@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import as_text, run_here
 from v3_package_helpers import inherited_env, patient_install, without_hook_client, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,13 +193,14 @@ class OMPHarnessTest(unittest.TestCase):
         self.cli('sync')  # like a real vault: sources indexed before the first client turn
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], input=stdin,
-                              capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
+        payload = json.loads(stdin) if stdin is not None else None
+        return as_text(run_here(self.vault / 'beyin.py', args, self.vault, os.environ.copy(), payload=payload))
 
     def hook(self, harness, payload, *extra):
-        return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), '--harness', harness, *extra],
-                              input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8')
+        return as_text(run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                                ['--vault', str(self.vault), '--state', str(self.state),
+                                 '--harness', harness, *extra],
+                                self.vault, os.environ.copy(), payload=payload))
 
     def drive(self, cwd=None):
         patient_install(self.vault)

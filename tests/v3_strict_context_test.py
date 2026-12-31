@@ -6,6 +6,7 @@ import tempfile
 import unicodedata
 import unittest
 
+from v3_in_process import run_here
 from v3_package_helpers import isolated_env, patient_hook, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +205,7 @@ class StrictHookTest(unittest.TestCase):
         def invoke(prompt):
             payload = dict(hook_event_name='UserPromptSubmit', session_id='strict-session',
                            event_id='strict-' + prompt[:8], cwd=str(vault), prompt=prompt)
-            result = run_python(hook, ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env, payload)
+            result = run_here(hook, ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env, payload)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 

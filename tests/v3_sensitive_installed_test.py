@@ -10,7 +10,7 @@ import unicodedata
 import zipfile
 
 from v3_package_helpers import build_package, inherited_env, run_python, snapshot
-from v3_in_process import beyin_here, fresh_runtime
+from v3_in_process import beyin_here, fresh_runtime, run_here
 
 
 class InstalledSensitiveTest(unittest.TestCase):
@@ -24,8 +24,8 @@ class InstalledSensitiveTest(unittest.TestCase):
         extracted = self.root / 'package'
         with zipfile.ZipFile(package) as archive:
             archive.extractall(extracted)
-        result = run_python(extracted / 'scripts/install_v3.py',
-                            ['--vault', self.vault, '--state', self.state], self.vault, self.env)
+        result = run_here(extracted / 'scripts/install_v3.py',
+                          ['--vault', self.vault, '--state', self.state], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.sources = ['notes/safe.md', '🔐 Kasa/hidden.md', '410-ŞİFRELER/hidden.md',
                         'MÜŞTERİLER/hidden.md', 'notes/Özel/hidden.md',
@@ -63,7 +63,7 @@ class InstalledSensitiveTest(unittest.TestCase):
         self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
         self.assertLessEqual(set(self.sources), self.indexed())
         payload = dict(source='notes/Özel/new.md', text='Quartz rollout new private note')
-        result = run_python(self.vault / 'beyin.py', ['note-create', '--file', '-'], self.vault, self.env, payload)
+        result = run_here(self.vault / 'beyin.py', ['note-create', '--file', '-'], self.vault, self.env, payload)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.vault / payload['source']).exists())
         self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 
+from v3_in_process import install_here, run_here
 from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 SECRET = 'sk-test-canary-0123456789'
@@ -143,16 +144,14 @@ class OtherHooksInstallTest(unittest.TestCase):
 
     def plan(self, *args):
         before = snapshot(self.vault), self.state.exists() and snapshot(self.state)
-        result = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state),
-                                 '--version', '3.0.0', '--plan', *args],
-                                cwd=ROOT, env=self.env, capture_output=True, timeout=120)
+        result = install_here(self.vault, self.state, self.env, '--version', '3.0.0', '--plan', *args, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
         self.assertEqual((snapshot(self.vault), self.state.exists() and snapshot(self.state)), before)
         self.assertNotIn(SECRET.encode(), result.stdout)
         return json.loads(result.stdout)
 
     def doctor(self, mode='--json'):
-        result = run_python(self.vault / 'beyin.py', ['doctor', mode], self.vault, self.env)
+        result = run_here(self.vault / 'beyin.py', ['doctor', mode], self.vault, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(SECRET.encode(), result.stdout)
         return json.loads(result.stdout) if mode == '--json' else result.stdout.decode('utf-8')

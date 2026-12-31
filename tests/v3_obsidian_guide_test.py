@@ -6,6 +6,7 @@ import shlex
 import tempfile
 import unittest
 
+from v3_in_process import run_here
 from v3_package_helpers import ROOT, inherited_env, run_python
 
 EXAMPLE = ROOT / 'docs/v3/examples/obsidian'
@@ -34,8 +35,8 @@ class ObsidianGuideTest(unittest.TestCase):
                                 PYTHONIOENCODING='utf-8')
 
             def run(*args, data=None):
-                return run_python(ROOT / 'scripts/beyin_v3.py',
-                                  ['--vault', vault, '--state', root / 'state', *args], vault, env, data)
+                return run_here(ROOT / 'scripts/beyin_v3.py',
+                                ['--vault', vault, '--state', root / 'state', *args], vault, env, data)
 
             def call(command, data):
                 return run(command, '--file', '-', data=data)

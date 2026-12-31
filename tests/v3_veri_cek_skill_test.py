@@ -81,8 +81,8 @@ class VeriCekSkillInstallTest(SkillCase):
         extracted = self.base / 'package'
         with zipfile.ZipFile(package) as archive:
             archive.extractall(extracted)
-        done = run_python(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
-                          self.vault, self.env)
+        done = run_here(extracted / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state],
+                        self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         result = json.loads(done.stdout)
         self.assertIn('veri-cek', result['skills']['synced'])
@@ -186,8 +186,8 @@ class VeriCekRawAnswerTest(SkillCase):
                 with self.subTest(harness=harness, event=event):
                     payload = dict(hook_event_name=event, session_id=f'veri-{harness}-{event}',
                                    cwd=str(self.vault), source='startup', prompt=PROMPT)
-                    result = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', harness],
-                                        self.vault, self.env, payload)
+                    result = run_here(hook, ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                                      self.vault, self.env, payload)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     if harness == 'claude' and event == 'UserPromptSubmit':
                         self.assertIn(b'DAMITIK_ISARET', result.stdout)
