@@ -24,16 +24,17 @@ class DoctorUnreadableAndCompanionTest(InstalledCase):
     def hook(self, harness='claude', event='SessionStart', prompt='Zirkon kayitlari'):
         payload = dict(hook_event_name=event, session_id=f'synthetic-964-{harness}',
                        event_id=f'evt-{event}-{harness}', prompt=prompt)
-        done = run_python(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                          ['--vault', self.vault, '--state', self.state, '--harness', harness],
-                          self.vault, self.env, payload=payload)
+        done = run_here(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
+                        ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                        self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.decode()
     def context(self, **options):
         return json.loads(self.hook(**options))['hookSpecificOutput']['additionalContext']
     def drain_hook(self):
-        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-            ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'], self.vault, self.env)
+        done = run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                        ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
+                        self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 

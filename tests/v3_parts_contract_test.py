@@ -14,8 +14,8 @@ import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer,
-                                 run_python)
+from v3_in_process import install_here, run_here
+from v3_package_helpers import INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3  # noqa: E402
@@ -153,8 +153,8 @@ class SourceCommandTest(unittest.TestCase):
         self.env = inherited_env(**isolated_env(self.base / 'home'))
 
     def parts_json(self):
-        done = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.base / 'missing',
-                                                         'parts'], self.vault, self.env)
+        done = run_here(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.base / 'missing',
+                                                       'parts'], self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
 
@@ -190,7 +190,7 @@ class InstalledVaultTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
 
     def install_and_run_hooks(self, *flags):
-        done = run_installer(self.vault, self.state, self.env, *flags, bytecode=False)
+        done = install_here(self.vault, self.state, self.env, *flags, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         # One full Claude Code turn, every event the installer registers, then the worker.
         hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
@@ -200,15 +200,15 @@ class InstalledVaultTest(unittest.TestCase):
         calls = [([], {'session_id': 'parts-contract', 'hook_event_name': event, 'cwd': str(self.vault),
                        'transcript_path': str(self.base / 'transcript.jsonl'), **extra}) for event, extra in events]
         for extra, data in calls + [(['--drain-queue'], {})]:
-            done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *extra],
-                              self.vault, self.env, payload=data)
+            done = run_here(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude', *extra],
+                            self.vault, self.env, payload=data)
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         drained = json.loads(done.stdout)
         self.assertGreaterEqual(drained['processed'], 1)
         self.assertEqual(drained['failed'], 0)
 
     def beyin(self, *args):
-        done = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+        done = run_here(self.vault / 'beyin.py', args, self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return done.stdout.decode('utf-8')
 
@@ -253,7 +253,7 @@ class InstalledVaultTest(unittest.TestCase):
         # Windows always copies; elsewhere a copy replaces a link that cannot be made. A copy parks
         # backups beside every root it writes, which the default POSIX run above never does.
         self.write('.claude/skills/kendi-skill/SKILL.md', '---\nname: kendi-skill\ndescription: Kendi.\n---\n')
-        done = run_installer(self.vault, self.state, self.env, bytecode=False)
+        done = install_here(self.vault, self.state, self.env, repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         before = tree(self.vault)
         result = skills.sync_skills(self.vault, self.state, mode='copy')

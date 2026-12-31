@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 ROOT = Path(__file__).resolve().parents[1]
-from v3_in_process import run_here
+from v3_in_process import install_here, run_here
 sys.path.append(str(ROOT / 'template/.claude/scripts'))  # beyin_v3_human, as beside an installed beyin.py
 
 def load_entry(name='beyin_entry'):
@@ -59,7 +59,7 @@ class EntryPresentationTest(InstalledCase):
         self.assertEqual(self.beyin_json('--version'), {'version': stamp})
         self.assertFalse(state.exists())
         (vault / '.beyin-version').unlink()
-        missing = run_python(vault / 'beyin.py', ['--version'], vault, env)
+        missing = run_here(vault / 'beyin.py', ['--version'], vault, env)
         self.assertEqual((missing.returncode, missing.stdout), (1, b''))
         self.assertIn('bilinmiyor', missing.stderr.decode())
     def test_version_flag_reports_a_damaged_stamp_as_unknown(self):
@@ -83,7 +83,7 @@ class EntryPresentationTest(InstalledCase):
         records = self.beyin_json('context', 'Quartz shape canary')['records']
         record = next(r['id'] for r in records if r['source'] == 'Synthetic.md')
         self.assertEqual(json.loads(self.beyin('history', record, '--human'))[0]['record_id'], record)
-        usage = run_python(self.vault / 'beyin.py', ['receipt', '--event-id', 'x', '--human'], self.vault, self.env)
+        usage = run_here(self.vault / 'beyin.py', ['receipt', '--event-id', 'x', '--human'], self.vault, self.env)
         self.assertEqual(usage.returncode, 2)
         self.assertIn('--summary or --summary-file is required', usage.stderr.decode())
 
@@ -284,7 +284,7 @@ class CrossPlatformPinTest(InstalledCase):
         advice = 'iki işletim sistemi kullanıyorsa'
         self.assertNotIn(advice, self.beyin('doctor', '--human'))
         pin(self.vault, FOREIGN_PIN)
-        doctor = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
+        doctor = run_here(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
         (line,) = [row for row in doctor.stdout.decode().splitlines() if 'hook-reconcile' in row]
         self.assertIn(advice, line)
         self.assertIn('MULTI-MACHINE.md', line)
@@ -297,20 +297,20 @@ class CrossPlatformPinTest(InstalledCase):
     def test_absolute_posix_pin_with_colon_and_backslash_is_used_as_is(self):
         vault, state = self.root / 'other-vault', self.root / ('st:a' + chr(92) + 'te')
         vault.mkdir()
-        installed = install(vault, state, self.env)
+        installed = install_here(vault, state, self.env, '--version', '3.0.0', repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
-        doctor = run_python(vault / 'beyin.py', ['doctor'], vault, self.env)
+        doctor = run_here(vault / 'beyin.py', ['doctor'], vault, self.env)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         location = json.loads(doctor.stdout)['state_location']
         self.assertEqual((location['effective_state'], location['warnings']), (str(state), []))
     def test_reinstall_replaces_a_foreign_pin_and_keeps_protecting_an_edited_one(self):
         pin(self.vault, FOREIGN_PIN)
-        installed = install(self.vault, self.state, self.env)
+        installed = install_here(self.vault, self.state, self.env, '--version', '3.0.0', repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         runtime = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
         self.assertEqual(runtime['state'], str(self.state.resolve()))
         pin(self.vault, str(self.root / 'moved-state'))
-        refused = install(self.vault, self.state, self.env)
+        refused = install_here(self.vault, self.state, self.env, '--version', '3.0.0', repeated=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('Reinstall conflict: managed file changed .beyin-runtime.json', refused.stderr.decode())
     def test_same_os_foreign_user_pin_uses_this_machine_default_state(self):
@@ -460,7 +460,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         cls.vault, cls.state = cls.root / 'vault', cls.root / 'state'
         cls.vault.mkdir()
         cls.env = dict(isolated_env(cls.root / 'home'), BEYIN_UPDATES_OFF='1')
-        installed = install(cls.vault, cls.state, cls.env)
+        installed = install_here(cls.vault, cls.state, cls.env, '--version', '3.0.0', repeated=False)
         if installed.returncode != 0:
             raise AssertionError(installed.stderr.decode('utf-8', errors='replace'))
     def run_entry(self, *args, payload=None):
@@ -567,7 +567,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
     def second_vault(self, name):
         vault, state = self.root / name, self.root / (name + '-state')
         vault.mkdir()
-        installed = install(vault, state, self.env)
+        installed = install_here(vault, state, self.env, '--version', '3.0.0', repeated=False)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         return vault, state
 
@@ -575,7 +575,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         vault, state = self.second_vault('ikinci-kasa')
         for stage in ('kurulu', 'indeksli'):
             if stage == 'indeksli':
-                self.assertEqual(run_python(vault / 'beyin.py', ['sync'], vault, self.env).returncode, 0)
+                self.assertEqual(run_here(vault / 'beyin.py', ['sync'], vault, self.env).returncode, 0)
             before = snapshot(state)
             for command in (['update', '--dismiss', '9.9.9'], ['ayir'], ['kapi', 'kaldir'], ['rollback']):
                 with self.subTest(stage=stage, command=command):
@@ -593,14 +593,14 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         before = snapshot(state)
         for command in (['kapi', 'kur', '--istemci', 'claude'], ['update', '--dismiss', '9.9.9'], ['recover'], ['rollback']):
             with self.subTest(command=command):
-                result = run_python(copy / 'beyin.py', ['--vault', str(copy), '--json', *command], copy, self.env)
+                result = run_here(copy / 'beyin.py', ['--vault', str(copy), '--json', *command], copy, self.env)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn('başka bir kasaya ait', json.loads(result.stderr)['message'])
                 self.assertEqual(snapshot(state), before)
     def test_ownership_is_read_before_any_lock_and_from_a_pending_update(self):
         vault, _ = self.second_vault('dorduncu-kasa')
         indexed, pending = self.root / 'yalniz-indeks', self.root / 'yalniz-gunluk'
-        made = run_python(vault / 'beyin.py', ['--state', str(indexed), 'init'], vault, self.env)
+        made = run_here(vault / 'beyin.py', ['--state', str(indexed), 'init'], vault, self.env)
         self.assertEqual(made.returncode, 0, made.stderr)
         pending.mkdir()
         (pending / 'update-journal.json').write_text(json.dumps({'vault': str(vault), 'operations': []}), encoding='utf-8')
@@ -615,14 +615,14 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
 
     def test_leading_state_and_vault_flags_allow_update_rebind_state(self):
         vault_old, state_moved = self.second_vault('tasinacak-kasa')
-        synced = run_python(vault_old / 'beyin.py', ['--state', str(state_moved), 'sync'], vault_old, self.env)
+        synced = run_here(vault_old / 'beyin.py', ['--state', str(state_moved), 'sync'], vault_old, self.env)
         self.assertEqual(synced.returncode, 0, synced.stderr)
         vault_new = self.root / 'tasinmis-kasa'
         vault_old.rename(vault_new)
         missing = str(self.root / 'missing.zip')
         for leading in (['--vault', str(vault_new)], ['--state', str(state_moved)]):
             with self.subTest(leading=leading):
-                result = run_python(
+                result = run_here(
                     vault_new / 'beyin.py',
                     [*leading, '--json', 'update', '--plan', '--rebind-state', '--package', missing],
                     vault_new, self.env,
@@ -636,25 +636,25 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
             ['--state', str(state_moved), '--json', 'update', '--plan', '--package', './--rebind-state'],
         ):
             with self.subTest(refused=args):
-                refused = run_python(vault_new / 'beyin.py', args, vault_new, self.env)
+                refused = run_here(vault_new / 'beyin.py', args, vault_new, self.env)
                 self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
                 self.assertIn('başka bir kasaya ait', json.loads(refused.stderr)['message'])
         # A vault that is still in its place keeps its state, whatever the flag says.
         other, state = self.second_vault('duran-kasa')
-        self.assertEqual(run_python(other / 'beyin.py', ['sync'], other, self.env).returncode, 0)
+        self.assertEqual(run_here(other / 'beyin.py', ['sync'], other, self.env).returncode, 0)
         package = build_package(self.root / 'paket.zip', '9.9.9', self.env)
         before = snapshot(state)
         for plan in (['--plan'], []):
-            refused = run_python(vault_new / 'beyin.py', ['--state', str(state), '--json', 'update', *plan, '--rebind-state',
-                                                          '--package', str(package)], vault_new, self.env)
+            refused = run_here(vault_new / 'beyin.py', ['--state', str(state), '--json', 'update', *plan, '--rebind-state',
+                                                        '--package', str(package)], vault_new, self.env)
             self.assertEqual(refused.returncode, 1, refused.stdout)
             self.assertIn(str(other), json.loads(refused.stderr)['message'])
         self.assertEqual({k: v for k, v in snapshot(state).items() if 'lock' not in str(k)},
                          {k: v for k, v in before.items() if 'lock' not in str(k)})
-        moved = run_python(vault_new / 'beyin.py', ['--state', str(state_moved), '--json', 'update', '--rebind-state',
-                                                    '--package', str(package)], vault_new, self.env)
+        moved = run_here(vault_new / 'beyin.py', ['--state', str(state_moved), '--json', 'update', '--rebind-state',
+                                                  '--package', str(package)], vault_new, self.env)
         self.assertEqual(moved.returncode, 0, moved.stderr)
-        synced = run_python(vault_new / 'beyin.py', ['--json', 'sync'], vault_new, self.env)
+        synced = run_here(vault_new / 'beyin.py', ['--json', 'sync'], vault_new, self.env)
         self.assertEqual(synced.returncode, 0, synced.stderr)
 
     def test_own_state_is_recognized_without_the_engine(self):
@@ -718,7 +718,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         outside.mkdir()
         for args in (['--state=-cache'], ['--state', os.path.join('.', '-cache')]):
             with self.subTest(args=args):
-                result = run_python(self.vault / 'beyin.py', [*args, 'init'], outside, self.env)
+                result = run_here(self.vault / 'beyin.py', [*args, 'init'], outside, self.env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)['state'], str(outside / '-cache'))
     def test_no_subcommand_with_vault_defaults_to_doctor_and_preserves_help_and_errors(self):
