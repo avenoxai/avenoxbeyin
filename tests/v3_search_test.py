@@ -108,6 +108,13 @@ class SearchTest(unittest.TestCase):
         self.assertIn('KOD7000', text[start:end])
         self.assertLess(sum(read), 1.5 * len(text))
 
+    def test_cut_looks_at_the_whole_note_when_the_chosen_passage_has_no_asked_word(self):
+        links = "\n".join(f"- [[{'baglanti' * 10}{i}]]" for i in range(14))  # chosen for the name of the note
+        filler = "ve su ot un az ev el on iki bir " * 30
+        self.write("orkide.md", links + "\n\n## Karar\n\n" + filler + "\nSulama GUN14.\n" + filler)
+        found = self.store.context_for("claude", "orkide sulama", explicit=True, budget_chars=900)
+        self.assertIn("GUN14", found["records"][0]["text"])
+
     def test_plain_candidates_use_indexed_passages(self):
         self.assertEqual(core.fill(self.store), 0)
         with patch.object(core, "passages", wraps=core.passages) as split:
