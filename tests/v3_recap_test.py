@@ -203,7 +203,7 @@ class InstalledRecapRangeTest(InstalledVault):
 
     def test_local_day_matches_the_daily_file(self):
         args = '--since', DAY, '--until', DAY
-        result = self.result(*args, run=run_python)
+        result = self.result(*args)
         expected = ['day-2359', TURKISH, 'day-0001']
         self.assertEqual([item['summary'] for item in result['items']], expected)
         self.assertEqual([item['created_at'] for item in result['items']], [self.stamps[name] for name in expected])
@@ -242,7 +242,7 @@ class InstalledRecapRangeTest(InstalledVault):
         before = snapshot(self.vault), snapshot(self.state)
         for number, args in enumerate(cases):
             with self.subTest(args=args):
-                done = self.recap(*args, run=run_python if not number else run_here)
+                done = self.recap(*args)
                 self.assertEqual((done.returncode, done.stdout), (2, b''), done.stderr)
                 if args[0] == '--days':
                     error = '--days: not allowed with argument --since/--until'
