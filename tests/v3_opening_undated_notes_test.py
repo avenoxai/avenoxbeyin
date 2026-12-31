@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from v3_in_process import beyin_here, run_here
 from v3_package_helpers import install, isolated_env, run_python
 
 
@@ -28,12 +29,12 @@ class OpeningUndatedNotesTest(unittest.TestCase):
         env = dict(isolated_env(root / 'home'), BEYIN_UPDATES_OFF='1')
         done = install(vault, state, env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        synced = run_python(vault / 'beyin.py', ['sync'], vault, env)
+        synced = beyin_here(vault, env, 'sync')
         self.assertEqual(synced.returncode, 0, synced.stderr)
         payload = {'hook_event_name': 'SessionStart', 'source': 'startup', 'session_id': 'x', 'cwd': str(vault)}
-        opened = run_python(vault / '.claude/scripts/beyin_v3_hook.py',
-                            ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env,
-                            payload=payload)
+        opened = run_here(vault / '.claude/scripts/beyin_v3_hook.py',
+                          ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env,
+                          payload=payload)
         text = json.loads(opened.stdout)['hookSpecificOutput']['additionalContext']
         self.assertIn('TARİHLİ', text)
         self.assertIn('GÖREV', text)

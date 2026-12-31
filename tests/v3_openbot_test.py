@@ -10,6 +10,7 @@ import subprocess
 import sys
 import unittest
 
+from v3_in_process import beyin_here, run_here
 from v3_package_helpers import ScratchDirectory, build_package, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,12 +69,12 @@ class OpenBotClientContractTest(unittest.TestCase):
         entry = self._install_vault()
         (self.vault / 'notes/gizli.md').write_text(
             '---\nvisibility: private\n---\n# Gizli\nOPENBOT_PRIVATE_CANARY kaynak.\n', encoding='utf-8')
-        res = run_python(entry, ['context', 'kaynak', '--harness', 'openbot'], self.vault, self.env)
+        res = beyin_here(self.vault, self.env, 'context', 'kaynak', '--harness', 'openbot')
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         self.assertNotIn(b'OPENBOT_PRIVATE_CANARY', res.stdout)
         self.assertNotIn(b'notes/gizli.md', res.stdout)
 
-        ok = run_python(entry, ['context', 'OpenBot', '--harness', 'openbot'], self.vault, self.env)
+        ok = beyin_here(self.vault, self.env, 'context', 'OpenBot', '--harness', 'openbot')
         self.assertEqual(ok.returncode, 0, ok.stderr.decode('utf-8', errors='replace'))
         data = json.loads(ok.stdout)
         self.assertEqual([r['source'] for r in data['records']], ['notes/karar.md'])
@@ -83,7 +84,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         args = ('receipt', '--harness', 'openbot', '--event-id', 'ob-evt-1',
                 '--summary', 'OpenBot işi tamamlandı.', '--ref', 'notes/karar.md')
         for _ in range(2):
-            res = run_python(entry, args, self.vault, self.env)
+            res = beyin_here(self.vault, self.env, *args)
             self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         sources = list((self.vault / 'receipts').glob('*.md'))
         self.assertEqual(len(sources), 1)
@@ -93,7 +94,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIn(metadata['harness'], RELEASED_3_12_RECEIPT_HARNESSES)
 
         before = sources[0].read_bytes()
-        sync = run_python(entry, ['sync'], self.vault, self.env)
+        sync = beyin_here(self.vault, self.env, 'sync')
         self.assertEqual(sync.returncode, 0, sync.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(sync.stdout)['status'], 'succeeded')
         self.assertEqual(sources[0].read_bytes(), before)
@@ -119,8 +120,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         user_skill.write_text('---\nname: user-custom\ndescription: keep me\n---\nUser skill\n', encoding='utf-8')
 
         before_print = snapshot(self.workspace)
-        printed = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config'],
-                             self.vault, self.env)
+        printed = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config')
         self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
         plan = json.loads(printed.stdout)
         self.assertEqual(plan['harness'], 'openbot')
@@ -131,8 +131,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertIn(str(self.workspace / '.claude/skills/beyin-v3/SKILL.md'), plan['files'])
         self.assertEqual(snapshot(self.workspace), before_print)
 
-        installed = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install', '--human'],
-                               self.vault, self.env)
+        installed = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install', '--human')
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         human_out = installed.stdout.decode('utf-8')
         self.assertIn('OpenBot çalışma alanı köprüsü kuruldu', human_out)
@@ -147,22 +146,19 @@ class OpenBotClientContractTest(unittest.TestCase):
         self.assertTrue((self.workspace / '.claude/skills/beyin-v3/SKILL.md').is_file())
 
         # Re-installing unchanged workspace is idempotent (no second backup).
-        unchanged = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config'],
-                               self.vault, self.env)
+        unchanged = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config')
         self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
         self.assertEqual(json.loads(unchanged.stdout)['backup_files'], [])
-        reinstalled = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
-                                 self.vault, self.env)
+        reinstalled = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install')
         self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
         self.assertFalse((self.workspace / 'AGENTS.md.bak.1').exists())
 
         # Uninstall without --project-root must fail clearly.
-        bad_un = run_python(entry, ['bridge', '--harness', 'openbot', '--uninstall'], self.vault, self.env)
+        bad_un = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--uninstall')
         self.assertNotEqual(bad_un.returncode, 0)
 
-        uninstalled = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall'],
-                                 self.vault, self.env)
+        uninstalled = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall')
         self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr.decode('utf-8', errors='replace'))
         un_data = json.loads(uninstalled.stdout)
         self.assertEqual(un_data['status'], 'uninstalled')
@@ -243,11 +239,10 @@ class OpenBotClientContractTest(unittest.TestCase):
         ])
         db_before = db_path.read_bytes()
 
-        res = run_python(
-            entry,
-            ['bridge', '--harness', 'openbot', '--project-root', str(ws_claude), '--project-root', str(ws_opencode),
-             '--openbot-db', str(db_path), '--install'],
+        res = beyin_here(
             self.vault, self.env,
+            'bridge', '--harness', 'openbot', '--project-root', str(ws_claude), '--project-root', str(ws_opencode),
+            '--openbot-db', str(db_path), '--install',
         )
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(db_path.read_bytes(), db_before, 'openbot.db must remain untouched')
@@ -307,8 +302,7 @@ class OpenBotClientContractTest(unittest.TestCase):
         for root in (self.workspace / '..' / self.workspace.name, self.vault / 'notes'):
             for action in ('--install', '--print-config', '--uninstall'):
                 with self.subTest(action=action, root=root.name):
-                    result = run_python(entry, ['bridge', '--harness', 'openbot', '--project-root', root, action],
-                                        self.vault, self.env)
+                    result = beyin_here(self.vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', root, action)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse((root / 'AGENTS.md').exists())
 
@@ -423,15 +417,14 @@ class OpenBotClientContractTest(unittest.TestCase):
         extracted = self.root / 'pkg-src'
         with zipfile.ZipFile(pkg) as zf:
             zf.extractall(extracted)
-        res = run_python(extracted / 'scripts/install_v3.py', ['--vault', zip_vault, '--state', zip_state], self.root, self.env)
+        res = run_here(extracted / 'scripts/install_v3.py', ['--vault', zip_vault, '--state', zip_state], self.root, self.env)
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
 
-        inst = run_python(zip_vault / 'beyin.py', ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
-                          zip_vault, self.env)
+        inst = beyin_here(zip_vault, self.env, 'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install')
         self.assertEqual(inst.returncode, 0, inst.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(inst.stdout)['status'], 'installed')
 
-        doctor = run_python(zip_vault / 'beyin.py', ['doctor'], zip_vault, self.env)
+        doctor = beyin_here(zip_vault, self.env, 'doctor')
         self.assertEqual(doctor.returncode, 0, doctor.stderr.decode('utf-8', errors='replace'))
 
     def test_openbot_module_works_after_loader_restores_sys_path(self):
@@ -472,11 +465,9 @@ class OpenBotClientContractTest(unittest.TestCase):
             self.workspace / '.agents/skills/beyin-v3/SKILL.md',
             self.workspace / '.claude/skills/beyin-v3/SKILL.md',
         )
-        inst = run_python(
-            entry,
-            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
-            self.vault,
-            self.env,
+        inst = beyin_here(
+            self.vault, self.env,
+            'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install',
         )
         self.assertEqual(inst.returncode, 0, inst.stderr.decode('utf-8', errors='replace'))
 
@@ -485,22 +476,18 @@ class OpenBotClientContractTest(unittest.TestCase):
             path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
         crlf_snapshots = {path: path.read_bytes() for path in bridge_files}
 
-        printed = run_python(
-            entry,
-            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config'],
-            self.vault,
-            self.env,
+        printed = beyin_here(
+            self.vault, self.env,
+            'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config',
         )
         self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
         plan = json.loads(printed.stdout)
         self.assertEqual(plan['backup_files'], [])
         self.assertEqual({path: state for path, state in plan['files'].items()}, {str(p): 'unchanged' for p in bridge_files})
 
-        reinstalled = run_python(
-            entry,
-            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
-            self.vault,
-            self.env,
+        reinstalled = beyin_here(
+            self.vault, self.env,
+            'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install',
         )
         self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
@@ -522,11 +509,9 @@ class OpenBotClientContractTest(unittest.TestCase):
             self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
             self.assertNotEqual(data, crlf_snapshots[path])
 
-        uninstalled = run_python(
-            second_vault / 'beyin.py',
-            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall'],
-            second_vault,
-            self.env,
+        uninstalled = beyin_here(
+            second_vault, self.env,
+            'bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall',
         )
         self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr.decode('utf-8', errors='replace'))
         un_data = json.loads(uninstalled.stdout)

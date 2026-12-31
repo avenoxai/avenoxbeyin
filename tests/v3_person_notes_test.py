@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
+from v3_in_process import beyin_here, run_here
 from v3_package_helpers import build_package, inherited_env, run_python
 from beyin_v3_sync import SyncEngine, parse
 
@@ -80,19 +81,19 @@ class PersonNotesTest(unittest.TestCase):
         with zipfile.ZipFile(package) as archive:
             self.assertNotIn('template/📋 Templates/Kisi.md', archive.namelist())
             archive.extractall(extracted)
-        result = run_python(extracted / 'scripts/install_v3.py',
-                            ['--vault', self.vault, '--state', self.state], self.vault, env)
+        result = run_here(extracted / 'scripts/install_v3.py',
+                          ['--vault', self.vault, '--state', self.state], self.vault, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         installed = self.vault / '📋 Templates/Kisi.md'
         self.assertEqual(installed.read_bytes(), TEMPLATE.read_bytes())
         manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
         self.assertNotIn('📋 Templates/Kisi.md', manifest['files'])
         installed.write_text('USER_TEMPLATE_EDIT', encoding='utf-8')
-        result = run_python(self.vault / 'beyin.py', ['rollback'], self.vault, env)
+        result = beyin_here(self.vault, env, 'rollback')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed.read_text(encoding='utf-8'), 'USER_TEMPLATE_EDIT')
-        result = run_python(extracted / 'scripts/install_v3.py',
-                            ['--vault', self.vault, '--state', self.state], self.vault, env)
+        result = run_here(extracted / 'scripts/install_v3.py',
+                          ['--vault', self.vault, '--state', self.state], self.vault, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed.read_text(encoding='utf-8'), 'USER_TEMPLATE_EDIT')
 
@@ -103,17 +104,17 @@ class PersonNotesTest(unittest.TestCase):
         extracted = root / 'old'
         with zipfile.ZipFile(first) as archive:
             archive.extractall(extracted)
-        result = run_python(extracted / 'scripts/install_v3.py',
-                            ['--vault', self.vault, '--state', self.state], self.vault, env)
+        result = run_here(extracted / 'scripts/install_v3.py',
+                          ['--vault', self.vault, '--state', self.state], self.vault, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         installed = self.vault / '📋 Templates/Kisi.md'
         installed.unlink()  # Older installations do not have this optional note template.
         package = build_package(root / 'new.zip', '3.0.2', env)
-        result = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, env)
+        result = beyin_here(self.vault, env, 'update', '--package', package)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed.read_bytes(), TEMPLATE.read_bytes())
         installed.write_text('USER_TEMPLATE_AFTER_UPDATE', encoding='utf-8')
-        result = run_python(self.vault / 'beyin.py', ['rollback'], self.vault, env)
+        result = beyin_here(self.vault, env, 'rollback')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed.read_text(encoding='utf-8'), 'USER_TEMPLATE_AFTER_UPDATE')
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '3.0.1')
@@ -126,15 +127,15 @@ class PersonNotesTest(unittest.TestCase):
         extracted = root / 'old'
         with zipfile.ZipFile(first) as archive:
             archive.extractall(extracted)
-        result = run_python(extracted / 'scripts/install_v3.py',
-                            ['--vault', self.vault, '--state', self.state], self.vault, env)
+        result = run_here(extracted / 'scripts/install_v3.py',
+                          ['--vault', self.vault, '--state', self.state], self.vault, env)
         self.assertEqual(result.returncode, 0, result.stderr)
         seeded = self.vault / '📋 Templates'
         seeded.rename(self.vault / 'Templates')
         kept = self.vault / 'Templates/Kisi.md'
         kept.write_text('USER_TEMPLATE', encoding='utf-8')
         package = build_package(root / 'new.zip', '3.0.2', env)
-        result = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, env)
+        result = beyin_here(self.vault, env, 'update', '--package', package)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(seeded.exists())
         self.assertEqual(kept.read_text(encoding='utf-8'), 'USER_TEMPLATE')
@@ -144,12 +145,13 @@ class PersonNotesTest(unittest.TestCase):
         for name in ('05-Templates', 'Email Templates'):
             (self.vault / name).mkdir()
         (self.vault / 'Email Templates/Kisi.md').write_text('another folder', encoding='utf-8')
-        plan = [sys.executable, '-c', 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); '
-                'import install_v3; print(install_v3.person_template_present(Path(sys.argv[2])))',
-                str(ROOT / 'scripts'), str(self.vault)]
-        self.assertEqual(subprocess.run(plan, capture_output=True, text=True, env=env, timeout=60).stdout.strip(), 'False')
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('person_notes_install_v3', ROOT / 'scripts/install_v3.py')
+        install_v3 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(install_v3)
+        self.assertFalse(install_v3.person_template_present(self.vault))
         (self.vault / '05-Templates/Kisi.md').write_text('USER_TEMPLATE', encoding='utf-8')
-        self.assertEqual(subprocess.run(plan, capture_output=True, text=True, env=env, timeout=60).stdout.strip(), 'True')
+        self.assertTrue(install_v3.person_template_present(self.vault))
 
     def test_skill_example_is_valid_note_create_json(self):
         section = GUIDE.read_text(encoding='utf-8').split("\n    'kisi': (", 1)[1].split('\n    \'', 1)[0]

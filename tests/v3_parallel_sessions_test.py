@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import as_text, run_here
 from v3_package_helpers import (HANG_GUARD, ScratchDirectory, inherited_env, patient_hook, run_installer,
                                  without_hook_clock)
 
@@ -44,9 +45,9 @@ class ParallelSessionsTest(unittest.TestCase):
         self.launcher = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
 
     def cli(self, *args):
-        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault',
-                                 str(self.vault), '--state', str(self.state), *args], capture_output=True, text=True,
-                                encoding='utf-8', env=self.env, cwd=self.vault, timeout=HANG_GUARD)
+        result = as_text(run_here(self.vault / '.claude/scripts/beyin_v3_cli.py',
+                                  ['--vault', str(self.vault), '--state', str(self.state), *args],
+                                  self.vault, self.env))
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -56,10 +57,9 @@ class ParallelSessionsTest(unittest.TestCase):
                         'cwd': str(self.vault)}, **fields)
         if prompt is not None:
             payload['prompt'] = prompt
-        result = subprocess.run([sys.executable, str(self.launcher), '--vault',
-                                 str(self.vault), '--state', str(self.state), '--harness', harness],
-                                input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.vault, timeout=HANG_GUARD)
+        result = as_text(run_here(self.launcher,
+                                  ['--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
+                                  self.vault, self.env, payload=payload))
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = [line for line in result.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 1, result.stdout)
@@ -274,9 +274,7 @@ class ParallelSessionsTest(unittest.TestCase):
         doctor = self.cli('doctor')['parallel_sessions']
         self.assertEqual(doctor, {'enabled': True, 'valid': True, 'markers': 1, 'active': 1})
         self.assertEqual({path.name: path.read_bytes() for path in self.markers.iterdir()}, before)
-        human = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--human'],
-                               capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.vault,
-                               timeout=HANG_GUARD)
+        human = as_text(run_here(self.vault / 'beyin.py', ['preferences', '--human'], self.vault, self.env))
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn('Paralel oturum bildirimi: açık', human.stdout)
 
@@ -314,12 +312,11 @@ class ParallelSessionsTest(unittest.TestCase):
             'hook_event_name': 'UserPromptSubmit', 'session_id': 'session-on-win',
             'event_id': 'win-prompt-1', 'cwd': str(self.vault), 'prompt': 'test prompt'
         }
-        res_b = subprocess.run(
-            [sys.executable, str(self.launcher),
-             '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
-            input=json.dumps(payload_b), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=HANG_GUARD
-        )
+        res_b = as_text(run_here(
+            self.launcher,
+            ['--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
+            self.vault, self.env, payload=payload_b,
+        ))
         self.assertEqual(res_b.returncode, 0, res_b.stderr)
         lines_b = self.notice(json.loads(res_b.stdout.strip()))
         self.assertEqual(len(lines_b), 1)
@@ -334,12 +331,11 @@ class ParallelSessionsTest(unittest.TestCase):
             'hook_event_name': 'UserPromptSubmit', 'session_id': 'session-on-win',
             'event_id': 'win-prompt-2', 'cwd': str(self.vault), 'prompt': 'test prompt 2'
         }
-        res_b2 = subprocess.run(
-            [sys.executable, str(self.launcher),
-             '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
-            input=json.dumps(payload_b2), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=HANG_GUARD
-        )
+        res_b2 = as_text(run_here(
+            self.launcher,
+            ['--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
+            self.vault, self.env, payload=payload_b2,
+        ))
         self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
         lines_b2 = self.notice(json.loads(res_b2.stdout.strip()))
         self.assertEqual(lines_b2, [])

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import unittest
 
-from v3_in_process import beyin_here
+from v3_in_process import beyin_here, run_here
 from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, patient_hook, run_python, snapshot
 from v3_passage_test import Vault, runtime
 
@@ -314,9 +314,9 @@ class InstalledVaultTest(unittest.TestCase):
     def turn(self, prompt):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'supersedes', 'prompt': prompt,
                    'cwd': str(self.vault)}
-        result = run_python(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                            ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
-                            self.vault, self.env, payload)
+        result = run_here(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py'),
+                          ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                          self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         text = json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
         self.assertNotIn('Supersedes uyarısı', text)

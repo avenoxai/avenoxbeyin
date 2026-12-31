@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+from v3_in_process import as_text, run_here
 from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,9 +37,9 @@ class PersonTemplateOptOutTest(unittest.TestCase):
         self.installer = load_installer()
 
     def cli(self, *args, expected=0):
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), *args], capture_output=True, text=True,
-                                encoding='utf-8', env=inherited_env(), timeout=120)
+        result = as_text(run_here(ROOT / 'scripts/beyin_v3.py',
+                                  ['--vault', str(self.vault), '--state', str(self.state), *args],
+                                  ROOT, inherited_env()))
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
