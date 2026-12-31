@@ -1345,7 +1345,9 @@ def bulgular_md(rapor):
     if okunamayan:
         satirlar += ["", "## Okunamayan yanıtlar", ""]
         for d in okunamayan:
-            satirlar += [f"### Dilim {d['no']}", "", "```text", str(d.get("ham_yanit", "")).strip(), "```", ""]
+            ham = str(d.get("ham_yanit", "")).strip()
+            cit = "`" * max([3, *(len(dizi) + 1 for dizi in re.findall("`+", ham))])  # yanıt çoğu zaman ```json ile gelir
+            satirlar += [f"### Dilim {d['no']}", "", cit + "text", ham, cit, ""]
     return "\n".join(satirlar).rstrip() + "\n"
 
 

@@ -175,6 +175,11 @@ class StreamAndFindingsTest(Base):
                            {"durum": "tamam", "ozet": "son"})
         self.assertIn("- Dilim 1 (0:00-1:00): Kurallar:\n\n  - hızlı kesme\n  # büyük yazı\n- Dilim 2 (0:00-1:00): son\n", text)
 
+    def test_a_fenced_answer_does_not_end_its_own_block(self):
+        raw = "```json\n{\"findings\": [\n```"
+        text = self.report({"durum": "cevap_okunamadi", "ham_yanit": raw}, {"durum": "cevap_okunamadi", "ham_yanit": "düz"})
+        self.assertIn(f"### Dilim 1\n\n````text\n{raw}\n````\n\n### Dilim 2\n\n```text\ndüz\n```\n", text)
+
     def test_absolute_time_conversion(self):
         self.assertEqual(kg.mutlak_zaman(12, 225, 465, True), (237, "dilim_ici_cevrildi"))
         self.assertEqual(kg.mutlak_zaman(900, 225, 465, True), (900, "saat_aralik_disi"))
