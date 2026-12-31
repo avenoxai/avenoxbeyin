@@ -24,6 +24,8 @@ NEW_MODULES = {'.claude/scripts/beyin_v3_search.py', '.claude/scripts/beyin_v3_r
                '.claude/scripts/beyin_v3_files.py', '.claude/scripts/beyin_v3_hook_main.py',
                '.claude/scripts/beyin_v3_patterns.py', '.claude/scripts/beyin_v3_http.py',
                '.claude/scripts/beyin_v3_human.py',
+               '.claude/scripts/beyin_v3_yedek.py', '.claude/scripts/beyin_v3_yedek_pack.py',
+               '.claude/scripts/beyin_v3_yedek_files.py', '.claude/scripts/beyin_v3_yedek_git.py',
                *(f'{home}/skills/beyin-neler/SKILL.md' for home in ('.agents', '.claude', '.kiro'))}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 

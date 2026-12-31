@@ -620,6 +620,7 @@ _TURKISH_NAMES = {'ara': 'context', 'bugun': 'recap', 'esitle': 'sync', 'doktor'
 # Dispatched here, so the installed CLI's own command list does not hold them.
 _ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
                ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
+               ('yedek', 'şifreli Git yedeği al veya ayrı klasöre geri yükle'),
                ('web', 'yerel web görünümü'), ('yakala', 'kaynak yakalama'),
                ('kapi / bagla / ayir / durum', 'başka proje klasörlerini bağlama'), ('kaldir', 'kaldırma adımları'))
 _HELP_WORDS = frozenset(('help', 'yardim', 'yardım'))
@@ -818,7 +819,7 @@ def main(argv=None):
         pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
         given, rest = _leading_values(argv)
         leading = command if given and rest[:1] == [command] else None
-        if leading in ('yakala', 'web'):
+        if leading in ('yakala', 'web', 'yedek'):
             raise UsageError(command + ' komutu --state ve --vault almaz; bu beyin.py dosyasının kasasını ve onun state '
                              'klasörünü kullanır. Bayrakları çıkarıp yeniden çalıştırın.')
         if '--vault' in given and (leading in _ENTRY_COMMANDS or '--state' not in given):
@@ -878,6 +879,12 @@ def main(argv=None):
             print(json.dumps({'status': 'manual', 'message': text}, indent=2)) if force_json else print_human(text)
             return 0
         own_command, own_args = argv[0] if argv else None, (['--json'] if force_json else []) + argv[1:]
+        if own_command == 'yedek':
+            import beyin_v3_yedek as yedek
+            if cli.state_inside_vault(state.resolve(), vault):
+                raise ValueError('--state must be outside the vault')
+            _refuse_other_vaults_state(cli, vault, state)
+            return yedek.main(argv[1:], vault, state.resolve(), human)
         if own_command == 'yakala':
             import beyin_v3_yakala as yakala
             return yakala.main(own_args, vault=vault, state=state)
