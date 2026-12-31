@@ -18,6 +18,7 @@ import beyin_v3_sync
 from beyin_v3 import default_state
 from beyin_v3_sync import SyncEngine
 from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, locked
+from v3_in_process import as_text, run_here
 from v3_package_helpers import inherited_env
 
 
@@ -271,34 +272,32 @@ class NotePolicyTest(NoteFixture):
             '--file', '-'
         ]
         env = inherited_env(BEYIN_UPDATES_OFF='1')
-        proc = subprocess.run(
-            cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env
-        )
+        proc = as_text(run_here(
+            cmd[1], cmd[2:], self.vault, env, edit_payload
+        ))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual(data['status'], 'written')
         self.assertEqual(data.get('evidence_refs'), ['notes/cli-ref-1.md'])
 
         # Re-run identical CLI command with same idempotency key
-        proc2 = subprocess.run(
-            cmd, input=json.dumps(edit_payload), text=True, capture_output=True, env=env
-        )
+        proc2 = as_text(run_here(
+            cmd[1], cmd[2:], self.vault, env, edit_payload
+        ))
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
         data2 = json.loads(proc2.stdout)
         self.assertTrue(data2.get('idempotent'))
 
         # The same field on both sides must agree; a different key is refused before any write.
-        proc3 = subprocess.run(
-            cmd, input=json.dumps(dict(edit_payload, idempotency_key='other-key')), text=True,
-            capture_output=True, env=env
-        )
+        proc3 = as_text(run_here(
+            cmd[1], cmd[2:], self.vault, env, dict(edit_payload, idempotency_key='other-key')
+        ))
         self.assertEqual(proc3.returncode, 1, proc3.stdout)
         self.assertIn('different values', json.loads(proc3.stdout)['message'])
         create = cmd[:6] + ['note-create', '--evidence-ref', 'notes/missing.md', '--file', '-']
-        proc4 = subprocess.run(
-            create, input=json.dumps(dict(source='notes/cli-created.md', text='body')), text=True,
-            capture_output=True, env=env
-        )
+        proc4 = as_text(run_here(
+            create[1], create[2:], self.vault, env, dict(source='notes/cli-created.md', text='body')
+        ))
         self.assertEqual(proc4.returncode, 1, proc4.stdout)
         self.assertIn('existing vault source', proc4.stderr)
         self.assertFalse((self.vault / 'notes/cli-created.md').exists())

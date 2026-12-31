@@ -19,6 +19,7 @@ import sys
 import unittest
 from unittest import mock
 
+from v3_in_process import run_here
 from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -401,7 +402,7 @@ class CliCase(unittest.TestCase):
         (self.vault / 'notes/task.md').write_text('# Task\n', encoding='utf-8')
 
     def cli(self, *args, env=None, cwd=None):
-        return run_python(self.vault / 'beyin.py', list(args), cwd or self.vault, dict(self.env, **(env or {})))
+        return run_here(self.vault / 'beyin.py', list(args), cwd or self.vault, dict(self.env, **(env or {})))
 
     def json(self, *args, **kwargs):
         done = self.cli(*args, '--json', **kwargs)

@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
 from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, NotePartialWrite, Utf8InputError, _source_name, locked
+from v3_in_process import as_text, run_here
 from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
@@ -60,10 +61,9 @@ class NoteEditTest(unittest.TestCase):
                 '--state', str(state or self.state), command, *args]
 
     def run_cli(self, command, request=None, *args, cwd=None):
-        return subprocess.run(self.command(command, *args),
-                              input=json.dumps(request) if request is not None else None,
-                              text=True, encoding='utf-8', capture_output=True, timeout=30,
-                              env=os.environ.copy(), cwd=cwd)
+        return as_text(run_here(ROOT / 'scripts/beyin_v3.py',
+                                ['--vault', str(self.vault), '--state', str(self.state), command, *args],
+                                cwd or ROOT, os.environ.copy(), request))
 
     def test_evidence_filter_allows_root_alias_but_rejects_links_under_it(self):
         from beyin_v3_recap import source_filter
