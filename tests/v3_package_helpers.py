@@ -41,11 +41,12 @@ def windows_runtime_env():
 # interpreter) still reaches its child, as does one passed explicitly.
 # CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID / PI_SESSION_ID / CODEX_THREAD_ID / OPENCODE_SESSION_ID
 # name the agent running the suite; a CLI write in a fixture must not open that session's receipt-reminder window (#212).
+# CLAUDE_CODE_ENTRYPOINT / CLAUDE_CODE_SESSION_ATTENDED tell the hook which client runs it; T3 Code's defer the reminder (#4286).
 USER_ENV_PREFIX = 'BEYIN_'
 _INHERITED = {key: value for key, value in os.environ.items()
               if key.upper().startswith(USER_ENV_PREFIX)
               or key.upper() in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID', 'CODEX_THREAD_ID',
-                                 'OPENCODE_SESSION_ID')}
+                                 'OPENCODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED')}
 
 
 def inherited_env(**extra):

@@ -849,7 +849,10 @@ def _waits_for_agent(payload):
 
 
 def _defer_reminder(harness, bridge_cli=None):
-    return harness == "claude" and (bridge_cli is not None or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+    mode = os.environ.get("BEYIN_V3_RECEIPT_REMINDER")
+    # A `claude -p` started inside a T3 Code chat has the same variables, so neither is stopped (#4286).
+    in_t3 = not mode and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "t3-code"
+    return harness == "claude" and (bridge_cli is not None or mode == "context" or in_t3)
 
 
 def _folds_answer(harness, payload):
