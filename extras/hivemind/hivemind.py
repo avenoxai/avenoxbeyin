@@ -725,10 +725,18 @@ def parmak_izi(kok, kimlik=ESKI_KIMLIK):
     return iz[:5] + "-" + iz[5:]
 
 
+_PACK_Q = struct.Struct(">Q").pack
+
+
 def _akis(anahtar_, tek, uzunluk):
+    if uzunluk <= 0:
+        return b""
+    base = hmac.new(anahtar_, tek, hashlib.sha256)
     parcalar = []
     for sayac in range((uzunluk + 31) // 32):
-        parcalar.append(hmac.new(anahtar_, tek + struct.pack(">Q", sayac), hashlib.sha256).digest())
+        h = base.copy()
+        h.update(_PACK_Q(sayac))
+        parcalar.append(h.digest())
     return b"".join(parcalar)[:uzunluk]
 
 
@@ -740,7 +748,11 @@ def _bagli_veri(yol, onceki, kimlik):
 def sifrele(kok, yol, onceki, duz, kimlik=ESKI_KIMLIK):
     """`duz` baytlarını `yol` ve önceki şifreli dosyanın etiketine bağlayarak şifreler; (dosya içeriği, etiket)."""
     tek = secrets.token_bytes(16)  # her şifrelemede yeni; aynı commit yeniden gönderilirse yeniden şifrelenmez
-    gizli = bytes(a ^ b for a, b in zip(duz, _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(duz))))
+    if duz:
+        akis = _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(duz))
+        gizli = (int.from_bytes(duz, "big") ^ int.from_bytes(akis, "big")).to_bytes(len(duz), "big")
+    else:
+        gizli = b""
     etiket = hmac.new(alt_anahtar(kok, b"dogrula", kimlik), _bagli_veri(yol, onceki, kimlik) + tek + gizli,
                       hashlib.sha256).digest()
     return SIFRE_BASLIGI + base64.b64encode(kimlik + onceki + tek + gizli + etiket) + b"\n", etiket
@@ -774,7 +786,10 @@ def sifre_dogrula(kok, yol, onceki, parca):
 def sifre_ac(kok, parca):
     """Doğrulanmış bir mesajın gövdesini çözer."""
     kimlik, _, tek, gizli, _ = parca
-    return bytes(a ^ b for a, b in zip(gizli, _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(gizli))))
+    if not gizli:
+        return b""
+    akis = _akis(alt_anahtar(kok, b"sifre", kimlik), tek, len(gizli))
+    return (int.from_bytes(gizli, "big") ^ int.from_bytes(akis, "big")).to_bytes(len(gizli), "big")
 
 
 def dosya_nedeni(yol, hata=None):
