@@ -156,7 +156,11 @@ def _card_bytes(path, limit):
             raise OSError('Kart normal bir dosya degil: ' + str(path))
         if info.st_size > CARD_BYTES:  # the head readers skip what the card list skips
             raise OSError('Kart okuma sinirini asiyor: ' + str(path))
-        return stream.read(limit + 1)
+        # read(n) allocates n bytes first, so ask for the card's size and not for the cap.
+        data = stream.read(min(info.st_size, limit) + 1)
+        if len(data) > info.st_size and len(data) <= limit:
+            data += stream.read(limit + 1 - len(data))
+        return data
 
 def _card_head(path):
     """The first 600 characters of a card, as SessionStart reads them."""
