@@ -7,7 +7,7 @@ try:
 except ValueError as exc:
     if __name__!='__main__':raise
     raise SystemExit(str(exc))
-from ruya_files import write_file
+from ruya_files import sqlite_uri,write_file
 ROOT=settings.ROOT
 HOME=settings.path("trial")
 VAULT=settings.path("vault")
@@ -38,7 +38,7 @@ def local(t):return datetime.fromtimestamp(t,TR)
 def db(home=HOME,mode='rw'):
     file=home/'trial.db'
     if file.is_symlink() or file.resolve()!=file:raise ValueError('file binding')
-    c=sqlite3.connect(file.as_uri()+'?mode='+mode,uri=True,timeout=3)
+    c=sqlite3.connect(sqlite_uri(file,mode),uri=True,timeout=3)
     c.row_factory=sqlite3.Row
     return c
 def get(c,k,d=None):

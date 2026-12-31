@@ -912,5 +912,23 @@ class TestCorpus(VaultFixture):
         self.assertEqual([r["path"] for r in self.corpus._link_targets(doc, "gercek_not")], ["knowledge/gercek_not.md"])
 
 
+@unittest.skipUnless(os.name == "nt", "a network path of Windows")
+class NetworkShareTest(VaultFixture):
+    """The same folders under their share name: SQLite opens no address that names the server as its host."""
+
+    def test_state_and_index_on_a_network_share(self):
+        self.note("knowledge/Fener.md", "# Turnusol feneri\n\nMora boyanacak.\n")
+        share = Path(f"//localhost/{self.base.drive[0]}$", *self.base.parts[1:])
+        try:
+            share.stat()
+        except OSError:
+            self.skipTest("this account cannot open the administrative share of the drive")
+        with closing(Corpus(self.vault, share / "state", share / "test-index.sqlite3", engine_root=ENGINE)) as notes:
+            notes.refresh()
+            self.assertIn("Turnusol", notes.search("feneri", 4)[0].text)
+        with closing(corpus.open_v3(share / "state")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM records").fetchone(), (1,))
+
+
 if __name__ == "__main__":
     unittest.main()

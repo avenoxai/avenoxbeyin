@@ -4,6 +4,13 @@ import os
 import stat
 import time
 
+
+def sqlite_uri(path, mode='ro'):
+    """As beyin_v3_files.sqlite_uri: Path.as_uri names the server of a network path as the host, and SQLite opens
+    no address with a host."""
+    text = path.as_posix().replace('%', '%25').replace('?', '%3f').replace('#', '%23')
+    return 'file://' + '/' * (not text.startswith('/')) + text + '?mode=' + mode
+
 WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
 
 
