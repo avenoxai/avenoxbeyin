@@ -854,6 +854,8 @@ def _defer_reminder(harness, bridge_cli=None):
 
 def _folds_answer(harness, payload):
     """Client windows that fold all but a turn's last message (#3938). Another client goes here once it is measured."""
+    if harness == "antigravity":
+        return True
     with suppress(ImportError):  # an older chat trace beside this file (interrupted update)
         from beyin_v3_chat_trace import codex_meta
         return harness == "codex" and codex_meta(payload).get("originator") in ("Codex Desktop", "codex_work_desktop", "codex_vscode")
