@@ -185,3 +185,15 @@ Güncel main: `0c62535d8f7442a321ba8b559362284c2dc72ef1`. Altı yeni açık PR, 
 **#4264:** Hız ölçümleri ve kapsamlı uyumluluk örnekleri için teşekkürler. Şifreleme yolundaki değişiklikleri ayrı güvenlik incelemesine bırakıyorum.
 
 Toplam 137 karar, 46 kabul (tamamı main), 91 bırak. Arşivin bütünü tekrar merge edilmemeli.
+
+## 31 Aralık 16:00 UTC
+
+Main `cc569922d3fef19212cdea86560b4fe3fc9e8a1e` oldu. #4274 çekirdek yedek kapsamı, Echo alanında. #4262–4264 aynı head ile açık.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #4273 | bırak | d006c23061666f2fff9948a9df9b75157a18aab0 | Yeni Sinir Sistemi eklentisi ve 1702 satırlık özellik; mevcut hata düzeltmesi değil. Yerel gözlem, rapor yazımı ve veri kapsamı ayrı ürün incelemesine uygun. |
+
+Test: yalnız metadata ve değişen dosya listesi incelendi; yeni test veya kod çalıştırılmadı. Katkıcı yanıt taslağı: Kasa sağlığı ve kullanım görünürlüğü üzerine emek verdiğin için teşekkürler. Bu tur yalnız hata düzeltmelerini alıyoruz, yeni eklentiyi ayrı ürün ve gizlilik değerlendirmesine bırakıyorum.
+
+138 karar, 46 kabul main'de, 92 bırak. Arşiv bütünüyle merge edilmemeli; yeni uygun hata düzeltmesinde güncel main'den dot/ekler-8.
