@@ -1265,6 +1265,8 @@ def bulgulari_cikar(kayit, dilim, saatli):
             bulgu["ihlal"] = True
         bulgular.append(bulgu)
     ozet = veri.get("summary")
+    if isinstance(ozet, list):  # referans istekleri özette 5-8 kural ister; model bunları liste de verir
+        ozet = "\n".join(f"- {str(madde).strip()}" for madde in ozet)
     return bulgular, (str(ozet).strip() if ozet else "")
 
 
