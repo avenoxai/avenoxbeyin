@@ -155,7 +155,8 @@ class KararTest(unittest.TestCase):
     def test_celisen_ya_da_arizasiz_yargi_durdurmaz(self):
         for eski, yeni in (('YOK', 'VAR'), ('KAPANDI', 'SURUYOR'), ('ARAYIS: KAPANDI', 'ARAYIŞ: SÜRÜYOR'),
                            ('NEDEN: YOK\n', ''), ('DUR', 'GEC'), ('İki test düştü', '-'), ('İki test düştü', 'yok'),
-                           ('İki test düştü', 'arıza yok'), (' İki test düştü', '')):
+                           ('İki test düştü', 'arıza yok'), (' İki test düştü', ''), ('İki test düştü', 'ARIZA YOK'),
+                           ('İki test düştü', 'Arıza yok.'), ('İki test düştü', 'Yok.'), ('İki test düştü', '—')):
             with self.subTest(yeni):
                 self.assertEqual(gecistirme.karar(DUR.replace(eski, yeni)), ('gec', ''))
     def test_bozuk_cikti(self):
