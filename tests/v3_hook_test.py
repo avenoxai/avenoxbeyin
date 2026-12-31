@@ -696,6 +696,28 @@ class HookInstallerTest(unittest.TestCase):
         self.lifecycle('PostToolUse', 'other-client', 'codex')
         self.assertEqual(self.lifecycle('Stop', 'other-client', 'codex')['decision'], 'block')
 
+    def test_t3_code_defers_both_reminders_without_a_setting(self):
+        # A chat in T3 Code and a `claude -p` started inside it reach the hook with these same variables (#4286).
+        transcript = self.fill_transcript()
+        self.env.update(CLAUDE_CODE_ENTRYPOINT='t3-code', CLAUDE_CODE_SESSION_ATTENDED='0')
+        self.lifecycle('PostToolUse', 't3')
+        self.assertEqual(self.lifecycle('Stop', 't3', transcript=transcript), {})
+        result = self.lifecycle('UserPromptSubmit', 't3', prompt='Next')
+        context = result['hookSpecificOutput']['additionalContext']
+        self.assertIn('no receipt was written', context)
+        self.assertIn('160.000', context)
+        self.assertNotIn('Reminder from the previous turn',
+                         json.dumps(self.lifecycle('UserPromptSubmit', 't3', prompt='More')))
+        self.lifecycle('PostToolUse', 'codex-in-t3', 'codex')
+        self.assertEqual(self.lifecycle('Stop', 'codex-in-t3', 'codex')['decision'], 'block')
+        # Another value of the setting keeps the Stop reminder; so does a one-shot run outside T3 Code.
+        for session, env in (('chosen', dict(BEYIN_V3_RECEIPT_REMINDER='stop')),
+                             ('one-shot', dict(BEYIN_V3_RECEIPT_REMINDER='', CLAUDE_CODE_ENTRYPOINT='sdk-cli'))):
+            with self.subTest(session):
+                self.env.update(env)
+                self.lifecycle('PostToolUse', session)
+                self.assertEqual(self.lifecycle('Stop', session)['decision'], 'block')
+
     def fill_transcript(self):
         from beyin_v3_context_fill import save_config
         self.seed()

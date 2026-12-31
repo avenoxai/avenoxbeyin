@@ -496,6 +496,8 @@ Ajan kasada bir not düzenleyip o oturuma receipt yazmadan durursa Stop kancası
 
 Hatırlatmadan sonra ajan sohbette cevabını ikinci kez yazmaz, kısa bir satırla bitirir. Yalnız son mesajı açık gösteren yerlerde ise cevabın tamamıyla bitirir: Codex masaüstü uygulaması, Codex'in VS Code eklentisi, `claude -p`, `codex exec` ve `pi -p`.
 
+T3 Code içindeki Claude Code'da ajan durdurulmaz, hatırlatma sonraki mesajınla gelir. Aynı sohbette yeni mesaj yazmazsan görünmez. Eski davranış için `BEYIN_V3_RECEIPT_REMINDER=stop` yaz.
+
 Claude Code arka planda çalışan bir alt ajanı ya da iş akışını beklerken Beyin receipt istemez; bunu iş bittikten sonraki ilk duruşta yapar. Bu sırada receipt yazıldıysa ve sonrasında yeni düzenleme olmadıysa hiç istemez.
 
 **Kapatmak ya da ertelemek:**
