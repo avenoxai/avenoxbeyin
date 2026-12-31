@@ -69,13 +69,13 @@ def yargica_sor(metin):
 def karar(cikti):
     """('dur', arıza), ('gec', '') ya da ('anlasilmadi', ''). Satırları çelişen yargı durdurmaz."""
     # Yargıç alan adını ve değerini Türkçe harfle de yazabilir (ARAYIŞ, TAHMİN).
-    alan = {ad[:4]: deger.strip(' *`-') for ad, deger in
+    alan = {ad[:4]: deger.strip(' *`-–—.') for ad, deger in
             re.findall(r'^\W*(ARIZA|NEDEN|ARAYI[SŞ]|KARAR)\W*:(.*)$', cikti, re.M)}
     if 'KARA' not in alan:
         return 'anlasilmadi', ''
     ariza = alan.get('ARIZ', '')
     if (alan['KARA'].startswith('DUR') and alan.get('NEDE', '').startswith(('TAHM', 'YOK'))
-            and alan.get('ARAY', '').startswith('KAPANDI') and ariza.lower() not in ('', 'yok', 'arıza yok', 'none')):
+            and alan.get('ARAY', '').startswith('KAPANDI') and ariza.lower() not in ('', 'yok', 'arıza yok', 'ariza yok', 'none')):
         return 'dur', ariza[:200]  # bu metin ajana geri döner
     return 'gec', ''
 
