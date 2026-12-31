@@ -110,6 +110,13 @@ class KontrolTest(Base):
         (self.tmp / "ev/.cache/ms-playwright/ffmpeg-1011").mkdir(parents=True)
         self.assertEqual(self.recorder(self.tmp), "tamam")
 
+    def test_ffmpeg_inside_the_project_package(self):
+        project = self.tmp / "sahne"
+        self.assertEqual(self.recorder(project, PLAYWRIGHT_BROWSERS_PATH="0"), "yok")
+        (project / "node_modules/playwright-core/.local-browsers/ffmpeg-1011").mkdir(parents=True)
+        self.assertEqual(self.recorder(project, PLAYWRIGHT_BROWSERS_PATH="0"), "tamam")
+        self.assertEqual(self.recorder(project), "yok")
+
     def test_copy_above_the_project_is_not_installed(self):
         project, above = self.tmp / "kullanici/sahne", self.tmp / "node_modules"
         project.mkdir(parents=True)

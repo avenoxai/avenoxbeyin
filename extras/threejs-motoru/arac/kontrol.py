@@ -213,7 +213,9 @@ def ffmpeg_bak(rapor, proje):
     """Kayıt (--kayit) playwright'in kendi ffmpeg'ini ister. Yalnız önbelleğe bakar, indirmez."""
     ozel = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
     sistem = platform.system()
-    if ozel and ozel != "0":
+    if ozel == "0":  # tarayıcılar paketin kendi klasöründedir
+        kok = proje / "node_modules/playwright-core/.local-browsers"
+    elif ozel:
         kok = Path(ozel)
     elif sistem == "Darwin":
         kok = Path.home() / "Library/Caches/ms-playwright"
