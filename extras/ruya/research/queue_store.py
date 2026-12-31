@@ -2,7 +2,7 @@
 import argparse,hashlib,html,json,os,re,sqlite3,sys,time,uuid
 from pathlib import Path
 from contextlib import closing
-from ruya_files import rename_file,write_file
+from ruya_files import rename_file,sqlite_uri,write_file
 from repeat_review import phrase as _phrase
 from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ruya3_words
 
@@ -64,7 +64,7 @@ def capture(c,vault,home,baseline=None):
     if not index.exists() and not meta(c).get('synthetic_fixture'):
         raise ValueError('index unavailable')
     if index.exists():
-        with closing(sqlite3.connect(index.as_uri()+'?mode=ro',uri=True)) as db:
+        with closing(sqlite3.connect(sqlite_uri(index),uri=True)) as db:
             for path,sha,record,sig,reason in db.execute(
                     "SELECT path,sha,record_id,record_signature,reason FROM docs WHERE coalesce(source_key,'')=''"):
                 docs[path]=(sha,record,sig,reason)
@@ -410,7 +410,7 @@ if __name__=='__main__':
     a.home=a.home.expanduser()
     db=a.home.resolve()/'trial.db'
     if db.is_symlink():raise ValueError('database path')
-    with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True)) as c,c:
+    with closing(sqlite3.connect(sqlite_uri(db,'rw'),uri=True)) as c,c:
         if a.command=='show':
             current=len(display(c,a.vault,a.home))
             total=c.execute("SELECT count(*) FROM cards WHERE state IN (?,?,?,?,'stale')",OPEN).fetchone()[0]

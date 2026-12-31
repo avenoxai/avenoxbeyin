@@ -16,6 +16,7 @@ import sys
 import unicodedata
 
 import delivery
+from ruya_files import sqlite_uri
 from ruya_settings import VERSION as RELEASE, allowed, cleared
 import ozet
 import review
@@ -264,7 +265,7 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
     def stamp(t):
         return _clock(datetime.fromtimestamp(t, now.tzinfo))
 
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3)) as c:
+    with closing(sqlite3.connect(sqlite_uri(db), uri=True, timeout=3)) as c:
         c.execute("PRAGMA query_only=ON")
         c.execute("BEGIN")
         meta = {k: json.loads(v) for k, v in c.execute(

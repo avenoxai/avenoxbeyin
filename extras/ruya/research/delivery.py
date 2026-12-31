@@ -8,6 +8,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
     import ruya_settings as cfg
     from contextlib import closing
     from pathlib import Path
+    from ruya_files import sqlite_uri
     start=time.monotonic()
     vault,state,home=[Path(x).resolve() for x in (vault,state,home)]
     db=home/'trial.db'
@@ -15,7 +16,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
     if (not db.is_file() or db.is_symlink() or (home/'DUR').exists()
             or client not in ('codex','antigravity','claude')):return ''
     try:
-        with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True,timeout=.025)) as c,c:
+        with closing(sqlite3.connect(sqlite_uri(db,'rw'),uri=True,timeout=.025)) as c,c:
             c.execute('BEGIN IMMEDIATE')
             meta={k:json.loads(v) for k,v in c.execute('SELECT k,v FROM meta')}
             now=time.time()
@@ -351,6 +352,7 @@ def _ruya3_guard(c,vault,state):
     import hashlib,json,sqlite3,re
     from contextlib import closing
     from pathlib import Path
+    from ruya_files import sqlite_uri
     current=_ruya3_inventory(vault)
     policy=_ruya3_policy(vault)
     survey=[]  # Taken once, and only when the cheap checks left a card to show.
@@ -382,7 +384,7 @@ def _ruya3_guard(c,vault,state):
             if path not in checked:checked[path]=hashlib.sha256(_ruya3_read(vault,path)).hexdigest()
             if checked[path]!=ref['source_hash']:return False
             if ref.get('record'):
-                with closing(sqlite3.connect((state/'memory.sqlite3').as_uri()+'?mode=ro',uri=True,timeout=.02)) as db:
+                with closing(sqlite3.connect(sqlite_uri(state/'memory.sqlite3'),uri=True,timeout=.02)) as db:
                     row=db.execute('SELECT payload FROM records WHERE id=?',(ref['record'],)).fetchone()
                 if not row:return False
                 canonical=json.dumps(json.loads(row[0]),ensure_ascii=False,sort_keys=True,separators=(',',':'))

@@ -23,6 +23,7 @@ from itertools import dropwhile
 from urllib.parse import unquote, urlsplit
 
 from delivery import _ruya3_headings, _ruya3_loose
+from ruya_files import sqlite_uri
 
 
 SCHEMA = 1
@@ -237,7 +238,7 @@ def visible(line):
 
 
 def open_v3(state):
-    return sqlite3.connect((state / "memory.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=5)
+    return sqlite3.connect(sqlite_uri(state / "memory.sqlite3"), uri=True, timeout=5)
 
 
 def read_state(db):
@@ -466,7 +467,7 @@ class Exclusions:
                 if is_alias(info) or info.st_nlink > 1 or not stat.S_ISREG(info.st_mode):
                     raise ValueError("unsafe history file")
         current = {(sha(t.split()[0].encode()),len(t.split()),sha(t.encode())) for t in self.center}
-        uri = location.as_uri() + ("?mode=rwc" if save else "?mode=ro")
+        uri = sqlite_uri(location, "rwc" if save else "ro")
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db, db:
             if save:
                 db.execute("CREATE TABLE IF NOT EXISTS phrases (prefix TEXT, size INTEGER, digest TEXT PRIMARY KEY)")
@@ -1225,7 +1226,7 @@ class Corpus(Permissions):
     def read_only(self):
         """Use a fresh thread-owned connection for a final pre-dispatch validation."""
         instance = copy(self)
-        instance.db = sqlite3.connect(self.index_path.as_uri() + "?mode=ro", uri=True, timeout=10)
+        instance.db = sqlite3.connect(sqlite_uri(self.index_path), uri=True, timeout=10)
         instance.db.row_factory = sqlite3.Row
         self._add_fold(instance.db)
         try:
