@@ -211,6 +211,14 @@ class StreamAndFindingsTest(Base):
                 (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding(text))}, self.FIRST, True)
                 self.assertIsNone(found["an"])
 
+    def test_confidence_as_a_percentage_or_a_number_in_text(self):
+        for value, expected in ((0.9, "yuksek"), (0.5, "orta"), (0.2, "dusuk"), (1, "yuksek"), (95, "yuksek"),
+                                (60, "orta"), (20, "dusuk"), ("90%", "yuksek"), ("%35", "dusuk"), ("0,6", "orta"),
+                                ("0.9", "yuksek"), ("High", "yuksek"), (8, "belirsiz"), (250, "belirsiz"),
+                                ("8/10", "belirsiz"), (True, "belirsiz"), (None, "belirsiz")):
+            with self.subTest(value=value):
+                self.assertEqual(kg.guven_oku(value), expected)
+
 def fake_agy_factory(responses, calls):
     """Stand-in for kulak_goz.agy_cagir: writes stream-json like the real CLI."""
     def fake(command, cwd, log, err, timeout):

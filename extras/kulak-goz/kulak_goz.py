@@ -1213,11 +1213,20 @@ def json_ayikla(metin):
 
 
 def guven_oku(deger):
-    if isinstance(deger, (int, float)) and not isinstance(deger, bool):
-        return "yuksek" if deger >= 0.8 else "orta" if deger >= 0.5 else "dusuk"
+    """Sözcük, 0-1 arası sayı ya da yüzde (35, "%35", "35%"). Ölçeği belli olmayan sayı (8, 250) belirsizdir."""
     if isinstance(deger, str):
-        return GUVEN.get(deger.strip().lower(), "belirsiz")
-    return "belirsiz"
+        metin = deger.strip().lower()
+        sayi = metin.strip("% ").replace(",", ".")
+        if not re.fullmatch(r"\d+(?:\.\d+)?", sayi):
+            return GUVEN.get(metin, "belirsiz")
+        deger = float(sayi) / (100 if "%" in metin else 1)
+    if not isinstance(deger, (int, float)) or isinstance(deger, bool):
+        return "belirsiz"
+    if deger > 1:
+        if not 10 < deger <= 100:
+            return "belirsiz"
+        deger /= 100
+    return "yuksek" if deger >= 0.8 else "orta" if deger >= 0.5 else "dusuk"
 
 
 def mutlak_zaman(t, bas, bitis, saatli, pay=5.0):
