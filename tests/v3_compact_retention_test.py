@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import run_here
 from v3_package_helpers import inherited_env, run_python
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
@@ -378,11 +379,11 @@ class BackupTest(Base):
         listed = run_python(script, args[:4], self.root, inherited_env(PYTHONIOENCODING='cp1252'))
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual([row['archive'] for row in json.loads(listed.stdout)], [OCTOBER, OCTOBER])
-        result = run_python(script, args, self.root, inherited_env())
+        result = run_here(script, args, self.root, inherited_env())
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'--output', result.stderr)  # it needs --sha256 beside it
         self.assertFalse(recovered.exists())
-        result = run_python(script, [*args, '--sha256', compact._hash(version)], self.root, inherited_env())
+        result = run_here(script, [*args, '--sha256', compact._hash(version)], self.root, inherited_env())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(recovered.read_bytes(), version.encode('utf-8'))
 

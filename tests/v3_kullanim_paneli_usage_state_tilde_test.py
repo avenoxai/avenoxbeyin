@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, isolated_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, isolated_env
 
 
 def load(name):
@@ -58,7 +59,7 @@ class TildeTest(unittest.TestCase):
             (self.home / (name + '.json')).write_text(json.dumps(hook), encoding='utf-8')
         args = ['~/base.jsonl', '~/en.jsonl', '--baseline-hook', '~/base.json', '--enabled-hook', '~/en.json',
                 '--vault', '~/kasa-Şule']
-        proc = run_python(ROOT / 'scripts/measure_codex_context.py', args, self.cwd, self.env)
+        proc = run_here(ROOT / 'scripts/measure_codex_context.py', args, self.cwd, self.env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
         self.assertEqual(report['baseline']['session_start_context_bytes'], len(b'merhaba'))

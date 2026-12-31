@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 import unittest
 
-from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
+from v3_in_process import install_here
+from v3_package_helpers import ScratchDirectory, inherited_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 GUIDANCE = 'check that the target is outside the vault, even when cwd is the vault; if the user points inside it, ask first.'
@@ -19,7 +20,7 @@ class ExternalProjectBoundaryTest(unittest.TestCase):
             (vault / 'AGENTS.md').write_text(user_text, encoding='utf-8')
             env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1')
             for _ in range(2):
-                result = run_installer(vault, state, env, timeout=120, text=True)
+                result = install_here(vault, state, env, cwd=ROOT, text=True, repeated=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 agents = (vault / 'AGENTS.md').read_text(encoding='utf-8')
                 self.assertTrue(agents.startswith(user_text))

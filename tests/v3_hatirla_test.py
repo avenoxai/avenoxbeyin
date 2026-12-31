@@ -858,8 +858,11 @@ class InstalledEntryTest(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def entry(self, *args, **extra):
-        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], capture_output=True, text=True,
-                              encoding='utf-8', cwd=self.root, timeout=120, env=dict(self.env, **extra))
+        if not extra:
+            done = as_text(beyin_here(self.vault, self.env, *args))
+        else:
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], capture_output=True, text=True,
+                                  encoding='utf-8', cwd=self.root, timeout=120, env=dict(self.env, **extra))
         self.assertEqual(done.returncode, 0, done.stderr)
         return done
 

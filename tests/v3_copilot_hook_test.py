@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import unittest
 
-from v3_package_helpers import HANG_GUARD, ScratchDirectory, isolated_env, run_installer, run_python
+from v3_in_process import beyin_here
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, isolated_env, run_installer
 
 
 class CopilotHookTest(unittest.TestCase):
@@ -41,7 +42,7 @@ class CopilotHookTest(unittest.TestCase):
             '# Çınar vapuru\nÇınar vapuru salı günü Akasya iskelesinden kalkıyor.\n', encoding='utf-8')
         (self.vault / 'Çizelge.md').write_text(
             '---\nvisibility: private\n---\n# Çınar vapuru\nÇınar vapuru için saklı bilgi.\n', encoding='utf-8')
-        run_python('beyin.py', ['sync'], self.vault, self.env).check_returncode()
+        beyin_here(self.vault, self.env, 'sync').check_returncode()
         question = 'Çınar vapuru hangi iskeleden kalkıyor?'
         start = self.hook('SessionStart', source='startup', initial_prompt=question)
         self.assertEqual(set(start), {'additionalContext'})

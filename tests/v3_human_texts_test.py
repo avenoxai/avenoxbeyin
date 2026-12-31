@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 from v3_entry_test import InstalledCase
-from v3_package_helpers import run_python
+from v3_in_process import run_here
 
 LOADED = ('import runpy, sys; sys.argv = sys.argv[1:]\n'
           'try: runpy.run_path(sys.argv[0], run_name="__main__")\n'
@@ -18,7 +18,7 @@ class HumanTextsTest(InstalledCase):
         self.texts = self.vault / '.claude/scripts/beyin_v3_human.py'
 
     def run_beyin(self, *args):
-        return run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+        return run_here(self.vault / 'beyin.py', args, self.vault, self.env)
 
     def test_only_a_person_loads_them_and_an_update_command_never_does(self):
         for args, expected in ((['doctor', '--human'], 'True'), (['doctor', '--json'], 'False'),
