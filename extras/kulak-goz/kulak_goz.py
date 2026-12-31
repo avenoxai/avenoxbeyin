@@ -1339,7 +1339,8 @@ def bulgular_md(rapor):
     if ozetler:
         satirlar += ["", "## Dilim özetleri", ""]
         for d in ozetler:
-            satirlar.append(f"- Dilim {d['no']} ({d['aralik']}): {d['ozet']}")
+            # Çok satırlı özet kendi maddesinin altında kalsın, raporun başlığı ya da maddesi olmasın.
+            satirlar.append(re.sub(r"\n(?=[^\n])", "\n  ", f"- Dilim {d['no']} ({d['aralik']}): {d['ozet']}"))
     okunamayan = [d for d in rapor["dilimler"] if d["durum"] == "cevap_okunamadi"]
     if okunamayan:
         satirlar += ["", "## Okunamayan yanıtlar", ""]
