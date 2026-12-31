@@ -15,6 +15,7 @@ import beyin_v3_index as index_settings
 import beyin_v3_projects as projects
 import beyin_v3_workspaces as workspaces
 from beyin_v3_sync import SyncEngine
+from v3_in_process import as_text, run_here
 from v3_package_helpers import inherited_env
 
 
@@ -401,37 +402,33 @@ class NoteCreateProjectPathsTest(unittest.TestCase):
             'note-create',
             '--file', '-',
         ]
-        ok = subprocess.run(
-            cmd,
-            input=json.dumps({
+        ok = as_text(run_here(
+            ROOT / 'scripts/beyin_v3.py',
+            ['--vault', str(self.vault), '--state', str(self.state), '--json', 'note-create', '--file', '-'],
+            self.vault,
+            env,
+            {
                 'source': 'projects/kitchen/Kurallar.md',
                 'text': '# Kitchen Rules\n- Label dates.\n',
                 'metadata': {},
-            }),
-            text=True,
-            encoding='utf-8',
-            capture_output=True,
-            env=env,
-            timeout=30,
-        )
+            },
+        ))
         self.assertEqual(ok.returncode, 0, ok.stderr)
         out = json.loads(ok.stdout)
         self.assertEqual(out['status'], 'succeeded')
         self.assertEqual(out['source'], 'projects/kitchen/Kurallar.md')
 
-        rejected = subprocess.run(
-            cmd,
-            input=json.dumps({
+        rejected = as_text(run_here(
+            ROOT / 'scripts/beyin_v3.py',
+            ['--vault', str(self.vault), '--state', str(self.state), '--json', 'note-create', '--file', '-'],
+            self.vault,
+            env,
+            {
                 'source': 'daily/2026-11-28.md',
                 'text': 'Daily entry.\n',
                 'metadata': {},
-            }),
-            text=True,
-            encoding='utf-8',
-            capture_output=True,
-            env=env,
-            timeout=30,
-        )
+            },
+        ))
         self.assertEqual(rejected.returncode, 1, rejected.stdout)
         err = json.loads(rejected.stderr)
         self.assertEqual(err['error'], 'ValueError')

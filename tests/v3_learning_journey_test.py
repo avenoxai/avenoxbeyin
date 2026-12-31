@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from v3_in_process import run_here
 from v3_learning_candidate_test import LearningCase, session_key
 from v3_package_helpers import patient_hook, run_python, snapshot
 
@@ -18,8 +19,8 @@ class LearningJourneyTest(LearningCase):
         script = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
         event = dict(hook_event_name='UserPromptSubmit', session_id=session,
                      event_id='turn-' + session, cwd=str(self.vault)) | kwargs
-        call = run_python(script, ['--vault', self.vault, '--state', self.state, '--harness', 'codex'],
-                          self.vault, self.env, event)
+        call = run_here(script, ['--vault', self.vault, '--state', self.state, '--harness', 'codex'],
+                        self.vault, self.env, event)
         self.assertEqual(call.returncode, 0, call.stderr)
         self.assertFalse((self.state / 'hook-error.json').exists())
         return json.loads(call.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
