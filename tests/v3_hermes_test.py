@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import run_here
-from v3_package_helpers import (ROOT, ScratchDirectory, isolated_env, patient_install, run_installer, run_python)
+from v3_package_helpers import (ROOT, ScratchDirectory, isolated_env, patient_install, run_installer)
 SCRIPTS = ROOT / 'template/.claude/scripts'
 MODULE = SCRIPTS / 'beyin_v3_hermes.py'
 
@@ -327,7 +327,7 @@ class HermesHarnessTest(HermesCase):
         self.assertIn('notes/klima.md', later['context'])
         self.assertIsNone(ctx.hooks['on_session_finalize'][0](session_id='shim-1'))
         args = ['--vault', self.vault, '--state', self.state, '--harness', 'hermes', '--drain-queue']
-        run_python(self.vault / '.claude/scripts/beyin_v3_hook.py', args, self.vault, self.env).check_returncode()
+        run_here(self.vault / '.claude/scripts/beyin_v3_hook.py', args, self.vault, self.env).check_returncode()
         done = [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-done').glob('*.json')]
         self.assertEqual({e['harness'] for e in done}, {'hermes'})
         self.assertEqual({e['event'] for e in done}, {'SessionStart', 'UserPromptSubmit', 'SessionEnd'})

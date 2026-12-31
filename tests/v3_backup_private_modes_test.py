@@ -9,7 +9,7 @@ import sys
 import unittest
 from unittest import mock
 
-from v3_in_process import run_here
+from v3_in_process import as_text, beyin_here, run_here
 from v3_bridge_test import BridgeFixture, ROOT, bridge
 from v3_package_helpers import ScratchDirectory, clean_environ, install
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -57,9 +57,7 @@ class BackupPrivateModesTest(BridgeFixture):
         self.write_secret(local)
         for _ in range(3):
             # The installed entry the doctor points users to; it sets no umask of its own.
-            result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'hook-reconcile', '--force',
-                                     '--json'], cwd=self.vault, env=self.env, capture_output=True, text=True,
-                                    encoding='utf-8', timeout=120)
+            result = as_text(beyin_here(self.vault, self.env, 'hook-reconcile', '--force', '--json'))
             self.assertEqual(result.returncode, 0, result.stderr)
             local.chmod(0o600)
         backups = [p for p in local.parent.glob(local.name + '*') if p != local]

@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_in_process import beyin_here
+from v3_package_helpers import install, isolated_env
 
 ROOT = Path(__file__).resolve().parents[1]
 CLAUDE, KIRO, CODEX = '.claude/settings.local.json', '.kiro/hooks/beyin-v3.json', '.codex/hooks.json'
@@ -67,7 +68,7 @@ class MovedVaultHooksTest(unittest.TestCase):
         before = {name: json.loads((self.vault / name).read_text(encoding='utf-8')) for name in files}
         codex = before[CODEX]['hooks']['Stop'][0]['hooks'][0]['command']
         self.assertFalse(codex.startswith('test -f'), codex)
-        repaired = run_python(self.vault / 'beyin.py', ['hook-reconcile', '--force'], self.vault, self.env)
+        repaired = beyin_here(self.vault, self.env, 'hook-reconcile', '--force')
         self.assertEqual(repaired.returncode, 0, repaired.stderr)
         for name in files:
             with self.subTest(file=name):

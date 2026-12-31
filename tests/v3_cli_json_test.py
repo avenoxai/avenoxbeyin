@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import unittest
 
-from v3_in_process import run_here
-from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, install, isolated_env, snapshot
+from v3_in_process import install_here, run_here
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, isolated_env, snapshot
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 
@@ -46,7 +46,7 @@ class CliJsonModeTest(unittest.TestCase):
             (('bridge', '--harness', 'claude', '--install'), '--project-root is required')])
 
     def test_installed_usage_including_update_rollback_recover(self):
-        done = install(self.vault, self.state, self.env)
+        done = install_here(self.vault, self.state, self.env, '--version', '3.0.0', repeated=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         entry = self.vault / 'beyin.py'
         self.check_usage(entry, ['--json'], self.common + [
