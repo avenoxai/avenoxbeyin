@@ -14,6 +14,27 @@ import render_codex_hooks as codex
 
 
 class HookRendererInputTest(unittest.TestCase):
+    def test_codex_refresh_preserves_similarly_named_user_hooks(self):
+        vault = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        destination = vault / '.codex' / 'hooks.json'
+        destination.parent.mkdir()
+        custom = [
+            {'type': 'command', 'command': '/example/.codex/hooks/session-start.sh.local'},
+            {'type': 'command', 'command': 'pwsh -File "/example/.claude/hooks/session-start.ps1.bak"'},
+            {'type': 'command', 'command': '/example/.claude/hooks/session-start.sh-extra'},
+        ]
+        old = {'type': 'command', 'command': "'/old space/.codex/hooks/session-start.sh'"}
+        payload = {'hooks': {'SessionStart': [{'hooks': [old, *custom]}]}}
+        for platform in ('posix', 'windows'):
+            with self.subTest(platform=platform):
+                destination.write_text(json.dumps(payload), encoding='utf-8')
+                for _ in range(2):
+                    codex.write(vault, platform)
+                    groups = json.loads(destination.read_text(encoding='utf-8'))['hooks']['SessionStart']
+                    self.assertEqual(groups[0]['hooks'], custom)
+                    self.assertEqual(len(groups), 2)
+                    self.assertEqual(len(groups[1]['hooks']), 1)
+
     def test_missing_python_executable_is_rejected(self):
         for executable in (None, ''):
             with self.subTest(executable=executable), patch.object(sys, 'executable', executable):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import sys
@@ -38,7 +39,9 @@ def _managed(entry) -> bool:
     if not isinstance(entry, dict):
         return False
     command = str(entry.get("command", "")).replace("\\", "/")
-    return any(fragment in command for fragment in _RUNNERS)
+    # A user script may extend a runner name, e.g. session-start.sh.local.
+    return any(re.search(re.escape(fragment) + r"""(?=$|[\s'"])""", command)
+               for fragment in _RUNNERS)
 
 
 def render(vault: Path, platform: str) -> dict[str, Any]:
