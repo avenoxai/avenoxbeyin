@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 
+from v3_in_process import as_text, install_here, run_here
 from v3_package_helpers import (ROOT, ScratchDirectory, build_package, install, isolated_env, patient_hook,
                                     patient_install, warm_installed_runtime, without_hook_client,
                                     without_hook_clock)
@@ -102,15 +103,14 @@ class PiHarnessTest(unittest.TestCase):
         self.assertEqual(self.cli('sync').returncode, 0)
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *map(str, args)],
-                              input=stdin, capture_output=True, text=True, encoding='utf-8',
-                              cwd=self.vault, env=self.env, timeout=60)
+        payload = json.loads(stdin) if stdin is not None else None
+        return as_text(run_here(self.vault / 'beyin.py', args, self.vault, self.env, payload=payload))
 
     def hook(self, event, harness='pi', session_id='pi-1', **extra):
-        return subprocess.run([sys.executable, str(patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py')),
-                               '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
-                              input=json.dumps(dict(hook_event_name=event, session_id=session_id, **extra)),
-                              capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+        script = patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        args = ['--vault', self.vault, '--state', self.state, '--harness', harness]
+        return as_text(run_here(script, args, self.vault, self.env,
+                                payload=dict(hook_event_name=event, session_id=session_id, **extra)))
 
     def drive(self, steps, cwd=None, flags=None, **env):
         result = subprocess.run([BUN, 'run', str(self.driver)],
@@ -132,8 +132,7 @@ class PiHarnessTest(unittest.TestCase):
         manifest = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
         self.assertIn('.pi/extensions/beyin-v3.ts', manifest['files'])
         self.assertIn('.claude/scripts/beyin_v3_pi.py', manifest['files'])
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                                 '--state', str(self.state), '--uninstall'], env=self.env, capture_output=True)
+        result = install_here(self.vault, self.state, self.env, '--uninstall')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.plugin.exists())
 
@@ -184,12 +183,12 @@ class PiHarnessTest(unittest.TestCase):
         project.mkdir(parents=True)
         outputs = []
         for harness in ('claude', 'codex', 'pi'):
-            command = [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
-                       '--vault', str(self.vault), '--state', str(self.state), '--harness', harness,
-                       '--project-root', str(project.parent)]
-            result = subprocess.run(command, input=json.dumps(dict(hook_event_name='SessionStart',
-                                    session_id='same-real-session', cwd=str(project))), env=self.env,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=30)
+            result = as_text(run_here(self.vault / '.claude/scripts/beyin_v3_bridge.py',
+                                      ['--vault', self.vault, '--state', self.state, '--harness', harness,
+                                       '--project-root', project.parent],
+                                      self.vault, self.env,
+                                      payload=dict(hook_event_name='SessionStart',
+                                                   session_id='same-real-session', cwd=str(project))))
             self.assertEqual(result.returncode, 0, result.stderr)
             text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
             outputs.append(text.replace('harness=' + harness, 'harness=CLIENT')
@@ -208,10 +207,10 @@ class PiHarnessTest(unittest.TestCase):
         before = sorted(p.relative_to(home).as_posix() for p in home.rglob('*'))
         for mode in ('--print-config', '--install', '--uninstall'):
             with self.subTest(mode=mode):
-                result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
-                                         '--vault', str(self.vault), '--state', str(self.state), '--harness', 'pi',
-                                         '--project-root', str(project), mode],
-                                        capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                result = as_text(run_here(self.vault / '.claude/scripts/beyin_v3_bridge.py',
+                                          ['--vault', self.vault, '--state', self.state, '--harness', 'pi',
+                                           '--project-root', project, mode],
+                                          self.vault, self.env))
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn('Pi uses the installed extension with --beyin-project-root', result.stderr)
         self.assertEqual(sorted(p.relative_to(home).as_posix() for p in home.rglob('*')), before)
@@ -365,15 +364,15 @@ class PiHarnessTest(unittest.TestCase):
         self.assertIn(pi_hash[:24], pi_reminder['reason'])
 
         def agy_stop(event_id):
-            result = subprocess.run(
-                [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
-                 '--vault', str(self.vault), '--state', str(self.state),
+            result = as_text(run_here(
+                self.vault / '.claude/scripts/beyin_v3_hook.py',
+                ['--vault', self.vault, '--state', self.state,
                  '--harness', 'antigravity', '--event', 'Stop'],
-                input=json.dumps({'conversationId': 'ag-nested', 'hookEventName': 'Stop',
-                                  'fullyIdle': True, 'continuationActive': False,
-                                  'lastUserInput': 'not yaz', 'workspacePaths': [str(self.vault)],
-                                  'event_id': event_id}),
-                capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                self.vault, self.env,
+                payload={'conversationId': 'ag-nested', 'hookEventName': 'Stop',
+                         'fullyIdle': True, 'continuationActive': False,
+                         'lastUserInput': 'not yaz', 'workspacePaths': [str(self.vault)],
+                         'event_id': event_id}))
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
@@ -547,7 +546,7 @@ class PiHarnessTest(unittest.TestCase):
         patient_install(other)
         (other / 'notes').mkdir()
         (other / 'notes/train.md').write_text('Tren takvimi Ankara pazartesi.\n', encoding='utf-8')
-        sync = subprocess.run([sys.executable, str(other / 'beyin.py'), 'sync'], env=env, capture_output=True)
+        sync = run_here(other / 'beyin.py', ['sync'], other, env)
         self.assertEqual(sync.returncode, 0, sync.stderr)
         plugin = other / '.pi/extensions/beyin-v3.ts'
         source = plugin.read_text(encoding='utf-8')

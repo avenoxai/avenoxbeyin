@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir, closing, suppress
 import io
 from datetime import datetime
+from v3_in_process import run_here
 from v3_package_helpers import (HANG_GUARD, ROOT, INSTALLER, ScratchDirectory, clean_environ,
                                 isolated_env, isolated_path, patient_hook, run_installer, without_hook_client,
                                 without_hook_clock, run_python)
@@ -140,7 +141,7 @@ class HookInstallerTest(unittest.TestCase):
             output = hook_output(self.vault, self.state, self.env, harness, payload, extra or ())
         else:
             args = ['--vault', self.vault, '--state', self.state, '--harness', harness, *(extra or ())]
-            result = run_python(script, args, self.vault, self.env, payload)
+            result = run_here(script, args, self.vault, self.env, payload)
             result.check_returncode()
             output = result.stdout
         line, = output.splitlines()
@@ -575,7 +576,7 @@ class HookInstallerTest(unittest.TestCase):
 
         def cli(command):
             args = ['--vault', self.vault, '--state', self.state, command]
-            done = run_python(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
+            done = run_here(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
             done.check_returncode()
             return json.loads(done.stdout)
 
@@ -1224,7 +1225,7 @@ class HookInstallerTest(unittest.TestCase):
             env = dict(self.env, **({'CLAUDE_CODE_SESSION_ID': session} if session else {}))
             args = ['--vault', self.vault, '--state', self.state, 'note-create', '--file', '-']
             note = dict(source=f'notes/{name}.md', text=f'# Synthetic {name}\n')
-            return run_python(ROOT / 'scripts/beyin_v3.py', args, self.vault, env, note)
+            return run_here(ROOT / 'scripts/beyin_v3.py', args, self.vault, env, note)
         self.lifecycle('UserPromptSubmit', 'bash-write', prompt='not yaz')
         self.assertEqual(write('bash-write', 'bash-write').returncode, 0)
         self.assertEqual(self.lifecycle('Stop', 'bash-write')['decision'], 'block')
@@ -1912,7 +1913,7 @@ print(any(m in sys.modules for m in ('beyin_v3', 'beyin_v3_preferences', 'beyin_
 
     def doctor_report(self):
         args = ['--vault', self.vault, '--state', self.state, 'doctor']
-        result = run_python(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
+        result = run_here(ROOT / 'scripts/beyin_v3.py', args, self.vault, self.env)
         result.check_returncode()
         return json.loads(result.stdout)
 

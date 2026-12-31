@@ -7,7 +7,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env, run_python
+from v3_in_process import run_here
+from v3_package_helpers import ScratchDirectory, clean_environ, install, isolated_env
 from v3_perf_budget_test import installed_runtime
 
 PARTS = {'version': 1, 'parts': {'hooks/claude': 'replaced', 'hooks/codex': 'replaced'}}
@@ -27,7 +28,7 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         self.cache = self.state / 'search.sqlite3'
 
     def sync(self, *args):
-        result = run_python('beyin.py', ['sync', '--json', *args], self.vault, self.env)
+        result = run_here(self.vault / 'beyin.py', ['sync', '--json', *args], self.vault, self.env)
         result.check_returncode()
         return json.loads(result.stdout)
 
@@ -67,7 +68,7 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         (self.vault / 'Kuzey.md').write_text('# Kuzey\nTurnusol feneri yeşile boyanacak.\n', encoding='utf-8')
         self.assertEqual(self.sync('--passages')['passages']['status'], 'complete')
         self.assertNotEqual(self.cache.read_bytes(), before[1])
-        human = run_python('beyin.py', ['sync', '--passages', '--human'], self.vault, self.env)
+        human = run_here(self.vault / 'beyin.py', ['sync', '--passages', '--human'], self.vault, self.env)
         human.check_returncode()
         self.assertIn('Pasaj önbelleği hazır', human.stdout.decode('utf-8'))
 

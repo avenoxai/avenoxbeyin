@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-from v3_package_helpers import HANG_GUARD, isolated_env, run_installer, run_python
+from v3_in_process import run_here
+from v3_package_helpers import HANG_GUARD, isolated_env, run_installer
 
 
 class CursorHooksTest(unittest.TestCase):
@@ -45,7 +46,7 @@ class CursorHooksTest(unittest.TestCase):
         (self.vault / 'Kapali.md').write_text(
             '---\nvisibility: private\n---\n# Turnusol\nTurnusol feneri PRIVATE_MARKER\n', encoding='utf-8')
         cli = self.vault / 'beyin.py'
-        run_python(cli, ['sync'], self.vault, self.env).check_returncode()
+        run_here(cli, ['sync'], self.vault, self.env).check_returncode()
         opening = self.send('SessionStart', 'sessionStart', session_id='kule', is_background_agent=False,
                             composer_mode='agent')
         answer = self.send('UserPromptSubmit', 'beforeSubmitPrompt', prompt='Turnusol feneri hangi renge boyanacak?',
@@ -66,11 +67,11 @@ class CursorHooksTest(unittest.TestCase):
         self.assertIn('Receipt session=' + session, context)
         self.assertEqual(stop['decision'], 'block')
         self.assertIn('--session ' + session, stop['reason'])
-        run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
-                   ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
-                   self.vault, self.env).check_returncode()
-        receipt = run_python(cli, ['receipt', '--harness', 'claude', '--session', session, '--event-id', 'paint',
-                                   '--summary', 'Fener boyandı.', '--ref', self.note.name], self.vault, self.env)
+        run_here(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                 ['--vault', self.vault, '--state', self.state, '--harness', 'claude', '--drain-queue'],
+                 self.vault, self.env).check_returncode()
+        receipt = run_here(cli, ['receipt', '--harness', 'claude', '--session', session, '--event-id', 'paint',
+                                 '--summary', 'Fener boyandı.', '--ref', self.note.name], self.vault, self.env)
         receipt.check_returncode()
         self.assertEqual(json.loads(receipt.stdout)['evidence']['refs'], {self.note.name: 'observed'})
 

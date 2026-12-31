@@ -7,7 +7,8 @@ import runpy
 import sys
 import unittest
 
-from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, install, patient_install, run_python
+from v3_in_process import run_here
+from v3_package_helpers import ROOT, ScratchDirectory, isolated_env, install, patient_install
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_companion as companion
@@ -29,7 +30,7 @@ class InstalledHook(unittest.TestCase):
         (cls.vault / 'notes').mkdir(exist_ok=True)
         (cls.vault / 'notes/calibration.md').write_bytes(
             b'# Nebula\nNebula calibration uses quartz. SYNTHETIC_CLOCK_SOURCE\n')
-        run_python(cls.vault / 'beyin.py', ['sync'], cls.vault, cls.env).check_returncode()
+        run_here(cls.vault / 'beyin.py', ['sync'], cls.vault, cls.env).check_returncode()
 
     def context(self, harness, event, prompt='', bridge=False, **fields):
         cwd = self.vault.parent / 'project' if bridge else self.vault
@@ -40,7 +41,7 @@ class InstalledHook(unittest.TestCase):
             args.extend(['--project-root', cwd])
         session = harness + '-' + event
         data = dict(hook_event_name=event, session_id=session, conversationId=session, cwd=str(cwd), prompt=prompt)
-        result = run_python(self.vault / '.claude/scripts' / script, args, cwd, self.env, dict(data, **fields))
+        result = run_here(self.vault / '.claude/scripts' / script, args, cwd, self.env, dict(data, **fields))
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
         if 'injectSteps' in output:

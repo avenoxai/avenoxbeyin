@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_in_process import as_text, run_here
 from v3_package_helpers import inherited_env, patient_hook, patient_install, without_hook_client, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,13 +182,13 @@ class OpenCodeHarnessTest(unittest.TestCase):
         self.cli('sync')  # like a real vault: sources indexed before the first client turn
 
     def cli(self, *args, stdin=None):
-        return subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *args], input=stdin,
-                              capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
+        payload = json.loads(stdin) if stdin is not None else None
+        return as_text(run_here(self.vault / 'beyin.py', args, self.vault, dict(os.environ), payload=payload))
 
     def hook(self, harness, payload, *extra):
-        return subprocess.run([sys.executable, str(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')), '--vault', str(self.vault),
-                               '--state', str(self.state), '--harness', harness, *extra],
-                              input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8')
+        script = patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        args = ['--vault', self.vault, '--state', self.state, '--harness', harness, *extra]
+        return as_text(run_here(script, args, self.vault, dict(os.environ), payload=payload))
 
     def drive(self, parents=None, driver=DRIVER):
         # The service runs somewhere else; only the session carries the project directory.
