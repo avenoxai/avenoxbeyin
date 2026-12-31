@@ -9,7 +9,6 @@ import sys
 import tempfile
 import time
 
-from beyin_v3_files import write_file
 from beyin_v3_managed import within
 from beyin_v3_scheduled import _lock
 import beyin_v3_yedek_files as files
@@ -107,7 +106,7 @@ def _setup(args, vault, state, home, current):
     recipient = pack.setup(identity, create=not args.mevcut)
     config = {'vault': str(vault), 'remote': remote, 'recipient': recipient,
               'profile': os.urandom(16).hex(), 'separate_git': args.ayri_git}
-    write_file(home / 'config.json', pack.encode(config), mode=0o600)
+    files.write_file(home / 'config.json', pack.encode(config), mode=0o600)
     return {'status': 'ready', 'message': 'Deneme başarıyla açıldı. Henüz gönderim yapılmadı. '
             'Anahtarı ayrı bir yerde sakla. Kapsamı kontrol edip yedek al komutunu çalıştır.'}
 
@@ -131,7 +130,7 @@ def _restore(args, vault, state, home, config, last):
         count, actual = pack.restore(store, target, identity, proof)
     verified = bool(proof)
     if config and remote == config['remote'] and verified:
-        write_file(home / 'verified.json', pack.encode({'proof': actual, 'at': _now()}))
+        files.write_file(home / 'verified.json', pack.encode({'proof': actual, 'at': _now()}))
     return {'status': 'restored', 'files': count, 'revision': revision, 'verified_source': verified,
             'message': 'Dosyalar yeni klasöre yazıldı. Kullanmadan önce kişisel gizlilik ayarlarını yeniden kur.'}
 
@@ -162,18 +161,18 @@ def _run(args, vault, state, home):
                 'last_restore': verified.get('at') if verified.get('proof') == last.get('proof') else None,
                 'pending': (profile / 'pending').exists()}
     profile.mkdir(mode=0o700, exist_ok=True)
-    write_file(profile / 'pending', b'1')
+    files.write_file(profile / 'pending', b'1')
     if not config['separate_git'] and _in_git(vault):
         raise ValueError('Kasa artık Git içinde. Açık gönderimleri denetle.')
     if _remote(config['remote'], vault, state) != config['remote']:
         raise ValueError('Yedek hedefi değişti.')
     manifest, changed = pack.publish(vault, state, profile, config, last)
     manifest['at'] = _now()
-    write_file(profile / 'last.json', pack.encode(manifest), mode=0o600)
-    (profile / 'pending').unlink()
+    files.write_file(profile / 'last.json', pack.encode(manifest), mode=0o600)
+    files.remove_file(profile / 'pending')
     for item in (profile / 'cache').iterdir():
         if re.fullmatch(r'[a-f0-9]{32}\.age', item.name) and item.name not in manifest['objects']:
-            item.unlink(missing_ok=True)
+            files.remove_file(item)
     return {'status': 'saved', 'files': len(manifest['files']), 'encrypted': changed,
             'revision': manifest['revision'], 'proof': manifest['proof'],
             'message': 'Gönderim tamamlandı. Kurtarma için sürüm kimliğini ve doğrulama kodunu depodan ayrı sakla.'}

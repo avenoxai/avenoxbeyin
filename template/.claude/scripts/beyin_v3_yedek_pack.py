@@ -5,11 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
-from beyin_v3_files import write_file
 from beyin_v3_devices import find_executable
 import beyin_v3_yedek_files as files
 
@@ -92,7 +90,7 @@ def prepare(vault, state, store, recipient, previous):
     def flush():
         if group:
             sealed = encrypt(bytes(pending), recipient)
-            write_file(store / group, sealed)
+            files.write_file(store / group, sealed)
             expected[group] = digest(sealed)
             pending.clear()
 
@@ -126,7 +124,7 @@ def link_object(source, dest):
     try:
         os.link(source, dest)
     except OSError:
-        shutil.copyfile(source, dest)
+        files.write_file(dest, source.read_bytes(), durable=False)
 
 
 def _stamp(config, manifest):
@@ -153,7 +151,7 @@ def publish(vault, state, profile, config, previous):
             expected['head.age'] = previous['proof']
         else:
             sealed = encrypt(encode(manifest), config['recipient'])
-            write_file(store / 'head.age', sealed)
+            files.write_file(store / 'head.age', sealed)
             expected['head.age'] = digest(sealed)
         revision = transport.push(store, config['remote'], expected=expected)
         # Only ciphertext lives here. 'last.json' is committed by the caller
@@ -161,7 +159,7 @@ def publish(vault, state, profile, config, previous):
         cache.mkdir(exist_ok=True, mode=0o700)
         for name in expected:
             if not (cache / name).exists() or name == 'head.age' and expected[name] != previous.get('proof'):
-                os.replace(store / name, cache / name)
+                files.replace_file(store / name, cache / name)
         manifest.update(proof=expected['head.age'], revision=revision, stamp=_stamp(config, manifest))
         return manifest, changed
 
@@ -218,5 +216,5 @@ def restore(store, target, identity, proof):
                     raise ValueError(BAD)
         if os.path.lexists(target):
             raise ValueError('Geri yükleme için yeni bir klasör adı seç.')
-        output.rename(target)
+        files.rename_file(output, target)
     return len(manifest['files']), digest(head)

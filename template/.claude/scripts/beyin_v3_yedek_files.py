@@ -5,6 +5,12 @@ import re
 import stat
 import unicodedata
 
+try:
+    from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+except ImportError:
+    # These commands need a complete installation, never fall back to in-place writes.
+    raise ImportError('Yedek için eksik kurulumu önce beyin.py recover ile tamamla.') from None
+
 from beyin_v3_notes import MAX_SOURCE_BYTES, validate_source_name
 from beyin_v3_source_paths import EXCLUDED_FILES
 

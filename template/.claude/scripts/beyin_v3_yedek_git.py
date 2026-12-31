@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from beyin_v3_devices import find_git
-from beyin_v3_files import write_file
+from beyin_v3_yedek_files import write_file
 
 REF = 'refs/heads/beyin-yedek'
 PENDING = 'refs/beyin/pending'
