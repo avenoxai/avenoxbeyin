@@ -396,29 +396,32 @@ def ingest(state, projects_dir=None):
         con = connect(state)
         started, changed, scanned, failed = time.time(), 0, 0, 0
         known = {r['path']: tuple(r)[1:] for r in con.execute('SELECT path, mtime, size, project FROM files')}
-        for path, session, project, agent_id, agent_type in _discover(root):
-            scanned += 1
-            # Linux'ta UTF-8 olmayan dosya/klasör adı surrogateescape ile gelir; ambara yazılabilir hale getir.
-            session, project = _str(session), _str(project)
-            agent_id = None if agent_id is None else _str(agent_id)
-            try:
-                st = path.stat()
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
-            f = _str(str(path))
-            if known.get(f) == (st.st_mtime, st.st_size, project):
-                continue
-            try:
-                data = parse_file(path, agent_type)
-            except Exception:
-                # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
-                # dosya kaydedilmediği için sonraki taramada yeniden denenir.
-                failed += 1
-                continue
-            try:
-                with con:
+        with con:
+            if not con.in_transaction:
+                con.execute('BEGIN')
+            for path, session, project, agent_id, agent_type in _discover(root):
+                scanned += 1
+                # Linux'ta UTF-8 olmayan dosya/klasör adı surrogateescape ile gelir; ambara yazılabilir hale getir.
+                session, project = _str(session), _str(project)
+                agent_id = None if agent_id is None else _str(agent_id)
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue  # klasör, FIFO ya da aygıt transkript değildir; açmak taramayı kilitleyebilir
+                f = _str(str(path))
+                if known.get(f) == (st.st_mtime, st.st_size, project):
+                    continue
+                try:
+                    data = parse_file(path, agent_type)
+                except Exception:
+                    # Bir dosyanın okunamaması ya da beklenmeyen bozukluğu diğer transkriptleri durdurmaz;
+                    # dosya kaydedilmediği için sonraki taramada yeniden denenir.
+                    failed += 1
+                    continue
+                con.execute('SAVEPOINT ingest_file')
+                try:
                     for table in ('requests', 'hooks', 'tools'):
                         con.execute(f'DELETE FROM {table} WHERE file=?', (f,))
                     con.executemany(
@@ -441,14 +444,16 @@ def ingest(state, projects_dir=None):
                                         (session, ts, project, ctx, json.dumps(parts, ensure_ascii=False)))
                     con.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)',
                                 (f, st.st_mtime, st.st_size, session, project, agent_id, agent_type, time.time()))
-            except _WRITE_ERRORS:
-                # 'with con' yarım yazımı geri aldı; dosya kaydedilmedi, sonraki taramada yeniden denenir.
-                failed += 1
-                continue
-            changed += 1
-        con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)",
-                    (datetime.now().astimezone().isoformat(timespec='seconds'),))
-        con.commit()
+                except _WRITE_ERRORS:
+                    # Savepoint yarım yazımı geri aldı; dosya kaydedilmedi, sonraki taramada yeniden denenir.
+                    con.execute('ROLLBACK TO ingest_file')
+                    con.execute('RELEASE ingest_file')
+                    failed += 1
+                    continue
+                con.execute('RELEASE ingest_file')
+                changed += 1
+            con.execute("INSERT OR REPLACE INTO meta VALUES('last_ingest', ?)",
+                        (datetime.now().astimezone().isoformat(timespec='seconds'),))
         result = {'durum': 'tamam', 'taranan': scanned, 'guncellenen': changed, 'sure_sn': round(time.time() - started, 1)}
         if failed:
             result['hatali'] = failed
