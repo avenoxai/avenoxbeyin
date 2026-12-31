@@ -1196,6 +1196,9 @@ def companion_compact_lines(result):
     if result.get('status') == 'needs_attention' and not result.get('files'):
         lines.append('Sınır ayarı okunamadı; hiçbir şey taşınmadı.' if result.get('limits_file') == 'invalid'
                      else 'Birden fazla companion klasörü var; hiçbir şey taşınmadı.')
+    if 'relinked_records' in result:
+        lines.append(_say('Eski biçimli arşiv kaydı: {relinked_records:0}' +
+                          (' (düzeltilecek).' if result.get('dry_run') else ' (düzeltildi).'), result))
     return lines + ['Hiçbir metin silinmedi; model çağrılmadı.']
 
 

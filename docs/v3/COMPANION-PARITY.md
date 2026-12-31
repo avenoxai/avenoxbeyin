@@ -94,6 +94,7 @@ python3 "KASA_YOLU/beyin.py" doctor --human --query "örnek soru"
 | --- | --- |
 | `python3 beyin.py companion-compact --dry-run` | Ne taşınacağını gösterir, yazmaz |
 | `python3 beyin.py companion-compact` | Eski kayıtları arşive taşır |
+| `python3 beyin.py companion-compact --repair-links` | 3.13.0 ve öncesinin yazdığı, Obsidian grafiğinde sahte düğüm açan arşiv satırlarını yeniden aralıklandırır; metin değişmez. `--dry-run` ile yalnız sayar |
 
 Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalışmaz, ama uyarıyı gören ajan
 çalıştırabilir. Süren oturumların ve son iki saatin kartları yerinde kalır. Komut yalnız ana companion klasöründe

@@ -99,6 +99,8 @@ RECORD_START = '<!-- beyin-compact-v1: '
 RECORD_HEADER = re.compile(r'(\{.+\}) -->\r?\n')
 RECORD_END = '<!-- /beyin-compact-v1 -->'
 RECORD_CLOSING = re.compile(r'\r?\n' + re.escape(RECORD_END))
+# A delta line written before the spacing fix, whose first slice opens `[[`.
+LEGACY_DELTA = re.compile(r'\{"base": "[0-9a-f]+", "parts": \[\[')
 DELTA_BACKUP = '{} karakter fark yedeği (needs_rewrite)'
 # Bound work under the note lock. Beyond either limit, write another complete copy.
 ARCHIVE_WORK_CHARS = 16 * 1024 * 1024
@@ -184,10 +186,9 @@ def _archive_headers(content):
             return
 
 
-def _records(content, source, restore=None):
-    """Verify moves and full backups before resolving deltas against their own month's base."""
-    moves, fulls, deltas, gaps = {}, {}, [], []
-    latest_full, end = None, 0
+def _verified_records(content):
+    """Every record whose payload matches its header: (start, header, body, meta, payload, end)."""
+    end = 0
     budget = ARCHIVE_WORK_CHARS + 8 * len(content)
     for header_start, header, body in _archive_headers(content):
         if header_start < end:
@@ -209,8 +210,20 @@ def _records(content, source, restore=None):
                     budget -= min(len(content) - body, 2 * size + 2 + len(RECORD_END))
                     continue
                 payload, record_end = recovered
-            gaps.append(content[end:header_start])
-            end = record_end
+        except (KeyError, TypeError, ValueError, RecursionError):
+            continue
+        end = record_end
+        yield header_start, header, body, meta, payload, record_end
+
+
+def _records(content, source, restore=None):
+    """Verify moves and full backups before resolving deltas against their own month's base."""
+    moves, fulls, deltas, gaps = {}, {}, [], []
+    latest_full, end = None, 0
+    for header_start, _, _, meta, payload, record_end in _verified_records(content):
+        gaps.append(content[end:header_start])
+        end = record_end
+        try:
             if not isinstance(meta['source'], str) or unicodedata.normalize('NFC', meta['source']) != source:
                 continue
             if meta['kind'] == 'move':
@@ -330,12 +343,57 @@ def _backup_record(backup, source, current, newline):
         _, versions, base_id, _ = _records(current, source, restore=())
         parts = _delta_parts(versions[base_id], backup) if base_id is not None else None
         if parts is not None:
-            # Spaces keep nested JSON arrays from looking like wikilinks.
-            encoded_parts = json.dumps(parts, ensure_ascii=False)
-            delta = '{"base": ' + json.dumps(base_id) + ', "parts": [ ' + encoded_parts[1:-1] + ' ]}'
+            delta = _delta_payload(base_id, parts)
             if 2 * len(delta) <= len(backup):
                 return 'delta', _record('delta', source, identity, delta, newline)
     return 'full', _record('full', source, identity, backup, newline)
+
+
+def _delta_payload(base_id, parts):
+    # Spaces keep nested JSON arrays from looking like wikilinks.
+    return '{"base": ' + json.dumps(base_id) + ', "parts": [ ' + json.dumps(parts, ensure_ascii=False)[1:-1] + ' ]}'
+
+
+def _spaced_deltas(content):
+    """The archive with delta lines of 3.13.0 and older spaced like new ones, and how many changed."""
+    pieces, copied, count = [], 0, 0
+    for start, header, body, meta, payload, _ in _verified_records(content):
+        if meta.get('kind') != 'delta' or not LEGACY_DELTA.match(payload):
+            continue
+        try:
+            delta = json.loads(payload)
+            spaced = _delta_payload(delta['base'], delta['parts'])
+        except (KeyError, TypeError, ValueError, RecursionError):
+            continue
+        meta.update(chars=len(spaced), sha256=_hash(spaced))
+        pieces += [content[copied:start], RECORD_START, json.dumps(meta, ensure_ascii=False),
+                   content[start + len(RECORD_START) + len(header):body], spaced]
+        copied, count = body + len(payload), count + 1
+    return ''.join(pieces) + content[copied:], count
+
+
+def _relink_archives(target, vault, names, dry_run):
+    """Every month: older archives never get another write that could repair them."""
+    count = 0
+    for name in names:
+        for path in sorted((target / archive_directory(target)).glob(Path(name).stem + '-????-??.md')):
+            try:
+                _inside(path, vault)
+                previous = path.read_bytes()
+                if b'"parts": [[' not in previous:
+                    continue
+                content = previous.decode('utf-8')
+                if _archive_in_conflict(content):
+                    continue
+                spaced, found = _spaced_deltas(content)
+                if found and not dry_run:
+                    if _current_bytes(path) != previous:
+                        continue
+                    _write(path, spaced)
+            except (OSError, ValueError):
+                continue  # An archive that cannot be rewritten stays as it is and stays readable.
+            count += found
+    return count
 
 
 class _LockError(Exception):
@@ -1244,7 +1302,7 @@ def _stopped(status, reason):
     return {'status': status, 'reason': reason, 'files': {}}
 
 
-def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None):
+def compact(vault, state, dry_run=False, now=None, protected_owners=None, overrides=None, repair_links=False):
     # `protected_owners` is read no more. An older checkpoint beside this file still names it (interrupted update).
     if overrides is not None and not dry_run:
         raise ValueError('overrides are only supported in dry_run mode')
@@ -1263,6 +1321,10 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
                 'reason': 'companion-limits.json in the runtime state is invalid; nothing moved. Fix or remove it first.'}
 
     def run():
+        if repair_links:
+            # Opt-in: it reads every month and changes written records, which a normal run never does.
+            return {'status': 'dry_run' if dry_run else 'relinked', 'files': {}, 'dry_run': bool(dry_run),
+                    'relinked_records': _relink_archives(target, vault, configured, dry_run)}
         return _compact_files(vault, target, configured, dry_run, now, state, overrides)
     if dry_run:
         return run()
