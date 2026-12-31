@@ -209,18 +209,20 @@ def paket_bak(rapor, proje, ad):
     _ekle(rapor, ad, "tamam", f"{surum} ({yer})", ipucu)
 
 
-def ffmpeg_bak(rapor):
+def ffmpeg_bak(rapor, proje):
     """Kayıt (--kayit) playwright'in kendi ffmpeg'ini ister. Yalnız önbelleğe bakar, indirmez."""
     ozel = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
     sistem = platform.system()
-    if ozel and ozel != "0":
+    if ozel == "0":  # tarayıcılar paketin kendi klasöründedir
+        kok = proje / "node_modules/playwright-core/.local-browsers"
+    elif ozel:
         kok = Path(ozel)
     elif sistem == "Darwin":
         kok = Path.home() / "Library/Caches/ms-playwright"
     elif sistem == "Windows":
         kok = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
     else:
-        kok = Path.home() / ".cache/ms-playwright"
+        kok = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"
     try:
         var = any(p.name.startswith("ffmpeg") for p in kok.iterdir())
     except OSError:
@@ -278,7 +280,7 @@ def main(argv=None):
     tarayici_bak(rapor)
     paket_bak(rapor, proje, "three")
     paket_bak(rapor, proje, "playwright-core")
-    ffmpeg_bak(rapor)
+    ffmpeg_bak(rapor, proje)
     ozet = ozetle(rapor)
     if secim.json:
         print(json.dumps({"proje": str(proje), "kontroller": rapor, "ozet": ozet}, ensure_ascii=False, indent=2))
