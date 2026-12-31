@@ -1213,11 +1213,20 @@ def json_ayikla(metin):
 
 
 def guven_oku(deger):
-    if isinstance(deger, (int, float)) and not isinstance(deger, bool):
-        return "yuksek" if deger >= 0.8 else "orta" if deger >= 0.5 else "dusuk"
+    """Sözcük, 0-1 arası sayı ya da yüzde (35, "%35", "35%"). Ölçeği belli olmayan sayı (8, 250) belirsizdir."""
     if isinstance(deger, str):
-        return GUVEN.get(deger.strip().lower(), "belirsiz")
-    return "belirsiz"
+        metin = deger.strip().lower()
+        sayi = metin.strip("% ").replace(",", ".")
+        if not re.fullmatch(r"\d+(?:\.\d+)?", sayi):
+            return GUVEN.get(metin, "belirsiz")
+        deger = float(sayi) / (100 if "%" in metin else 1)
+    if not isinstance(deger, (int, float)) or isinstance(deger, bool):
+        return "belirsiz"
+    if deger > 1:
+        if not 10 < deger <= 100:
+            return "belirsiz"
+        deger /= 100
+    return "yuksek" if deger >= 0.8 else "orta" if deger >= 0.5 else "dusuk"
 
 
 def mutlak_zaman(t, bas, bitis, saatli, pay=5.0):
@@ -1245,7 +1254,13 @@ def bulgulari_cikar(kayit, dilim, saatli):
     for ham in ham_liste:
         if not isinstance(ham, dict):
             continue
-        t = zaman_oku(ham.get("t", ham.get("time")))
+        ham_t = ham.get("t", ham.get("time"))
+        t, son = zaman_oku(ham_t), zaman_oku(ham.get("end"))
+        if t is None and isinstance(ham_t, str):  # tek an istenir, model "3:12-3:20" diye aralık da yazar
+            ilk, _, kalan = ham_t.replace("–", "-").partition("-")
+            t = zaman_oku(ilk)
+            if t is not None and son is None:
+                son = zaman_oku(kalan)
         bulgu = {"an": None, "an_sn": None, "tur": str(ham.get("type") or "diger"),
                  "not": str(ham.get("note") or ham.get("what") or "").strip(),
                  "guven": guven_oku(ham.get("confidence", ham.get("certainty"))),
@@ -1255,7 +1270,6 @@ def bulgulari_cikar(kayit, dilim, saatli):
             bulgu["an_sn"], bulgu["an"] = round(mutlak, 2), sure_metni(mutlak)
             if nasil in ("dilim_ici_cevrildi", "saat_aralik_disi", "dilim_disi"):
                 bulgu["zaman_notu"] = nasil
-        son = zaman_oku(ham.get("end"))
         if son is not None:
             bitis, _ = mutlak_zaman(son, dilim["baslangic"], dilim["bitis"], saatli)
             bulgu["bitis_an"] = sure_metni(bitis)
@@ -1286,6 +1300,9 @@ def birlestir(bulgular, pay=3.0):
         es["dilim"] = sorted(set(es["dilim"]) | set(b["dilim"]))
         if b.get("ihlal"):
             es["ihlal"] = True
+        # İlk dilim olayın yalnız başını duyar ve bitişi kendi sonunda sanır; sonraki dilim gerçek bitişi verir.
+        if (zaman_oku(b.get("bitis_an")) or 0) > (zaman_oku(es.get("bitis_an")) or 0):
+            es["bitis_an"] = b["bitis_an"]
         if GUVEN_SIRA[b["guven"]] > GUVEN_SIRA[es["guven"]]:
             es["guven"] = b["guven"]
         farkli = (bool(b.get("alinti") and es.get("alinti") and b["alinti"] != es["alinti"])

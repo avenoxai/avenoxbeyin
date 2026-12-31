@@ -199,6 +199,37 @@ class StreamAndFindingsTest(Base):
             self.assertIn(part, text)
         self.assertTrue(retake["ihlal"])
 
+    def test_a_time_range_in_t_keeps_its_start_and_end(self):
+        for text in ("3:12-3:20", "3:12 - 3:20", "0:03:12\u20130:03:20"):
+            with self.subTest(text):
+                (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding(text))}, self.FIRST, True)
+                self.assertEqual((found["an"], found.get("bitis_an")), ("3:12", "3:20"))
+        (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding("3:12-3:20", end="3:30"))}, self.FIRST, True)
+        self.assertEqual((found["an"], found["bitis_an"]), ("3:12", "3:30"))  # an end of its own wins
+        for text in ("-3:12", "son-3:20", "-"):
+            with self.subTest(text):
+                (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding(text))}, self.FIRST, True)
+                self.assertIsNone(found["an"])
+
+    def test_confidence_as_a_percentage_or_a_number_in_text(self):
+        for value, expected in ((0.9, "yuksek"), (0.5, "orta"), (0.2, "dusuk"), (1, "yuksek"), (95, "yuksek"),
+                                (60, "orta"), (20, "dusuk"), ("90%", "yuksek"), ("%35", "dusuk"), ("0,6", "orta"),
+                                ("0.9", "yuksek"), ("High", "yuksek"), (8, "belirsiz"), (250, "belirsiz"),
+                                ("8/10", "belirsiz"), (True, "belirsiz"), (None, "belirsiz")):
+            with self.subTest(value=value):
+                self.assertEqual(kg.guven_oku(value), expected)
+
+    def test_a_finding_over_the_slice_edge_keeps_its_later_end(self):
+        first, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end="4:00", note="n"))}, self.FIRST, True)
+        for end, expected in (("5:10", "5:10"), ("3:55", "4:00"), (None, "4:00")):
+            with self.subTest(end=end):
+                second, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end=end, note="n"))}, self.SECOND, True)
+                (merged,) = kg.birlestir(first + second)
+                self.assertEqual((merged["dilim"], merged["bitis_an"]), ([1, 2], expected))
+        del first[0]["bitis_an"]
+        second, _ = kg.bulgulari_cikar({"yanit": answer(finding("3:50", end="5:10", note="n"))}, self.SECOND, True)
+        self.assertEqual(kg.birlestir(first + second)[0]["bitis_an"], "5:10")
+
 def fake_agy_factory(responses, calls):
     """Stand-in for kulak_goz.agy_cagir: writes stream-json like the real CLI."""
     def fake(command, cwd, log, err, timeout):
