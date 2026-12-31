@@ -1158,7 +1158,9 @@ class _SignatureCache:
         previous = {}
         for id, payload in rows:
             row = self.rows.get(self.sources.get(id))
-            if not row or row[0] != id or not row[5] or payload is None or _hash(payload) != row[5]:
+            # Byte-identical JSON stored as a BLOB is not text for the marker checks below.
+            if (not row or row[0] != id or not row[5]
+                    or not isinstance(payload, str) or _hash(payload) != row[5]):
                 previous[id] = payload
                 continue
             self.verified.add(id)

@@ -807,6 +807,17 @@ class ScanTest(WarmCase):
             self.assertEqual(result, self.oracle.sync(full=True))
         self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
 
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
+    def test_deleted_source_with_json_stored_as_a_blob_is_retired(self):
+        path = self.write()
+        self.settle()
+        for engine in (self.engine, self.oracle):
+            with engine.store._connect() as db:
+                db.execute("UPDATE records SET payload=CAST(payload AS BLOB) WHERE id='note'")
+        path.unlink()
+        self.assertEqual(self.sync_both()['deleted'], 1)
+        self.assertIsNone(self.record('note'))
+
     def test_warm_sync_record_queries_do_not_grow_with_the_vault(self):
         from v3_source_snapshot_test import observe
         counts = []
