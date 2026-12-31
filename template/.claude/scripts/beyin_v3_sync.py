@@ -43,7 +43,7 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, external_work_reason, 
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
-                                  _receipt_view_contents, receipt_view_rows,
+                                  _receipt_view_contents, _rows_in, receipt_view_rows,
                                   _record_excluded_dirs, _record_unreadable_sources, _stored_names,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
@@ -1116,8 +1116,9 @@ class _SignatureCache:
     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
     REASONS = 'source_signature_reasons'  # metadata key: {source: [reason, ...]}
 
-    def __init__(self, db, sources, payloads, full=False):
-        self.db, self.sources, self.payloads = db, sources, payloads
+    def __init__(self, db, sources, full=False):
+        self.db, self.sources = db, sources
+        self.verified, self.projections = set(), set()
         self.started = time.time_ns()
         self.map_kind = None
         self.rows, self.kept, self.pending = {}, set(), {}
@@ -1149,13 +1150,35 @@ class _SignatureCache:
         else:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('source_signature_epoch',?)", (epoch,))
 
+    def read_payloads(self):
+        # Check settled signatures in one pass without keeping a second copy of the vault.
+        rows = self.db.execute('SELECT id, payload FROM records')
+        if self.full or not self.rows:
+            return dict(rows)
+        previous = {}
+        for id, payload in rows:
+            row = self.rows.get(self.sources.get(id))
+            if not row or row[0] != id or not row[5] or payload is None or _hash(payload) != row[5]:
+                previous[id] = payload
+                continue
+            self.verified.add(id)
+            if '"workspace_homepage"' in payload or 'beyin-field:' in payload or 'beyin-homepage-create:' in payload:
+                self.projections.add(id)
+        return previous
+
+    def restore_payloads(self, previous, records, hydrate):
+        # Still inside BEGIN IMMEDIATE, before any record is replaced. Edits and
+        # deletions need their old revisions; homepage projection needs all sources.
+        needed = (id for id in self.verified if hydrate or id not in records or records[id] is not None)
+        previous.update(_rows_in(self.db, 'SELECT id, payload FROM records WHERE id IN ({})', needed))
+
     def lookup(self, relative, st):
         row = self.rows.get(relative)
         # Without change time nothing reveals a same-size edit whose mtime was restored.
         if self.full or row is None or not row[5] or not _has_change_time(st) or row[1:5] != _stat_signature(st):
             return None
-        id, payload = row[0], self.payloads.get(row[0])
-        if payload is None or self.sources.get(id) != relative or _hash(payload) != row[5]:
+        id = row[0]
+        if id not in self.verified or self.sources.get(id) != relative:
             return None
         self.kept.add(relative)
         return id
@@ -2199,8 +2222,8 @@ class SyncEngine:
                         view_paths.add(source)
             view_paths.update(archived_receipt_view_aliases(self, receipt_warnings))
             old_sources = dict(db.execute('SELECT id, source FROM markdown_sources ORDER BY id'))
-            old_payloads = dict(db.execute('SELECT id, payload FROM records'))
-            cache = _SignatureCache(db, old_sources, old_payloads, full=full)
+            cache = _SignatureCache(db, old_sources, full=full)
+            old_payloads = cache.read_payloads()
             db.execute("""CREATE INDEX IF NOT EXISTS records_dates ON records(id)
                           WHERE instr(payload, '"due_at"') > 0 OR instr(payload, '"review_at":') > 0""")
             db.execute(r"""CREATE INDEX IF NOT EXISTS records_homepages ON records(id)
@@ -2220,9 +2243,10 @@ class SyncEngine:
                             'index until it is readable again')})
             # A homepage copies from other sources: recompute its policy even when it was a cache hit itself.
             from beyin_v3_homepages import is_projection, project_records
-            if any(is_projection(record) if record is not None else
-                   ('"workspace_homepage"' in old_payloads[id] or 'beyin-field:' in old_payloads[id]
-                    or 'beyin-homepage-create:' in old_payloads[id]) for id, record in records.items()):
+            hydrate = any(is_projection(record) if record is not None else id in cache.projections
+                          for id, record in records.items())
+            cache.restore_payloads(old_payloads, records, hydrate)
+            if hydrate:
                 hydrated = [record if record is not None else json.loads(old_payloads[id])
                             for id, record in records.items()]
                 for record in project_records(self.store, hydrated):
