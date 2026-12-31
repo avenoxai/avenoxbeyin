@@ -2680,6 +2680,8 @@ def _clip_to(record, citation, room, query=None, project=None, near=()):
     clipped = dict(record, text=CONTEXT_MARKER, text_truncated=True)
     remaining = room - len(_json(clipped)) - len(_json(citation))
     span = _locate_matching_passage(text, query, project, remaining * 9 // 10, *near[:1])
+    if near and not span:  # the chosen passage holds no asked word, another part of the note may
+        span = _locate_matching_passage(text, query, project, remaining * 9 // 10)
     low, high = 0, min(len(text), remaining)
     best = ""  # Admission reserved at least the marker and the minimum excerpt.
     while low <= high:
