@@ -11,6 +11,7 @@ import stat
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import time
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -783,6 +784,40 @@ class StatSignatureTest(WarmCase):
 
 
 class ScanTest(WarmCase):
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
+    @unittest.skipIf(tracemalloc.is_tracing(), 'do not reset tracing started by the caller')
+    def test_warm_edit_does_not_keep_all_unchanged_bodies_in_memory(self):
+        body = 'A synthetic paragraph.\n' * 3000
+        for i in range(24):
+            self.write(f'notes/{i}.md', id=f'n-{i}', text=body)
+        path = self.write()
+        self.settle()
+        self.edit(path)
+        with self.later():
+            tracemalloc.start()
+            try:
+                result = self.engine.sync()
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertEqual(result['indexed'], 25)
+        self.assertEqual(self.record('note')['revision'], 2)
+        self.assertLess(peak, 24 * len(body))
+        with self.later():
+            self.assertEqual(result, self.oracle.sync(full=True))
+        self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
+
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
+    def test_deleted_source_with_json_stored_as_a_blob_is_retired(self):
+        path = self.write()
+        self.settle()
+        for engine in (self.engine, self.oracle):
+            with engine.store._connect() as db:
+                db.execute("UPDATE records SET payload=CAST(payload AS BLOB) WHERE id='note'")
+        path.unlink()
+        self.assertEqual(self.sync_both()['deleted'], 1)
+        self.assertIsNone(self.record('note'))
+
     def test_warm_sync_record_queries_do_not_grow_with_the_vault(self):
         from v3_source_snapshot_test import observe
         counts = []
