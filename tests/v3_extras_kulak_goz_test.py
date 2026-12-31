@@ -199,6 +199,18 @@ class StreamAndFindingsTest(Base):
             self.assertIn(part, text)
         self.assertTrue(retake["ihlal"])
 
+    def test_a_time_range_in_t_keeps_its_start_and_end(self):
+        for text in ("3:12-3:20", "3:12 - 3:20", "0:03:12\u20130:03:20"):
+            with self.subTest(text):
+                (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding(text))}, self.FIRST, True)
+                self.assertEqual((found["an"], found.get("bitis_an")), ("3:12", "3:20"))
+        (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding("3:12-3:20", end="3:30"))}, self.FIRST, True)
+        self.assertEqual((found["an"], found["bitis_an"]), ("3:12", "3:30"))  # an end of its own wins
+        for text in ("-3:12", "son-3:20", "-"):
+            with self.subTest(text):
+                (found,), _ = kg.bulgulari_cikar({"yanit": answer(finding(text))}, self.FIRST, True)
+                self.assertIsNone(found["an"])
+
 def fake_agy_factory(responses, calls):
     """Stand-in for kulak_goz.agy_cagir: writes stream-json like the real CLI."""
     def fake(command, cwd, log, err, timeout):

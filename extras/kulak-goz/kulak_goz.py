@@ -1245,7 +1245,13 @@ def bulgulari_cikar(kayit, dilim, saatli):
     for ham in ham_liste:
         if not isinstance(ham, dict):
             continue
-        t = zaman_oku(ham.get("t", ham.get("time")))
+        ham_t = ham.get("t", ham.get("time"))
+        t, son = zaman_oku(ham_t), zaman_oku(ham.get("end"))
+        if t is None and isinstance(ham_t, str):  # tek an istenir, model "3:12-3:20" diye aralık da yazar
+            ilk, _, kalan = ham_t.replace("–", "-").partition("-")
+            t = zaman_oku(ilk)
+            if t is not None and son is None:
+                son = zaman_oku(kalan)
         bulgu = {"an": None, "an_sn": None, "tur": str(ham.get("type") or "diger"),
                  "not": str(ham.get("note") or ham.get("what") or "").strip(),
                  "guven": guven_oku(ham.get("confidence", ham.get("certainty"))),
@@ -1255,7 +1261,6 @@ def bulgulari_cikar(kayit, dilim, saatli):
             bulgu["an_sn"], bulgu["an"] = round(mutlak, 2), sure_metni(mutlak)
             if nasil in ("dilim_ici_cevrildi", "saat_aralik_disi", "dilim_disi"):
                 bulgu["zaman_notu"] = nasil
-        son = zaman_oku(ham.get("end"))
         if son is not None:
             bitis, _ = mutlak_zaman(son, dilim["baslangic"], dilim["bitis"], saatli)
             bulgu["bitis_an"] = sure_metni(bitis)
