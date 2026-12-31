@@ -261,7 +261,7 @@ class ReminderTest(LearningCase):
                 self.assertEqual('do not write that answer again: end with only "Tamam."' in reason, not one_shot)
 
     def test_a_client_window_that_folds_the_first_answer_is_asked_for_it_again(self):
-        # The Codex app and the VS Code extension keep only the last message of a turn in sight (#3938).
+        # The Codex app, the VS Code extension and Antigravity keep only the last message of a turn in sight (#3938).
         self.enterContext(mock.patch.dict(os.environ))
         for key in ('CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED'):  # set when an agent runs the tests
             os.environ.pop(key, None)
@@ -269,7 +269,7 @@ class ReminderTest(LearningCase):
                 ('codex', 'Codex Desktop', True), ('codex', 'codex_work_desktop', True), ('codex', 'codex_vscode', True),
                 ('codex', 'codex_exec', True), ('codex', 'codex-tui', False), ('codex', 'codex_cli_rs', False),
                 ('codex', 'baska-istemci', False), ('codex', None, False), ('claude', 'Codex Desktop', False),
-                ('pi', 'Codex Desktop', False), ('antigravity', 'Codex Desktop', False)):
+                ('pi', 'Codex Desktop', False), ('antigravity', None, True), ('antigravity', 'Codex Desktop', True)):
             for kind, words in (('makbuz', 'no receipt was written'), ('bilgi', 'Learnings were reported')):
                 name = f'{harness}-{client}-{kind}'
                 with self.subTest(name):
