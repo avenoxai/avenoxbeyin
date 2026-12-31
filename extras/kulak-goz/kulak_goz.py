@@ -1265,6 +1265,8 @@ def bulgulari_cikar(kayit, dilim, saatli):
             bulgu["ihlal"] = True
         bulgular.append(bulgu)
     ozet = veri.get("summary")
+    if isinstance(ozet, list):  # referans istekleri özette 5-8 kural ister; model bunları liste de verir
+        ozet = "\n".join(f"- {str(madde).strip()}" for madde in ozet)
     return bulgular, (str(ozet).strip() if ozet else "")
 
 
@@ -1337,12 +1339,15 @@ def bulgular_md(rapor):
     if ozetler:
         satirlar += ["", "## Dilim özetleri", ""]
         for d in ozetler:
-            satirlar.append(f"- Dilim {d['no']} ({d['aralik']}): {d['ozet']}")
+            # Çok satırlı özet kendi maddesinin altında kalsın, raporun başlığı ya da maddesi olmasın.
+            satirlar.append(re.sub(r"\n(?=[^\n])", "\n  ", f"- Dilim {d['no']} ({d['aralik']}): {d['ozet']}"))
     okunamayan = [d for d in rapor["dilimler"] if d["durum"] == "cevap_okunamadi"]
     if okunamayan:
         satirlar += ["", "## Okunamayan yanıtlar", ""]
         for d in okunamayan:
-            satirlar += [f"### Dilim {d['no']}", "", "```text", str(d.get("ham_yanit", "")).strip(), "```", ""]
+            ham = str(d.get("ham_yanit", "")).strip()
+            cit = "`" * max([3, *(len(dizi) + 1 for dizi in re.findall("`+", ham))])  # yanıt çoğu zaman ```json ile gelir
+            satirlar += [f"### Dilim {d['no']}", "", cit + "text", ham, cit, ""]
     return "\n".join(satirlar).rstrip() + "\n"
 
 
