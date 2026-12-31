@@ -161,3 +161,27 @@ Toplam 134 karar, 46 kabul (42 main, 4 bu dal), 88 bırak. #4089 yeni head aynı
 #4041, #4065, #4089 (güncel head) ve #4103 Echo tarafından 30 Aralık 23:53:39 UTC'de main'e alınmış. GitHub PR durumu merged ve dört head de `0c62535d8f7442a321ba8b559362284c2dc72ef1` main'in atası olarak doğrulandı. Bu turda yeni kod veya test yok; bir sonraki sürümün tam CI'ı burada doğrulanmadı.
 
 Önceden bırakılan 23 PR'ın 10'u Echo tarafından birleştirilmiş (#4034 #4040 #4049 #4054 #4060 #4093 #4097 #4164 #4166 #4171); 13'ü birleşmeden kapanmış. Önceki Dot kararları değişmiyor. Toplam 134 karar: 46 kabulün tümü main'de, 88 bırak. `dot/ekler-7` artık yalnız rapor arşivi; tamamını yeniden merge etmeyin. Yeni uygun PR gelirse güncel main'den `dot/ekler-8` açılacak.
+
+## 31 Aralık 08:00 UTC, yeni performans önerileri
+
+Güncel main: `0c62535d8f7442a321ba8b559362284c2dc72ef1`. Altı yeni açık PR, üçü Echo kapsamı (#4261 #4265 #4266), üçü ekler. Arşiv yalnız rapor için güncelleniyor; yeni kod dalı yok.
+
+| PR | Karar | Commit | Neden |
+| --- | --- | --- | --- |
+| #4262 | bırak | 6589df12ab11dba23042825e3d15d8a743db0417 | Dosya bazlı commit yerine tüm tarama boyunca tek işlem. Beklenmedik hata/kesinti önce tamamlanmış dosyaların ilerlemesini de geri alır; yazma kilidi süresi değişir. Ölçülen performans kazancı ayrı değerlendirmeye uygun, kullanıcı hatası düzeltmesi değil. |
+| #4263 | bırak | 496bfe4f596f8a75a6effb34bee70ae7d5851e50 | Maskeleme sonucunu çağrı içinde önbelleğe alıyor. Görünürlük ve gizlilik sınırında performans değişikliği; eşdeğerlik testi iki kez aynı yeni yolu çalıştırıyor, paket özeti de güncel değil. |
+| #4264 | bırak | 0eb383b0fde7adeccb40d4de89ea32bf74b7ce42 | Şifreleme ve çözme uygulamasını performans için değiştiriyor. Hata düzeltmesi değil, kriptografik eşdeğerlik ve kaynak tüketimi ayrı uzman incelemesi gerektirir. |
+
+### Testler
+
+Üçü için statik kod ve test yaması okundu. Yeni test çalıştırılmadı; katkıcının Windows ölçümleri bağımsız doğrulanmadı. Kullanıcı verisi, güvenlik deneyi veya servis çağrısı yok.
+
+### Katkıcı yanıt taslakları
+
+**#4262:** Dosya alımının maliyetini ölçtüğün için teşekkürler. Bir dosya hatasından sonraki ilerleme ve kesinti durumundaki kalıcılığı ayrı incelemek istiyorum.
+
+**#4263:** Rüya tablosundaki tekrarlanan hesapları bulduğun için sağ ol. Maskeleme eşdeğerliğini eski kodla doğrudan karşılaştırmak ve paket doğrulamasını tamamlamak gerekiyor.
+
+**#4264:** Hız ölçümleri ve kapsamlı uyumluluk örnekleri için teşekkürler. Şifreleme yolundaki değişiklikleri ayrı güvenlik incelemesine bırakıyorum.
+
+Toplam 137 karar, 46 kabul (tamamı main), 91 bırak. Arşivin bütünü tekrar merge edilmemeli.
