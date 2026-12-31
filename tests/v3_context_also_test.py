@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from v3_in_process import run_here
-from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, snapshot
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
@@ -102,7 +102,7 @@ class AlternateContextTest(unittest.TestCase):
 
     def test_installed_note_language_hint_is_independent_of_hidden_notes(self):
         def command(*args):
-            result = run_python(self.vault / 'beyin.py', list(args), self.vault, self.env)
+            result = run_here(self.vault / 'beyin.py', list(args), self.vault, self.env)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         query = 'Kombi bakımı ne zaman'
@@ -113,7 +113,7 @@ class AlternateContextTest(unittest.TestCase):
         empty = self.search(query)
         self.assertIn('note language is en', empty['hint'])
         self.assertIn(b'--also', self.cli(query, '--human').stdout)
-        doctor = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
+        doctor = run_here(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertIn(b'Not dili: en', doctor.stdout)
         self.note('hidden', query, visibility='private')

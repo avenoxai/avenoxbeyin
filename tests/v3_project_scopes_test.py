@@ -11,7 +11,7 @@ import unittest
 
 from v3_product_test import InstalledVault, StoreCase
 from v3_in_process import as_text, run_here
-from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, patient_hook, run_python, snapshot
+from v3_package_helpers import ROOT, clean_environ, inherited_env, isolated_env, patient_hook, snapshot
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path[:0] = [str(SCRIPTS), str(ROOT / 'scripts')]
@@ -223,7 +223,7 @@ class ScopedClientTest(ScopeFixture):
             with self.subTest(bad=bad, bom=bool(prefix)):
                 original = self.scopes(dict(BOTH, **({bad: 'other'} if bad else {})), bool(bad), prefix)
                 self.assertSees(oyun=['game', 'tagged'], arsiv=['archive'])
-                result = self.context(run_python if bad == '../escape' else run_here)
+                result = self.context()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn('Traceback', result.stderr)
                 records = json.loads(result.stdout)['records']
@@ -286,8 +286,8 @@ class ScopedClientTest(ScopeFixture):
         self.write(ARCHIVE + '/Takvim.md', 'Arşiv yayın takvimi ARCHIVE_SCOPE_CANARY hazırlığı.\n')
         self.scopes(dict(BOTH, **{'../Disari': 'disari'}), shared=True)
         SyncEngine(self.vault, self.store.state_dir).sync()
-        opening = self.hook('SessionStart', project='oyun', run=run_python)
-        turn = self.hook('UserPromptSubmit', 'oyun yayın takvimi hazırlığı', project='oyun', run=run_python)
+        opening = self.hook('SessionStart', project='oyun')
+        turn = self.hook('UserPromptSubmit', 'oyun yayın takvimi hazırlığı', project='oyun')
         self.assertNotIn('source sync failed', opening + turn)
         self.assertIn('CORE_SCOPE_CANARY', opening)
         self.assertIn('PLAN_SCOPE_CANARY', turn)
@@ -651,7 +651,7 @@ class SharedOptionTest(InstalledVault):
         self.assertTrue(result["shared_unscoped"])
 
     def test_only_add_accepts_a_sharing_choice(self):
-        self.assertIn('add only:', self.cli('--help', run=run_python).stdout)
+        self.assertIn('add only:', self.cli('--help').stdout)
         for shared in (False, True, None):
             if shared is None:
                 self.scope_file.unlink()
@@ -665,8 +665,7 @@ class SharedOptionTest(InstalledVault):
                         result = json.loads(self.accepted(*action, '--json'))
                         self.assertEqual((result['action'], result['shared_unscoped']), ('list', bool(shared)))
                     mode = '--human' if shared else '--json'
-                    run = run_python if shared and action == ('prune',) else run_here
-                    done = self.cli(*action, '--shared-unscoped', 'off' if shared else 'on', mode, run=run)
+                    done = self.cli(*action, '--shared-unscoped', 'off' if shared else 'on', mode)
                     self.assertEqual((done.returncode, done.stdout), (1, ''), done.stderr)
                     error = done.stderr if shared else json.loads(done.stderr)['message']
                     for part in ('project-scope add', '--folder', '--project', '--shared-unscoped on|off'):

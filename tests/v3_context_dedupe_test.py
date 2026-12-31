@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from v3_in_process import run_here
-from v3_package_helpers import ROOT, clean_environ, isolated_env, patient_hook, run_python
+from v3_package_helpers import ROOT, clean_environ, isolated_env, patient_hook
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path[:0] = [str(SCRIPTS), str(ROOT / 'scripts')]
@@ -89,10 +89,10 @@ class ContextDedupeHookTest(unittest.TestCase):
     def test_a_note_comes_once_until_the_session_forgets_or_ends(self):
         self.dedupe('on')
         anchor = self.anchor()
-        for forget in (lambda: self.event('PreCompact', run=run_python),
-                       lambda: self.event('SessionStart', source='compact', run=run_python),
-                       lambda: self.event('SessionEnd', run=run_python)):
-            self.assertTurn(ASK_A, [A], run=run_python)
+        for forget in (lambda: self.event('PreCompact'),
+                       lambda: self.event('SessionStart', source='compact'),
+                       lambda: self.event('SessionEnd')):
+            self.assertTurn(ASK_A, [A])
             self.assertTrue(anchor.is_file())
             self.assertEqual(self.turn(ASK_A), '')
             self.assertTrue(anchor.is_file(), 'an all-duplicate turn must not erase the topic anchor')
@@ -231,11 +231,11 @@ hook.run_installed()"""), encoding='utf-8')
 
     def test_preferences_and_doctor_roundtrip(self):
         self.assertEqual(self.cli('preferences')['context_dedupe'], 'off')
-        saved = self.cli('preferences', '--context-dedupe', 'on', run=run_python)
+        saved = self.cli('preferences', '--context-dedupe', 'on')
         self.assertEqual((saved['status'], saved['context_dedupe']), ('saved', 'on'))
         self.assertTrue((self.state / 'context-dedupe.json').exists())
         self.assertFalse((self.vault / '.beyin-preferences.json').exists(), 'must not modify vault preference schema')
-        doctor = self.cli('doctor', run=run_python)
+        doctor = self.cli('doctor')
         self.assertIs(doctor['context_dedupe']['enabled'], True)
         for result, command in ((saved, 'preferences'), (doctor, 'doctor')):
             self.assertIn('Oturum içi tekrar önleme: açık', beyin_entry.human_result(result, command))
@@ -251,7 +251,7 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertEqual(saved['status'], 'succeeded')
 
     def test_off_repeats_notes_but_only_new_receipts_follow_the_session(self):
-        self.write_receipt('receipt-one', ZEBRA, run=run_python)
+        self.write_receipt('receipt-one', ZEBRA)
         self.assertTurn(ASK_A, [A], 'zebra-one')
         self.assertTurn(ASK_A, [A])
         self.assertTurn(ASK_B, [B])
