@@ -10,6 +10,7 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | Beyin çalışıyor mu? | `python3 beyin.py doktor` (her ayrıntı için `--human` ekle) |
 | Yeni sürüm var mı, kur | `python3 beyin.py güncelle --check`, sonra `python3 beyin.py güncelle` |
 | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
+| [Şifreli yedek](BACKUP.md#şifreli-git-yedeği) kapsamına bak | `python3 beyin.py yedek kapsam` |
 | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
 | Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
 | Başka bir proje klasörünü Beyin'e bağla | `python3 beyin.py kapi kur` ([ayrıntı](KAPI.md)) |

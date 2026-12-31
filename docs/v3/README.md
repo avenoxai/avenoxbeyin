@@ -21,7 +21,7 @@ Komutları not klasöründe çalıştır. Windows'ta `python3` yerine `py -3` ya
   - İlk kurulum: [ana sayfa](../../README.md#kurulum) · [Windows'ta kurulum](../../SETUP-WINDOWS.md) · ajan için [kısa kurulum rehberi](../../SETUP-V3.md)
   - Git kullanmadan güncelleme ve geri alma: [Güncelleme rehberi](UPDATE.md)
   - Yarım kalan işlemi tamamlama (`recover`) veya son işlemi geri alma (`rollback`): [Kesinti veya sorun](UPDATE.md#kesinti-veya-sorun) · Beyin'i kaldırma: [Tam kaldırma](UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et)
-  - Kasayı ZIP veya özel Git deposuyla yedekleme: [Kasa yedeği](BACKUP.md)
+  - Şifreli Git yedeği, ZIP ve geri yükleme: [Kasa yedeği](BACKUP.md)
   - V2'den geçiş: [Migration rehberi](MIGRATION.md) · sürümlerde ne değişti: [Sürüm notları](releases)
 - **Günlük kullanım ve komutlar**
   - En çok gereken komutlar tek sayfada: [Günlük komutlar](KOMUTLAR.md)

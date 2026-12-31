@@ -58,7 +58,7 @@
   </tr>
 </table>
 
-> **V3.45.3** Arama artık bulduğu yeri gösteriyor: uzun nottan ajana cevabın olduğu bölüm gidiyor. Sır süzgeci kesilen metinde de çalışıyor, arşive taşıdığın görev hatırlatılmıyor. Ajanına “beyinle neler yapabilirim?” diye sorabilirsin. [Sürüm notu](docs/v3/releases/3.45.3.md) · [Önceki sürüm](docs/v3/releases/3.45.2.md).
+> **V3.46.0** Artık notlarını ve dosya adlarını bilgisayarında şifreleyip ayrı bir Git deposunda yedekleyebilirsin. [Şifreli yedek nasıl kurulur?](docs/v3/BACKUP.md#şifreli-git-yedeği) · [Sürüm notu](docs/v3/releases/3.46.0.md) · [Önceki sürüm](docs/v3/releases/3.45.3.md)
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -218,6 +218,8 @@ python3 beyin.py web ac
 Bir kez vault klasöründe `beyin.py kapi kur`, sonra proje klasöründe ajanına **“hafızamı burada kullan”** de. [Kapı rehberi](docs/v3/KAPI.md)
 
 ## Gizlilik
+
+[Şifreli yedek](docs/v3/BACKUP.md#şifreli-git-yedeği) isteğe bağlıdır. Açarsan seçilen özel notlar da şifrelenerek belirlediğin depoya gider. Yerel dosyalar ve önceden gönderdiğin Git geçmişi değişmez.
 
 Notların ve arama indeksi bu bilgisayarda durur. Ajanın bulduğu notlar, kullandığın AI istemcisinin sağlayıcısına gider.
 

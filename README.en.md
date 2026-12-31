@@ -198,6 +198,8 @@ Run `python3 beyin.py kapi kur` once in the notes folder. Then, in any project f
 <a id="privacy"></a>
 ## Privacy
 
+[Encrypted Git backups](docs/v3/BACKUP.md#şifreli-git-yedeği) are opt-in. They encrypt selected files, including private notes and their names, before sending them to a separate repository. Local files and any previous Git history remain unchanged.
+
 Your notes and the search index stay on this computer. The notes your agent finds are sent to the provider of the AI client you use.
 
 **To hide a note**, put these three lines at the very top (if the note already starts with `---`, add only the middle line to that block). It no longer appears in search or automatic context:
