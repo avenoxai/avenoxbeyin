@@ -303,10 +303,20 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         shown = shown or _Shown(vault, meta["bind"][1])
         refs = {key: json.loads(raw).get("refs") or None for key, raw in c.execute("SELECT id,body FROM cards")}
 
+        label_cache = {}
+
         def words(key, text, limit=120):
             # An archived answer names no card, so nobody can say which notes its reason repeats.
-            return _label(text, limit) if shown(refs.get(key), text or "") else HIDDEN
+            if not shown(refs.get(key), text or ""):
+                return HIDDEN
+            if type(text) is str:
+                cache_key = (text, limit)
+                if cache_key not in label_cache:
+                    label_cache[cache_key] = _label(text, limit)
+                return label_cache[cache_key]
+            return _label(text, limit)
         reasons = {}
+        outcomes = []
         for at, kind, raw in c.execute(
                 "SELECT at,kind,data FROM delivery_log WHERE kind IN ('answer','outcome') ORDER BY at"):
             item = json.loads(raw)
@@ -317,7 +327,10 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
             if kind == "answer":
                 reasons[key] = f"{stamp(at)} · {note}"
             elif item.get("choice") in OUTCOMES:
-                rows["outcomes"].insert(0, f"{stamp(at)} · {key} · {OUTCOMES[item['choice']]} · {note}")
+                outcomes.append(f"{stamp(at)} · {key} · {OUTCOMES[item['choice']]} · {note}")
+        if outcomes:
+            outcomes.reverse()
+            rows["outcomes"][0:0] = outcomes
         for at, raw in c.execute("SELECT at,data FROM delivery_log WHERE kind='feedback' ORDER BY at DESC"):
             entry = json.loads(raw)
             key = entry["id"]
