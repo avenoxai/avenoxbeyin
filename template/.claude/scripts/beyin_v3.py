@@ -665,7 +665,7 @@ def is_task_form(record):
     source = sensitive_fold(record.get("source") or "")
     folder, slash, _ = source.partition("/")
     return bool(slash and _is_task(record) and (_ARCHIVED_TASK.fullmatch(source) or _TEMPLATE_FOLDER.fullmatch(folder)
-                and not iso_date_text(record.get("due_at") or record.get("due"))))
+                and not iso_date_text(record.get("due_at", record.get("due")))))
 
 
 def is_due_task(record, today=None):

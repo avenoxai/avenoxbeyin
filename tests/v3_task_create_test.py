@@ -299,6 +299,29 @@ class UpdateTest(Base):
 
 
 class DateTest(Base):
+    def test_clearing_a_template_deadline_stops_listing_it_as_open_work(self):
+        from beyin_v3_recap import _collect_tasks
+        from beyin_v3_web import Core
+
+        path = self.vault / 'Templates/invoice.md'
+        path.parent.mkdir()
+        path.write_text('---\nkind: task\nid: invoice\nstatus: active\nrevision: 1\n'
+                        'due: 24.12.2020\n---\nInvoice\n', encoding='utf-8')
+        self.engine.sync()
+        for revision, due in ((1, '2020-12-24'), (2, None), (3, '2027-05-01')):
+            if revision > 1:
+                self.update(revision - 1, 'invoice', due_at=due)
+            expected = ['invoice'] if due else []
+            with self.subTest(revision=revision, view='opening'):
+                self.assertEqual([row['id'] for row in self.engine.store.snapshot_context()['records']], expected)
+            with self.subTest(revision=revision, view='web'):
+                board = Core(self.vault, self.state, None).tasks()
+                self.assertEqual([row['id'] for row in board['gorevler']], expected)
+            with self.subTest(revision=revision, view='recap'), self.engine.store._connect() as db:
+                pending, late, incomplete = _collect_tasks(self.engine.store, db, datetime.now().date(), lambda _: True)
+                self.assertFalse(incomplete)
+                self.assertEqual([row['due_date'] for row in pending + late], [due] if due else [])
+
     def test_clearing_a_due_alias_applies_to_recap_and_web(self):
         from beyin_v3_recap import _collect_tasks
         from beyin_v3_web import task_view
