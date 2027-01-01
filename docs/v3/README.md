@@ -84,3 +84,5 @@ python3 beyin.py selftest --human
 Sorular `knowledge/v3/selftest.json` dosyasında durur. Birden fazla not doğru cevap sayılıyorsa soruya `source` yerine `sources` listesi yaz.
 
 `selftest --mode context --limit 3 --budget 8000` ajana gidecek metni sınar: not gelip beklenen cümle kırpılan bölümde kaldıysa `truncated` sayılır; not bütçeye hiç sığmadıysa yalnız kaçan soru olarak görünür. İki kip de mevcut indeksi kullanır; notları yeni değiştirdiysen önce `sync` çalıştır.
+
+[Bir notu taşımadan önce ve sonra aynı cevabı sına](examples/not-tasima-sinavi/README.md).
