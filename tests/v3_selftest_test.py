@@ -109,6 +109,28 @@ class V3SelftestTest(unittest.TestCase):
         parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
         self.assertEqual(parsed.utcoffset(), timezone.utc.utcoffset(None))
 
+    def test_invalid_question_cannot_pass_or_replace_the_baseline(self):
+        valid = {"query": "Project Alpha", "source": "projects/alpha.md"}
+        self.ask(valid)
+        self.run_ok(1)
+        prior = self.last.read_bytes()
+        for change in ({"sentence": False}, {"sentence": []}, {"sentence": "  "},
+                       {"query": "  "}, {"source": "  "}, {"sources": ["  "]}):
+            self.ask({**valid, **change})
+            for mode in ("candidates", "context"):
+                with self.subTest(change=change, mode=mode):
+                    result = selftest.run_selftest(self.vault, self.state, mode=mode)
+                    self.assertEqual(result["status"], "error", result)
+                    self.assertEqual(self.last.read_bytes(), prior)
+
+    def test_add_question_refuses_empty_text_before_changing_the_file(self):
+        self.add()
+        before = self.questions.read_bytes()
+        for fields in ({"query": "   "}, {"sentence": "  "}, {"sentence": False}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.add(**fields)
+        self.assertEqual(before, self.questions.read_bytes())
+
     def test_controls_are_lists_or_groups_of_non_empty_texts(self):
         question = {"query": "Project Alpha", "source": "projects/alpha.md"}
         for bad in ("not-a-list", 42, None, True, {"group": "not-a-list"},

@@ -44,7 +44,17 @@ def _safe_vault_path(vault, path_arg, must_exist=True):
     return resolved
 
 
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_prompt(query, sentence):
+    return _text(query) and (sentence is None or _text(sentence))
+
+
 def add_question(vault, questions_path, query, source, sentence=None):
+    if not _valid_prompt(query, sentence):
+        raise ValueError("query and optional sentence must be non-empty text")
     vault = Path(vault).expanduser().resolve()
     resolved = _safe_vault_path(vault, questions_path or "knowledge/v3/selftest.json", False)
     rel_source = _safe_vault_path(vault, source).relative_to(vault).as_posix()
@@ -57,9 +67,9 @@ def add_question(vault, questions_path, query, source, sentence=None):
                 if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
                     raise ValueError("invalid questions file")
 
-        q_item = {"query": str(query), "source": rel_source}
+        q_item = {"query": query, "source": rel_source}
         if sentence:
-            q_item["sentence"] = str(sentence)
+            q_item["sentence"] = sentence
         data["questions"].append(q_item)
 
         atomic(resolved, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
@@ -96,13 +106,13 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
         return refused("invalid questions file")
     questions = data["questions"]
     for question in questions:
-        if not isinstance(question, dict) or not isinstance(question.get("query"), str):
+        if not isinstance(question, dict) or not _valid_prompt(question.get("query"), question.get("sentence")):
             return refused("invalid question")
         source = question.get("source")
         alternatives = question.get("sources", [])
         if (not isinstance(alternatives, list)
-                or not all(isinstance(item, str) and item for item in alternatives)
-                or (source is not None and not isinstance(source, str))
+                or not all(map(_text, alternatives))
+                or (source is not None and not _text(source))
                 or not (source or alternatives)):
             return refused("invalid question source")
     controls = data.get("controls", [])
