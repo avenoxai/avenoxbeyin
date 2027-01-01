@@ -288,8 +288,33 @@ class SecretWriteTest(SecretCase):
         self.engine.task_create(source, 'Body ' + self.token, {'id': 'old', 'status': 'active', 'owner': 'me'})
         before = self.content(source)
         self.filter_on()
+        for body in ('Body ' + self.token + '\nNew line', 'Key (' + self.token + ').'):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+                    self.engine.update_task('old', 1, {'text': body, 'status': 'done'})
+                self.assertEqual(self.content(source), before)
+        fresh = 'sk-' + 'AnotherSynthetic' * 3
+        updated = self.engine.update_task('old', 1, {'text': 'Key (' + fresh + ').'})
+        self.assertEqual((updated['revision'], updated['text']), (2, 'Key ([REDACTED]).\n'))
+
+    def test_task_update_keeps_a_custom_secret_when_its_quotes_change(self):
+        source = 'tasks/literal.md'
+        value = 'blue.orchard-1234'
+        self.engine.task_create(source, f'Value: "{value}"', {'id': 'literal', 'status': 'active', 'owner': 'me'})
+        before = self.content(source)
+        (self.state / 'secret-patterns.txt').write_text(value + '\n', encoding='utf-8')
+        self.filter_on()
         with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
-            self.engine.update_task('old', 1, {'text': 'Body ' + self.token + '\nNew line'})
+            self.engine.update_task('literal', 1, {'text': f'Value: [{value}]'})
+        self.assertEqual(self.content(source), before)
+
+    def test_task_update_checks_the_value_inside_a_masked_assignment(self):
+        source = 'tasks/label.md'
+        self.engine.task_create(source, 'token=' + self.token, {'id': 'label', 'status': 'active', 'owner': 'me'})
+        before = self.content(source)
+        self.filter_on()
+        with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+            self.engine.update_task('label', 1, {'text': f'Key ({self.token}).'})
         self.assertEqual(self.content(source), before)
 
     def test_completion_criterion_is_masked_like_other_free_text(self):

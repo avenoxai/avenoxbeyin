@@ -1275,9 +1275,24 @@ class SyncEngine:
 
     def _repeats_secret(self, original, replacement):
         """Mask new secrets, but never silently erase one the author kept in a full-body edit."""
-        def hidden(text):
-            return Counter(text.split()) - Counter(self._protect(text)[0].split())
-        return bool(hidden(replacement) & hidden(original))
+        if not self._screens():
+            return False
+        _find_siblings()
+        from beyin_v3_secrets import repeats_secret
+        return repeats_secret(original, replacement, self.state)
+
+    def _task_update_body(self, text, sample):
+        """The replacement as stored, also used to recognize an interrupted queue replay."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('text must be a nonempty string')
+        if re.match(r'[\ufeff\s]*---', text):
+            raise ValueError('text must be body only; put frontmatter fields in changes')
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+        text, count = self._protect(text)
+        newline = '\r\n' if '\r\n' in sample else '\n'
+        if not text.endswith('\n'):
+            text += '\n'
+        return text.replace('\n', newline), count
 
     def _protect_metadata(self, metadata):
         if not self._screens() or not metadata:
@@ -2466,21 +2481,11 @@ class SyncEngine:
                 message += f'; the file still says {written} because it was edited by hand'
         return message + '. Reread the task, then use the current revision as expected_revision'
 
-    def _task_update_body(self, text, sample):
-        """The replacement as stored, also used to recognize an interrupted queue replay."""
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError('text must be a nonempty string')
-        if re.match(r'[\ufeff\s]*---', text):
-            raise ValueError('text must be body only; put frontmatter fields in changes')
-        text = text.replace('\r\n', '\n').replace('\r', '\n')
-        text, count = self._protect(text)
-        newline = '\r\n' if '\r\n' in sample else '\n'
-        if not text.endswith('\n'):
-            text += '\n'
-        return text.replace('\n', newline), count
-
     def update_task(self, id, expected_revision, changes):
-        allowed = {'text', 'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
+        allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
+        requested = changes
+        if isinstance(changes, dict) and 'text' in changes:
+            changes = {key: value for key, value in changes.items() if key != 'text'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise self._unsupported_fields('unsupported task metadata changes',
                                            set(changes) - allowed if isinstance(changes, dict) else ())
@@ -2496,8 +2501,6 @@ class SyncEngine:
         _check_task_dates(changes)
         _check_task_text_fields({key: value for key, value in changes.items()
                                  if key != 'next_action' or value is not None})
-        requested = changes
-        changes = {key: value for key, value in changes.items() if key != 'text'}
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')

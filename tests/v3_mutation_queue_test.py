@@ -733,6 +733,7 @@ class NoteUpdateTest(Base):
         save(self.vault, {'secret_filter': True})
         own, brought = ('ghp_' + letter * 36 for letter in 'BC')
         for text, outcome in ((f'# Ev\n\nanahtar {own}\n\nSalı.\n', 'failed'),  # the whole body, one word changed
+                              (f'# Ev\n\nanahtar ({own}).\n\nSalı.\n', 'failed'),
                               ('# Ev\n\nSalı.\n', 'applied'), (f'# Ev\n\nyeni {brought}\n', 'applied')):
             with self.subTest(text=text):
                 self.path.write_bytes(f'# Ev\n\nanahtar {own}\n\nCuma.\n'.encode('utf-8'))
