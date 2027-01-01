@@ -2604,7 +2604,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
             flag("--dry-run", "Preview workspace provisioning without making changes"),
             flag("--all", "Include archived workspaces in listing"))
     command("lint", "Lint vault markdown notes for broken wikilinks and orphans (RFC #368 P0-E)",
-            option("--folder", "Vault-relative folder to lint (default: entire vault)"))
+            one_of(option("--folder", "Vault-relative folder to lint (default: entire vault)"),
+                   option("--preview-move", "Preview link changes without moving a note", nargs=2, metavar=("FROM", "TO"))))
     command("moc", "Generate or update Obsidian Map of Content (MOC) note (RFC #368 P0-E)",
             option("--folder", "Vault-relative folder for MOC (default: knowledge)", default="knowledge"),
             option("--file", "Filename of MOC (default: MOC.md)", default="MOC.md"))
@@ -4312,6 +4313,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
         elif args.command in ("lint", "moc"):
             import beyin_v3_lint as linter
             options = {"state": state} if args.command == "lint" else {"moc_file": args.file}
+            if args.command == "lint" and args.preview_move:
+                options["preview_move"] = args.preview_move
             result = linter.manage(vault, args.command, folder=args.folder, **options)
         else:
             payload = note_request(args, read_input())

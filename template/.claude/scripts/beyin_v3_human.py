@@ -394,6 +394,20 @@ def homepage_lines(report):
 
 def lint_lines(result):
     """Lint counts and the first findings; a withheld target is only counted, never named."""
+    if 'preview_move' in result:
+        lines = [_say('Taşıma önizlemesi · {total_links_count} bağlantıdan {affected_links_count} tanesi etkileniyor. '
+                      'Dosyalar değişmedi.', result)]
+        labels = {'broken': 'kırık', 'ambiguous': 'belirsiz'}
+        for row in result['affected_links']:
+            details = ['yeni ' + labels[key] for key in row['new_issues']]
+            details += [labels[key] + ' bağlantı düzeldi' for key in row['resolved_issues']]
+            if row['target_changed']:
+                details.append('hedef not değişti')
+            lines.append(_say('  {source}:{line}:{column} · {details}', row, details=', '.join(details)))
+        more = result['affected_links_count'] - len(result['affected_links'])
+        if more:
+            lines.append(f'{more} bağlantı daha etkilendi.')
+        return lines
     lines = [_say('Bağlantı denetimi: {scanned_files_count} not ve {total_links_count} bağlantı tarandı; {broken_links_count} '
                   'kırık, {ambiguous_links_count} belirsiz bağlantı, {orphan_count} yetim not' +
                   (' (liste için --json).' if result['orphan_count'] else '.') +

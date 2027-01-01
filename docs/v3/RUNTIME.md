@@ -41,6 +41,18 @@ Alan ana sayfaları: [WORKSPACE-HOMEPAGES.md](WORKSPACE-HOMEPAGES.md).
 - `index.json` ile dışlanan notlar yetim ve bağlantısız bulgularına girmez. Bağlantı hedefi olmaya devam ederler ve kendi kırık bağlantıları görünür.
 - Toplam sayılar tamdır; listeler en çok 100 kayıt taşır, kalanı `truncated` sayar; tamamı için daha dar bir `--folder` ver. `folder_counts` kırpmadan önceki bulguları kaynak notun klasörüne göre sayar (`.` kasa kökü, en çok 100 klasör); kalanı `folder_counts_remaining` içindedir.
 
+#### Tek bir notun taşınmasını önizle
+
+```sh
+python3 beyin.py lint --preview-move projects/active/Plan.md teams/current/Plan.md
+```
+
+İlk yol görünür bir Markdown notu, ikinci yol kasada henüz kullanılmayan bir Markdown yolu olmalı. İkisini de kasa köküne göre `/` ile yaz. Komut dosya taşımaz, klasör oluşturmaz ve bağlantıları güncellemez. `--folder` ile birlikte kullanılmaz.
+
+Önizleme, bağlantı metinleri aynı kalırsa nelerin değişeceğini gösterir. Taşınan notun içindeki göreli bağlantılar da denetlenir. Satır ve sütun 1'den başlar. Taşınan not yeni yoluyla listelenir. İki durumdan birinde gizli hedefe giden bağlantılar gösterilmez.
+
+`--json` çıktısında `affected_links_count` etkilenen bağlantıların toplamı, `affected_links` ilk 100 kayıttır. Bir bağlantıda hem kırık (`broken`) hem belirsiz (`ambiguous`) bulgusu olabilir. Her satır yeni bulguları (`new_issues`), giderilenleri (`resolved_issues`) ve seçilen notun değişip değişmediğini (`target_changed`) ayrı gösterir. Belirsiz kısa adlarda seçim tarama sırasına bağlıdır. Yeni yol adayların sonuna eklenir.
+
 ### moc
 
 `moc [--folder knowledge] [--file MOC.md]` hedef klasördeki düz bir `.md` dosyasına not haritası yazar. Notlar Türk alfabesine göre sıralanır.

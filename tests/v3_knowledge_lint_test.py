@@ -91,6 +91,17 @@ class PreviewMoveTest(LintVault):
         self.assertEqual([row['new_issues'] for row in rows], [['broken'], [], ['broken']])
         self.assertEqual([row['resolved_issues'] for row in rows], [[], ['broken'], []])
 
+    def test_a_working_link_can_pick_a_different_note_even_after_the_report_limit(self):
+        self.write({'a/Plan.md': '[reference](Ref.md)\n' * (LIMIT + 1), 'a/Ref.md': '# A', 'b/Ref.md': '# B'})
+        self.state.rmdir()
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertFalse(self.state.exists())
+        self.assertEqual(report['affected_links_count'], LIMIT + 1)
+        self.assertEqual(len(report['affected_links']), LIMIT)
+        for row in report['affected_links']:
+            self.assertTrue(row['target_changed'])
+            self.assertFalse(row['new_issues'] or row['resolved_issues'])
+
     def test_withheld_destinations_are_never_named_or_counted_as_changes(self):
         self.write({'a/Plan.md': '[private](Hidden.md)\n[missing](Secret.md)',
                     'a/Hidden.md': '---\nvisibility: private\n---\n# Hidden',
@@ -928,6 +939,17 @@ class InstalledTest(LintVault):
                 else run_python(self.vault / 'beyin.py', args, self.vault, self.env))
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
+
+    def test_installed_move_preview_is_read_only_in_both_formats(self):
+        self.write({'a/Plan.md': '# Plan', 'a/Index.md': '[Plan](Plan.md)'})
+        before = snapshot(self.root)
+        args = ('lint', '--preview-move', 'a/Plan.md', 'b/Plan.md')
+        report = self.run_ok('--json', *args, here=True)
+        self.assertEqual(report['affected_links_count'], 1)
+        result = beyin_here(self.vault, self.env, '--human', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('a/Index.md:1:1 · yeni kırık', result.stdout.decode('utf-8'))
+        self.assertEqual(snapshot(self.root), before)
 
     def test_folder_counts_exclusions_of_the_selected_state_and_a_lost_note(self):
         self.write({'knowledge/summary-fixture/note.md': '# Note\n[[missing]]\n[[also-missing]]',

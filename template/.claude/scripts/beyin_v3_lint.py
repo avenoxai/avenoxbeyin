@@ -167,7 +167,7 @@ MARKDOWN_LINK_PATTERN = re.compile(r"(?:(?<!\\)|(?<=(?<!\\)\\\\))(!?)\["
                                    r"|((?:[^()\r\n]|\([^()\r\n]{0,500}\)){1,500}))\)")
 
 
-def _extract(text, *, wiki=True, markdown=True):
+def _extract(text, *, wiki=True, markdown=True, positions=False):
     """Mask code and comments once, preserving wiki-before-Markdown report order."""
     def link(raw, target, heading, display):
         return {
@@ -177,6 +177,7 @@ def _extract(text, *, wiki=True, markdown=True):
             "display": display,
             "is_embed": raw.startswith("!"),
             "line": line_idx,
+            **({"column": match.start() + 1} if positions else {}),
         }
 
     wikilinks, markdown_links = [], []
@@ -357,19 +358,11 @@ def build_vault_index(vault_root):
         hidden = _withheld_metadata(record) or record['id'] in retired
         (withheld_paths if hidden else visible_paths).append(rel_path)
 
-    index = {}
-
-    def add_targets(paths, files, prefix=""):
-        names = defaultdict(list)
-        for path in paths:
-            names[_norm_key(Path(path).stem)].append(path)
-        index[prefix + "by_rel"] = {key(path): path for key in (_norm_key, str) for path in paths}  # iş.md beside İş.md
-        index[prefix + "by_basename"] = dict(names)
-        index[prefix + "attachments"] = dict(files)
-
-    add_targets(visible_paths, attachments)
+    index = _note_targets(visible_paths)
+    index["attachments"] = dict(attachments)
     index["receipts"] = _receipt_targets(vault_root)
-    add_targets(withheld_paths, withheld_attachments, "withheld_")
+    index.update({"withheld_" + key: value for key, value in _note_targets(withheld_paths).items()})
+    index["withheld_attachments"] = dict(withheld_attachments)
     return index
 
 
@@ -447,7 +440,45 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
     return {"exists": False, "resolved_path": None}
 
 
-def lint_vault(vault_root, folder=None, *, state=None):
+def _move_index(root, index, old, new):
+    """Keep the original note identity and contents. Only visible note names move."""
+    from beyin_v3_notes import _unlinked, validate_source_name
+    from beyin_v3_sync import _captured_files
+    paths = dict.fromkeys(index["by_rel"].values())
+    if old not in paths or sum(_norm_key(path) == _norm_key(old) for path in paths) != 1:
+        raise ValueError("preview-move requires one visible Markdown source")
+    try:
+        validate_source_name(new)
+        name = Path(new).name
+        if (not name.lower().endswith(".md") or name.casefold() in EXCLUDED_FILE_NAMES or stamped_copy(name)
+                or _withheld_path(new) or _norm_key(new) in index["by_rel"]
+                or _norm_key(new) in index["withheld_by_rel"]):
+            raise ValueError
+        parent = root
+        for part in new.split("/")[:-1]:
+            parent = parent / part
+            info = _unlinked(parent)
+            if (part.casefold() in EXCLUDED_DIR_NAMES or info and not stat.S_ISDIR(info.st_mode)
+                    or _captured_files(parent)):
+                raise ValueError
+        if _unlinked(root / new) is not None:
+            raise ValueError
+    except (ValueError, OSError):
+        raise ValueError("preview-move requires a vacant visible Markdown destination in the vault") from None
+    del paths[old]
+    paths[new] = None
+    return {**index, **_note_targets(paths)}
+
+
+def _note_targets(paths):
+    names = defaultdict(list)
+    for path in paths:
+        names[_norm_key(Path(path).stem)].append(path)
+    return {"by_rel": {key(path): path for key in (_norm_key, str) for path in paths},  # iş.md beside İş.md
+            "by_basename": dict(names)}
+
+
+def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
     vault_root = Path(vault_root)
     if folder:
         # A mistyped folder must not read as a clean "0 files scanned" result.
@@ -501,7 +532,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
         return markdown and unicodedata.normalize('NFC', heading).lower() in parsed(path, _heading_anchors)
 
     def links(content):
-        wiki, markdown = _extract(content)
+        wiki, markdown = _extract(content, positions=bool(preview_move))
         for kind, rows in (("wikilink", wiki), ("markdown", markdown)):
             for link in rows:
                 yield kind, link
@@ -509,6 +540,50 @@ def lint_vault(vault_root, folder=None, *, state=None):
     def finding(source, link, **details):
         return {"source": source, "line": link["line"],
                 "target": link["file_target"][:MAX_RAW_LINK_CHARS], **details}
+
+    def check(index, source, kind, link):
+        """Return the chosen note, ambiguity count and failure kind for either location."""
+        target = link["file_target"]
+        markdown = kind == "markdown"
+        count = 0
+        if markdown:
+            name = target.replace("\\", "/")
+            relative = name.lstrip("/") if name.startswith("/") else posixpath.join(posixpath.dirname(source), name)
+            key = _norm_key(posixpath.normpath(relative))
+            resolved = index["by_rel"].get(key) or receipts.get(key)
+        else:
+            match = resolve_wikilink(vault_root, target, source, index)
+            resolved = match["resolved_path"]
+            count = match.get("candidate_count", 0)
+        if resolved:
+            # Read headings at the actual path, never at the proposed one.
+            actual = old if resolved == new else resolved
+            if (not link["heading"] or _norm_key(resolved) in receipts
+                    or has_heading(actual, link["heading"], markdown)):
+                return actual, count, None
+            return actual, count, kind
+
+        # A visible dotted note wins over attachments. Hidden targets never create edges.
+        hidden = markdown and key in withheld["by_rel"]
+        if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
+            exact = key if markdown else None
+            if _attachment_exists(index, target, source, exact):
+                return None, 0, None
+            hidden = _attachment_exists(withheld, target, source, exact)
+            if link["is_embed"]:
+                kind = "embed"
+        if hidden or (not markdown and resolve_wikilink(vault_root, target, source, withheld)["exists"]):
+            return None, 0, _WITHHELD_SENTINEL
+        return None, 0, kind
+
+    def issues(count, failure):
+        return ({"ambiguous"} if count > 1 else set()) | ({"broken"} if failure else set())
+
+    old, new = preview_move or (None, None)
+    if preview_move:
+        moved = _move_index(vault_root, vault_index, old, new)
+        changes = []
+        affected = 0
 
     for source in dict.fromkeys(visible.values()):
         try:
@@ -520,43 +595,37 @@ def lint_vault(vault_root, folder=None, *, state=None):
         selected = source in target_set
         for kind, link in links(content):
             all_extracted_count += selected
-            target = link["file_target"]
-            markdown = kind == "markdown"
-            if markdown:
-                name = target.replace("\\", "/")
-                relative = name.lstrip("/") if name.startswith("/") else posixpath.join(posixpath.dirname(source), name)
-                key = _norm_key(posixpath.normpath(relative))
-                resolved = visible.get(key) or receipts.get(key)
-            else:
-                match = resolve_wikilink(vault_root, target, source, vault_index)
-                resolved = match["resolved_path"]
-                if selected and match.get("candidate_count", 0) > 1:
-                    ambiguous_links.append(finding(source, link, candidate_count=match["candidate_count"]))
-
-            if resolved:
-                # Receipts count as present without ever reading their bodies.
-                if (not link["heading"] or _norm_key(resolved) in receipts
-                        or has_heading(resolved, link["heading"], markdown)):
-                    if resolved != source:  # a table of contents ([[#Heading]]) links the note to no other
-                        outgoing.add(source)
-                        incoming.add(resolved)
-                    continue
-            elif selected:
-                # A visible dotted note wins over attachments, which Markdown can link without an extension
-                # (LICENSE). Hidden targets count but never create edges.
-                hidden = markdown and key in withheld["by_rel"]
-                if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
-                    exact = key if markdown else None
-                    if _attachment_exists(vault_index, target, source, exact):
-                        continue
-                    hidden = _attachment_exists(withheld, target, source, exact)
-                    if link["is_embed"]:
-                        kind = "embed"
-                if hidden or (not markdown and resolve_wikilink(vault_root, target, source, withheld)["exists"]):
-                    withheld_count += 1
-                    continue
+            resolved, count, failure = check(vault_index, source, kind, link)
+            if preview_move:
+                after = new if source == old else source
+                destination, candidates, problem = check(moved, after, kind, link)
+                if _WITHHELD_SENTINEL in (failure, problem):
+                    continue  # Neither side of a hidden link belongs in a diff.
+                before_issues, after_issues = issues(count, failure), issues(candidates, problem)
+                changed = bool(resolved and destination and resolved != destination)
+                if changed or before_issues != after_issues:
+                    affected += 1
+                    if len(changes) < LINT_REPORT_LIMIT:
+                        changes.append(dict(source=after, line=link["line"], column=link["column"], type=kind,
+                                            new_issues=sorted(after_issues - before_issues),
+                                            resolved_issues=sorted(before_issues - after_issues),
+                                            target_changed=changed))
+                continue
+            if not failure and resolved and resolved != source:
+                outgoing.add(source)
+                incoming.add(resolved)
             if selected:
-                broken_links.append(finding(source, link, raw=link["raw"][:MAX_RAW_LINK_CHARS], type=kind))
+                if count > 1:
+                    ambiguous_links.append(finding(source, link, candidate_count=count))
+                if failure is _WITHHELD_SENTINEL:
+                    withheld_count += 1
+                elif failure:
+                    broken_links.append(finding(source, link, raw=link["raw"][:MAX_RAW_LINK_CHARS], type=failure))
+
+    if preview_move:
+        return dict(status="ok", preview_move={"from": old, "to": new}, scanned_files_count=len(target_set),
+                    total_links_count=all_extracted_count, affected_links_count=affected,
+                    affected_links=changes, report_limit=LINT_REPORT_LIMIT)
 
     # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
     from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
@@ -944,9 +1013,9 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
     }
 
 
-def manage(vault_root, action, folder=None, moc_file="MOC.md", *, state=None):
+def manage(vault_root, action, folder=None, moc_file="MOC.md", *, state=None, preview_move=None):
     if action == "lint":
-        return lint_vault(vault_root, folder=folder, state=state)
+        return lint_vault(vault_root, folder=folder, state=state, preview_move=preview_move)
     if action == "moc":
         return generate_moc(vault_root, target_folder=folder or "knowledge", moc_filename=moc_file)
     raise ValueError(f"unknown lint/moc action: {action}")
