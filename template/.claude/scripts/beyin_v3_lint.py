@@ -440,6 +440,23 @@ def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None
     return {"exists": False, "resolved_path": None}
 
 
+def _scanned_first(root, proposed, other):
+    # os.walk visits the parent's files before subfolders, then subtrees in directory order.
+    left, right = Path(proposed).parent.parts, Path(other).parent.parts
+    for a, b in zip(left, right):
+        if a != b:
+            try:
+                siblings = os.listdir(root)
+            except OSError:
+                raise OSError("lint folder read failed") from None
+            if a in siblings and b in siblings:
+                return siblings.index(a) < siblings.index(b)
+            # No entry yet. Estimate NTFS name order, otherwise keep the existing candidate first.
+            return os.name == "nt" and a.upper() < b.upper()
+        root = root / a
+    return len(left) < len(right)
+
+
 def _move_index(root, index, old, new):
     """Keep the original note identity and contents. Only visible note names move."""
     from beyin_v3_notes import _unlinked, validate_source_name
@@ -467,7 +484,12 @@ def _move_index(root, index, old, new):
         raise ValueError("preview-move requires a vacant visible Markdown destination in the vault") from None
     del paths[old]
     paths[new] = None
-    return {**index, **_note_targets(paths)}
+    moved = _note_targets(paths)
+    # Only bare names use the first candidate in scan order. Partial paths sort their own matches.
+    choices = moved["by_basename"][_norm_key(Path(new).stem)]
+    if len(choices) > 1 and _scanned_first(root, new, choices[0]):
+        choices.insert(0, choices.pop())
+    return {**index, **moved}
 
 
 def _note_targets(paths):

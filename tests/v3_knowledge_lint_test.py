@@ -83,6 +83,17 @@ class PreviewMoveTest(LintVault):
             self.assertEqual(sum(problem in row['new_issues'] for row in rows.values()), count)
         self.assertEqual({key for key, row in rows.items() if row['target_changed']}, {(source, 4), (source, 5)})
 
+    def test_a_new_target_in_an_earlier_folder_keeps_the_selected_heading(self):
+        for name in ('first', 'second'):
+            (self.vault / name).mkdir()
+        early, late = next(os.walk(self.vault))[1]
+        self.write({'project/Plan.md': '# Details', 'project/Index.md': '[[Plan#Details]]',
+                    late + '/Plan.md': '# Template'})
+        report = self.lint_cli('--preview-move', 'project/Plan.md', early + '/Plan.md')
+        row, = report['affected_links']
+        self.assertEqual(row['new_issues'], ['ambiguous'])
+        self.assertFalse(row['target_changed'])
+
     def test_resolved_same_line_and_old_breakage(self):
         self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
         report = self.lint_cli('--preview-move', 'A.md', 'B.md')

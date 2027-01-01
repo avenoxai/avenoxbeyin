@@ -51,7 +51,7 @@ python3 beyin.py lint --preview-move projects/active/Plan.md teams/current/Plan.
 
 Önizleme, bağlantı metinleri aynı kalırsa nelerin değişeceğini gösterir. Taşınan notun içindeki göreli bağlantılar da denetlenir. Satır ve sütun 1'den başlar. Taşınan not yeni yoluyla listelenir. İki durumdan birinde gizli hedefe giden bağlantılar gösterilmez.
 
-`--json` çıktısında `affected_links_count` etkilenen bağlantıların toplamı, `affected_links` ilk 100 kayıttır. Bir bağlantıda hem kırık (`broken`) hem belirsiz (`ambiguous`) bulgusu olabilir. Her satır yeni bulguları (`new_issues`), giderilenleri (`resolved_issues`) ve seçilen notun değişip değişmediğini (`target_changed`) ayrı gösterir. Belirsiz kısa adlarda seçim tarama sırasına bağlıdır. Yeni yol adayların sonuna eklenir.
+`--json` çıktısında `affected_links_count` etkilenen bağlantıların toplamı, `affected_links` ilk 100 kayıttır. Bir bağlantıda hem kırık (`broken`) hem belirsiz (`ambiguous`) bulgusu olabilir. Her satır yeni bulguları (`new_issues`), giderilenleri (`resolved_issues`) ve seçilen notun değişip değişmediğini (`target_changed`) ayrı gösterir. Belirsiz kısa adlarda seçim tarama sırasına bağlıdır. Hedef klasör henüz yoksa önizleme Windows’ta ad sırasını varsayar, diğer sistemlerde mevcut adaya öncelik verir. Dosya sisteminin gerçek sırası farklı olabilir.
 
 ### moc
 
