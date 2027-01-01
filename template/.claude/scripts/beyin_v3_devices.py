@@ -805,6 +805,17 @@ def _dirty_files(vault):
     return [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
 
 
+def _push_target(vault, branch):
+    """Compare the configured destination without putting potentially private URLs in the report."""
+    remote = _probe(vault, 'config', '--get', 'branch.' + branch + '.remote')
+    branches = _probe(vault, 'config', '--get-all', 'branch.' + branch + '.merge').splitlines()
+    if not remote or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
+        return None
+    # A branch can track a local branch (remote ".") or a named remote with separate push URLs.
+    urls = '.' if remote == '.' else _probe(vault, 'remote', 'get-url', '--push', '--all', '--', remote)
+    return (remote, branches[0], urls) if urls else None
+
+
 def _run_sync_once(vault, state, *, push, sync_callback):
     comp = _computers_readiness(vault)
     if not comp['git_available']:
@@ -828,8 +839,14 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             'Commit or stash local changes before running devices --sync-once.',
         ])
 
-    remote = (_probe(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
-              or comp['upstream'].split('/', 1)[0])
+    if push:
+        destination = _push_target(vault, comp['branch'])
+        if destination is None:
+            raise DevicesError('the upstream must be a single remote branch with a known push destination')
+        remote, target_branch, _ = destination
+    else:
+        remote = (_probe(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
+                  or comp['upstream'].split('/', 1)[0])
     fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=TRANSFER_TIMEOUT)
     if fetched.returncode == TIMED_OUT:
         # Nothing of a cut fetch is kept, so repeating this command alone would start over each time.
@@ -925,18 +942,15 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     progress['ahead_after'], progress['behind_after'] = _rev_counts(vault)
     progress.update(rebased=rebased, pushed=False)
     if push and progress['ahead_after'] > 0:
-        target = _git(vault, 'config', '--get-all', 'branch.' + comp['branch'] + '.merge')
-        branches = target.stdout.splitlines()
-        if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
-            raise DevicesError('the upstream must be a single remote branch')
         if (_probe(vault, 'symbolic-ref', '--quiet', 'HEAD') != 'refs/heads/' + comp['branch']
-                or _probe(vault, 'rev-parse', '--verify', 'HEAD^{commit}') != indexed_tip):
+                or _probe(vault, 'rev-parse', '--verify', 'HEAD^{commit}') != indexed_tip
+                or _push_target(vault, comp['branch']) != destination):
             return _write_last_sync(state, {
                 **progress, 'status': 'busy', 'sync': sync_summary,
-                'message': 'The local branch changed during sync. Review the pending commits before retrying.',
+                'message': 'The local branch or push destination changed during sync. Review both before retrying.',
             })
         # Pin the source even if HEAD moves between the check and Git reading the refspec.
-        pushed_proc = _git(vault, 'push', '--', remote, indexed_tip + ':' + branches[0], timeout=TRANSFER_TIMEOUT)
+        pushed_proc = _git(vault, 'push', '--', remote, indexed_tip + ':' + target_branch, timeout=TRANSFER_TIMEOUT)
         if pushed_proc.returncode != 0:
             # A push cut at the limit was not refused, and the transfer it started can still finish.
             timed_out = pushed_proc.returncode == TIMED_OUT

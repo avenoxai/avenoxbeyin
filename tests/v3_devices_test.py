@@ -387,6 +387,39 @@ class ComputersSyncTest(Base):
         self.assertEqual(git(bare, "rev-parse", "main"), base)
         self.assertEqual((result["status"], result["pushed"], result["ahead_after"]), ("busy", False, 2))
 
+    def test_changed_upstream_during_index_sync_defers_push(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        base = git(bare, "rev-parse", "main")
+        git(bare, "branch", "review", "main")
+        git(vault, "fetch", "-q")
+        git(vault, "commit", "--allow-empty", "-qm", "local receipt")
+
+        def change_upstream():
+            git(vault, "branch", "--set-upstream-to=origin/review")
+
+        result = devices.sync_once(vault, state, push=True, sync_callback=change_upstream)
+        self.assertEqual(git(bare, "rev-parse", "review"), base)
+        self.assertEqual(git(bare, "rev-parse", "main"), base)
+        self.assertEqual((result["status"], result["pushed"]), ("busy", False))
+
+    def test_changed_push_url_during_index_sync_defers_push(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        other = self.tmp / "other.git"
+        git(self.tmp, "clone", "--bare", "-q", str(bare), str(other))
+        base = git(bare, "rev-parse", "main")
+        git(vault, "commit", "--allow-empty", "-qm", "local receipt")
+
+        def change_url():
+            git(vault, "remote", "set-url", "--push", "origin", str(other))
+
+        result = devices.sync_once(vault, state, push=True, sync_callback=change_url)
+        self.assertEqual(git(other, "rev-parse", "main"), base)
+        self.assertEqual(git(bare, "rev-parse", "main"), base)
+        self.assertEqual((result["status"], result["pushed"]), ("busy", False))
+        self.assertNotIn("other.git", json.dumps(result))
+
     def test_commit_at_push_does_not_travel_with_the_indexed_commit(self):
         bare, (vault, state), _ = self.setup_bare_pair()
         devices.apply(vault, state, {"level": "computers"})

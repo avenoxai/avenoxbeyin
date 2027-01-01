@@ -80,7 +80,7 @@ kalabilir. Bu durumda `synced` sonucunda da `ahead_after` sıfırdan büyük ola
 | `sync_degraded` | 2 | Git adımı bitti ama indeks uyarı verdi, gönderim yapılmadı. `python3 beyin.py sync` ile nedenini gör. |
 | `push_rejected` | 2 | Uzak depo gönderimi kabul etmedi, çoğunlukla yeni commit gelmiştir. Aynı komutu yeniden çalıştır. |
 | `push_timeout` | 2 | Gönderim 10 dakikada bitmedi; sonradan ulaşmış olabilir. Biraz sonra aynı komutu yinele: `up_to_date` ulaştığını gösterir. Ulaşmadıysa kasada `git push` çalıştır. |
-| `busy` | 2 | Bu makinede başka bir `--sync-once` sürüyor veya indeks yenilenirken dal değişti. Bekleyen commitleri inceleyip yeniden dene. |
+| `busy` | 2 | Bu makinede başka bir `--sync-once` sürüyor veya eşitleme sırasında yerel dal, izlenen dal ya da gönderim adresi değişti. Bekleyen commitleri ve gönderim hedefini kontrol edip yeniden dene. |
 
 Git yoksa, dal bir uzak dalı izlemiyorsa ya da ağ hatası olursa komut çıkış 1 ile durur ve nedeni yazar. İki neden sık
 görülür:
