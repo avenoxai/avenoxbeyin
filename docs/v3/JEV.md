@@ -291,7 +291,13 @@ Puan sınırları [aşağıda](#eşikler-ve-ölçümler). `PREFERENCES.md` için
 
 İstek gitmeyen durumlar: 12 karakterden kısa mesaj, "onu da yap" gibi yalnız önceki konuyu gösteren mesaj, mesajda sır örüntüsü ve yerel hazırlığın süreyi bitirmesi. Yerel iş dahil en çok 2 saniye beklenir; yetişmezse yerel sonuç kullanılır. İstanbul'dan TypeSafe'e ölçülen ortanca süre 1,3 saniyeydi, isteklerin yaklaşık onda biri 2 saniyeyi aştı. `context_mode` ayarı `turn` değilse (örneğin `economical` profili) hiç çalışmaz; `jev status` bunu söyler.
 
-Kaç notun atılıp eklendiğini `jev-calls.jsonl` içindeki `dropped` ve `rescued` sayaçlarında görürsün. Not not görmek için ayrıca `python3 beyin.py jev-audit on` çalıştır (`status`, `off` da var). State klasöründeki `jev-auto-context.log` dosyasına not kimliği, puan ve mesajın kısa özetini (hash) yazar; mesajın ve notun metnini yazmaz. Bu dosya kendiliğinden küçülmez.
+Puanlanan turlarda `jev-calls.jsonl` dosyasındaki `auto_context` satırını şöyle oku.
+
+- `local_strict` yerel sıkı eşleşme sayısıdır. `strict` bunlardan kaçının puanlamaya gittiğini gösterir. Örneğin yalnız yerelde tutulan bir not ilk sayıya girip ikinciye girmeyebilir.
+- `dropped` ve `rescued` puanlama kararını gösterir. `applied_dropped` ve `applied_added` ise Jev adımının döndürdüğü bağlamda gerçekten kaç notun çıkıp girdiğini gösterir. Gölge kipinde son iki değer sıfırdır. Bir öneri bütçeye sığmadığında `rescued` bir, `applied_added` sıfır olabilir.
+- Yerel sıkı sonuç yokken not eklenen turları bulmak için `local_strict == 0` ve `applied_added > 0` koşullarına birlikte bak. Bu sayılar notun ilgili olduğunu veya istemcinin onu gösterdiğini kanıtlamaz. Eski satırlarda bulunmayan alanları sıfır sayma.
+
+Not not görmek için ayrıca `python3 beyin.py jev-audit on` çalıştır (`status`, `off` da var). State klasöründeki `jev-auto-context.log` dosyasına not kimliği, puan ve mesajın kısa özetini (hash) yazar; mesajın ve notun metnini yazmaz. Bu dosya kendiliğinden küçülmez.
 
 ## Yerel Laya arka ucu (isteğe bağlı)
 
