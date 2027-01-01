@@ -1133,7 +1133,8 @@ class BridgeTest(BridgeFixture):
     def test_antigravity_needs_an_allowed_workspace_and_none_owned_by_a_vault(self):
         other = self.project.parent / 'other'
         other.mkdir()
-        for paths in ([], [self.vault], [self.project, self.vault], ['Projects/other'], [self.project, 'Projects/other']):
+        for paths in ([], [self.vault], [self.project, self.vault], ['Projects/other'], [self.project, 'Projects/other'],
+                      [self.project, str(other) + '\0bad']):
             with self.subTest(paths=paths):
                 self.assertEqual(self.agy('PreInvocation', paths, cwd=self.root if 'Projects/other' in paths else self.project), {})
         self.assertEqual(self.invoke(dict(conversationId='agy-conversation', invocationNum=0),

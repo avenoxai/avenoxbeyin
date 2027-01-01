@@ -128,6 +128,11 @@ def antigravity_groups(command, events):
     return groups
 
 
+def _absolute_workspace(value):
+    # Some Python versions on Windows resolve only the prefix before an embedded NUL.
+    return isinstance(value, str) and '\0' not in value and Path(value).is_absolute()
+
+
 def working_directory(payload, harness):
     try:
         if harness == 'antigravity':
@@ -140,10 +145,7 @@ def working_directory(payload, harness):
                 value = os.environ.get('CLAUDE_PROJECT_DIR')
             if value is None:
                 value = os.getcwd()
-        if not isinstance(value, str) or not value:
-            return None
-        path = Path(value)
-        return path.resolve(strict=True) if path.is_absolute() else None
+        return Path(value).resolve(strict=True) if _absolute_workspace(value) else None
     except (RuntimeError, OSError, ValueError):
         return None
 
@@ -1634,7 +1636,7 @@ def main(argv=None):
         # before it loads the vault's hook or opens the client's transcript.
         if harness == 'antigravity':
             paths = payload.get('workspacePaths')
-            if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+            if not isinstance(paths, list) or not paths or not all(map(_absolute_workspace, paths)):
                 return answer()
             folders = [Path(p).resolve(strict=True) for p in paths]
             cwd = folders[0]
