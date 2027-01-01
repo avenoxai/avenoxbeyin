@@ -843,13 +843,19 @@ def _link_keys(record):
     folder = posixpath.dirname(str(record.get("source", "")).replace("\\", "/"))
     for match in _MARKDOWN_LINK.finditer(text):
         import urllib.parse
-        target = urllib.parse.unquote((match.group(1) or match.group(2)).split("#", 1)[0]).strip()
+        group = 1 if match[1] is not None else 2
+        # Like lint, split before decoding: %3F belongs to a filename.
+        name, query, _ = match[group].partition("#")[0].partition("?")
+        target = urllib.parse.unquote(name).strip()
         if not target or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
             continue
         path = posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(folder, target))
         if path.startswith("../") or path == "..":
             continue
-        keys.append((match.group(0), path))
+        raw = match[0]
+        if query:  # A newly recognized link must not copy query values into doctor.
+            raw = text[match.start():match.start(group)] + name + text[match.end(group):match.end()]
+        keys.append((raw, path))
     return keys
 
 

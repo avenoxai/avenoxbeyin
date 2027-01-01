@@ -125,6 +125,16 @@ class SupersedesReportTest(Vault):
         self.assertEqual(cited('[Karar](Karar.md)', beside), [[], []])
         self.assertEqual(cited('[Karar](Karar.md)', other), [[], ['[Karar](Karar.md)']])
 
+    def test_rejected_markdown_target_ignores_queries_without_reporting_their_values(self):
+        rejected = {'id': 'r', 'source': 'notlar/Ölçüm.md', 'kind': 'inference', 'validity': 'rejected'}
+        note = {'id': 'n', 'source': 'notlar/plan.md', 'text': '[ölçüm](Ölçüm.md?view=CANARY#özet)'}
+        rows, ambiguous = runtime.rejected_dependents([rejected, note])
+        self.assertEqual([row['rejected_id'] for row in rows], ['r'])
+        self.assertNotIn('CANARY', json.dumps(rows))
+        self.assertFalse(ambiguous)
+        note['text'] = '[a](Ölçüm%3Ftaslak.md?view=1) [b](?view=1) [c](https://example.org/Ölçüm.md?a)'
+        self.assertEqual([key for _, key in runtime._link_keys(note)], ['notlar/Ölçüm?taslak.md'])
+
     def test_canonically_equivalent_basenames_are_ambiguous(self):
         self.ingest('old', QUERY, 'north/Ölçüm.md')
         self.ingest('other', QUERY, 'south/O\u0308lçüm.md')

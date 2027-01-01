@@ -139,6 +139,8 @@ class MemoryAuditorTest(unittest.TestCase):
         self._note(detail, 'Plan Detay', 'Komut ornekleri eklendi.')
         for link in ('[x](<../plan/Şube Özeti (v2).md>)', '[[Şube Özeti (v2)]]', '[[plan/Şube Özeti (v2)]]',
                      '[detay](../plan/Şube%20Özeti%20(v2).md)', '[[knowledge/plan/Şube Özeti (v2)|özet]]',
+                     '[detay](../plan/Şube%20Özeti%20(v2).md?view=1#bolum)',
+                     '[özet](<../plan/Şube Özeti (v2).md?mode=print>)',
                      '[detay](../plan/Şube%20Özeti%20(v2).md#bolum "Baslik")'):
             self._note('knowledge/concepts/summary.md', 'Plan Özeti', link)
             for target in (None, detail):
