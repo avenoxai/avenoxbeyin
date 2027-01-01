@@ -56,6 +56,10 @@ kalabilir. `al --tam` yerel önbelleği kullanmadan yeniden şifreler. Eski comm
 `durum` son gönderimle o sürümün doğrulanmış kurtarma denemesini ayrı gösterir. `ac` aynı cihazda yerel doğrulama
 kodunu kendisi kullanır. Dosyaları yeni bir klasörde kontrol et. Kasa ve hedef klasör birbirinden ayrı olmalı.
 
+`restored` ile birlikte `restore_history_not_saved` uyarısı alırsan dosyalar hedefe yazılmıştır.
+Yerel kurtarma zamanı güncellenemediği için `yedek durum` eski tarihi gösterebilir. Önce hedefi
+kontrol et. Aynı hedefle komutu tekrar çalıştırmak mevcut klasörü değiştirmez.
+
 Yeni cihazda önce boş bir klasöre [Beyin'i kur](../../SETUP-V3.md). O klasörde aşağıdaki komutu çalıştır.
 Hedef olarak Git dışında, henüz oluşmamış bir klasör seç. Komut içinde örnek sürüm ve kod yerine kendi değerlerini yaz.
 
