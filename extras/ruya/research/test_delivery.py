@@ -824,15 +824,16 @@ class Delivery(DeliveryFixture):
                 self.assertNotIn('İki defa çalıştı',page)
                 self.assertFalse(self.call())
 
-    def check_rejection(self,text):
+    def check_rejection(self,text,*controls):
         self.answer('reddet')
         path=self.dir/'kararlar.md'
         heading='## Sera vanası\n'
         path.write_text(heading,encoding='utf8')
         self.card.update(kind='link',target='Sera vanası',action='Vana basıncını ölç')
         key,=self.publish()['ids']
-        path.write_text(heading+'Bu öneriyi reddetmedim.',encoding='utf8')
-        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        for control in controls:
+            path.write_text(heading+control,encoding='utf8')
+            self.assertEqual(self.inspect(key)['reason'],'fresh',control)
         path.write_text(heading+text,encoding='utf8')
         self.assertFalse(self.call())
         with self.assertRaisesRegex(ValueError,'stale'),self.c:
@@ -841,10 +842,10 @@ class Delivery(DeliveryFixture):
         self.assertIn(key[:8],self.call())
 
     def test_reddettim_under_an_existing_heading_stops_delivery(self):
-        self.check_rejection('Bu öneriyi reddettim.')
+        self.check_rejection('Bu öneriyi reddettim.','Bu öneriyi reddetmedim.','Teklifi reddettirmek zor.')
 
     def test_rejected_under_an_existing_heading_stops_delivery(self):
-        self.check_rejection('I rejected this proposal.')
+        self.check_rejection('I rejected this proposal.','It was not rejected.', "It wasn't rejected.")
 
     def test_refusal_under_an_existing_heading_and_new_project_rules(self):
         path=self.dir/'kararlar.md'
