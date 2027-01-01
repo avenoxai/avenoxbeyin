@@ -364,6 +364,7 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
         return []
 
     mutations = []
+    first_line = {}
     with about(queue_file), open(queue_file, 'r', encoding='utf-8-sig') as f:
         for number, line in enumerate(f, 1):
             if not line.strip():
@@ -374,6 +375,10 @@ def list_mutations(state: str | Path, status: str | None = None) -> list[dict]:
                 raise ValueError(f'invalid mutation queue line {number}; preserve and repair it') from exc
             if not isinstance(item, dict) or not isinstance(item.get('mutation_id'), str):
                 raise ValueError(f'invalid mutation queue line {number}; preserve and repair it')
+            # _ack replaces by id. A duplicate, even outside the status filter, would lose a row.
+            previous = first_line.setdefault(item['mutation_id'], number)
+            if previous != number:
+                raise ValueError(f'duplicate mutation_id on queue lines {previous} and {number}; preserve and repair it')
             if status is None or item.get('status') == status:
                 mutations.append(item)
     return mutations
