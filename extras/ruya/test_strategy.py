@@ -242,6 +242,24 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(snapshot, path.read_bytes())
         self.assertEqual(list(home.iterdir()), [path])
 
+    def test_card_closures_replace_holds_without_counting_archived_feedback(self):
+        now = datetime(2026,12,11,12).timestamp()
+        home = self.trial(now, [(now,"answer",key,"beklet") for key in ("a","b","c")])
+        path = home/"trial.db"
+        with closing(sqlite3.connect(path)) as db, db:
+            for key, choice, origin in (("a","reddet","card"), ("b","not","card"),
+                                        ("d","reddet","legacy"), ("e","reddet","draft")):
+                detail = dict(id=key*16, choice=choice, origin=origin, note="do-not-echo")
+                db.execute("INSERT INTO delivery_log VALUES (?,'feedback',?)", (now,json.dumps(detail)))
+        before = path.read_bytes()
+        result = report({}, trial_home=home)
+        metrics = result["memory"]["metrics"]["trial"]
+        self.assertEqual((metrics["defer"],metrics["reject"],metrics["accept"]), (1,1,0))
+        self.assertEqual(metrics["reject_with_reason"], 1)
+        self.assertEqual(metrics["reject_pct"], 100)
+        self.assertNotIn("do-not-echo", json.dumps(result))
+        self.assertEqual(path.read_bytes(), before)
+
     def test_configured_timezone_decides_the_month(self):
         # 21:30 UTC on 30 November is already 1 December at UTC+3. No host timezone can match both.
         at = datetime(2026, 11, 30, 21, 30, tzinfo=timezone.utc)

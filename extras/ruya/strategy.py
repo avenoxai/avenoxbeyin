@@ -157,11 +157,17 @@ def _trial_metrics(path, start, end, tz):
         if db.execute("SELECT v FROM meta WHERE k='version'").fetchone() != ('"0.3.0"',):
             raise weekly.ozet.DosyaHatasi(f"{path} beklenmeyen bir deney sürümünden. Rüya paketini güncelleyin.")
         total = db.execute("SELECT COUNT(*) FROM cards WHERE created>=? AND created<?", (lo, hi)).fetchone()[0]
-        for stamp, key, choice, reason in db.execute("""
-                SELECT at, json_extract(data,'$.id'), json_extract(data,'$.choice'),
+        for stamp, kind, key, choice, reason in db.execute("""
+                SELECT at, kind, json_extract(data,'$.id'), json_extract(data,'$.choice'),
                        length(trim(json_extract(data,'$.note'))) > 0
-                FROM delivery_log WHERE kind='answer' AND at>=? AND at<? ORDER BY at,rowid
+                FROM delivery_log WHERE at>=? AND at<? AND
+                    (kind='answer' OR (kind='feedback' AND json_extract(data,'$.origin')='card'))
+                ORDER BY at,rowid
                 """, (lo, hi)):
+            # A note, test or other non-verdict closure ends a hold without accepting the proposal.
+            if kind == "feedback" and choice != "reddet":
+                answers.pop(key, None)
+                continue
             if not re.fullmatch(r"[a-f0-9]{16}", str(key)) or choice not in ANSWERS:
                 raise weekly.ozet.DosyaHatasi(f"{path} içindeki deney karar kaydı doğrulanamadı. {TRIAL_STEP}")
             answers[key] = (ANSWERS[choice], bool(reason))
