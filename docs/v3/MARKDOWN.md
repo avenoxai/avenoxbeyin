@@ -252,16 +252,22 @@ python3 beyin.py task-create --file - <<'JSON'
  "metadata": {"id": "rapor-1", "title": "Rapor", "status": "active", "owner": "Ayşe", "due_at": "2027-01-15"}}
 JSON
 python3 beyin.py task-update --file - <<'JSON'
-{"id": "rapor-1", "expected_revision": 1, "changes": {"status": "waiting", "next_action": "Rakamları bekle"}}
+{"id": "rapor-1", "expected_revision": 1,
+ "changes": {"status": "waiting", "next_action": "Rakamları bekle",
+             "text": "# Rapor\n\nAylık raporu yaz.\n\nTaslak hazır."}}
 JSON
 ```
 
 - `id`, `status` ve `owner` zorunludur. `id` İngilizce harf veya rakamla başlar; yalnız İngilizce harf, rakam, `_` ve `-`
   içerir, en çok 100 karakterdir. Durumlar: `inbox`, `active`, `waiting`, `blocked`, `done`, `cancelled`.
   Silinen görevin `id` değeri yeniden kullanılamaz.
-- `task-update` yalnız şu alanları değiştirir: `title`, `status`, `project`, `visibility`, `facts`, `next_action`, `owner`,
-  `priority`, `due_at`, `updated_at`, `supersedes`, `completion_contract`, `completion_criterion`, `evidence_refs`. Görevin
-  metnini düzenleyicide değiştir. `"next_action": null` ve `"due_at": null` alanı boşaltır.
+- `task-update` ile `changes.text` gönderirsen gövdenin tamamı değişir. Ekleme yaparken görev dosyasını oku,
+  mevcut gövdeyi yeni satırlarla birlikte gönder. Boş metin ve üst bilgi kabul edilmez. Gövde, ilk boşluklar
+  atlandığında `---` ile başlayamaz. Komut dosyanın
+  satır sonu biçimini korur ve gerekirse sona bir satır sonu ekler. `text` yoksa gövde aynı kalır.
+- Aynı istekte `changes` içinde şu üst bilgi alanlarını da değiştirebilirsin: `title`, `status`, `project`, `visibility`,
+  `facts`, `next_action`, `owner`, `priority`, `due_at`, `updated_at`, `supersedes`, `completion_contract`, `completion_criterion`,
+  `evidence_refs`. `"next_action": null` ve `"due_at": null` alanı boşaltır.
 - Her güncelleme `revision` değerini bir artırır; elle yapılan düzenleme de `sync` sonrası artırır. `revision conflict`
   alırsan numarayı tahmin etme: `context` ile görevi yeniden oku ve oradaki `revision` değerini kullan. Özel görev
   `context` ile gelmez; dosyasını aç.
