@@ -91,6 +91,28 @@ class NoteWorkflowTest(unittest.TestCase):
         stored, body = self.read_note(request['source'])
         self.assertEqual((stored['visibility'], stored.get('due_at'), body), ('private', None, '\nAkşam\n'))
 
+    def test_task_update_replaces_body_and_metadata_at_one_revision(self):
+        path = Path('tasks/rapor.md')
+        path.parent.mkdir()
+        header = ('\ufeff---\r\nid: rapor\r\nkind: task\r\nrevision: 1\r\nstatus: active\r\n'
+                  'owner: ben  # sorumlu\r\n---\r\n')
+        path.write_bytes((header + 'Eski').encode())
+        self.cli('sync')
+        request = dict(id='rapor', expected_revision=1, changes=dict(text='Yeni\n\nİkinci satır', visibility='private'))
+        result = self.cli('task-update', data=request)
+        body = 'Yeni\r\n\r\nİkinci satır\r\n'
+        self.assertEqual((result['text'], result['revision'], result['visibility']), (body, 2, 'private'))
+        expected = header.replace('revision: 1', 'revision: 2').replace('\r\n---', '\r\nvisibility: "private"\r\n---')
+        self.assertEqual(path.read_bytes(), (expected + body).encode())
+        error = self.cli('task-update', data=dict(request, changes=dict(text='Eski istek')), expect=1)
+        self.assertIn('revision conflict', error['message'])
+        self.assertEqual(path.read_bytes(), (expected + body).encode())
+        edited = path.read_bytes() + 'Elle eklenen satır'.encode()
+        path.write_bytes(edited)
+        error = self.cli('task-update', data=dict(request, expected_revision=2), expect=1)
+        self.assertIn('source changed', error['message'])
+        self.assertEqual(path.read_bytes(), edited)
+
     def test_conflict_copy_keeps_restrictions_from_both_versions(self):
         self.cli('mutation-queue', '--enable')
         path = Path('notes/plan.md')

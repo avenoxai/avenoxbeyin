@@ -1403,7 +1403,36 @@ def _redact_answer(value, read, name=''):
 _AFTER_CODE = _pattern(r'(`[^`\n]+`)(\\[nrt]|[^\w\s])(?=[^\n]{0,80}[:=])')
 
 
-def _redact_text(text, literals, preserve_status, late):
+def repeats_secret(original, replacement, state):
+    """Compare the values the filter would hide, without their surrounding punctuation."""
+    literals = _custom_literals(state)
+
+    def hidden(text):
+        spans = []
+        _, count = _redact_text(text, literals, True, True, collect=spans.extend)
+        if not count:
+            return set()
+        values = set()
+        for start, stop, _ in spans:
+            value = text[start:stop]
+            # An assignment is masked as a whole. Its name or quotes can change independently.
+            for pattern in _ASSIGNMENTS:
+                if match := pattern.fullmatch(text, start, stop):
+                    value = match['value']
+                    if len(value) >= 2 and value[0] in _VALUE_MARKS and value[-1] == value[0]:
+                        value = value[1:-1]
+                    break
+            values.add(value)
+        return values
+
+    try:
+        new = hidden(replacement)
+        return bool(new and not new.isdisjoint(hidden(original)))
+    finally:
+        _found.cache_clear()
+
+
+def _redact_text(text, literals, preserve_status, late, *, collect=None):
     # A label or a blank may be written as &nbsp;, \\u003d or %20, and a value may hold one of these: a decoded
     # one would cut it in two. Such a text is read as written and decoded; what any reading finds is hidden.
     readings = [()]
@@ -1413,14 +1442,14 @@ def _redact_text(text, literals, preserve_status, late):
     # The value in backticks would take the next label along. Read once more with a line break between them, at the
     # same length: what the text hides as written stays hidden.
     apart = _AFTER_CODE.sub(lambda code: code[1] + '\n' * len(code[2]), text)
-    if len(readings) == 1 and apart == text:
+    if collect is None and len(readings) == 1 and apart == text:
         result, count = _redact_reading(text, literals, preserve_status, late)
     else:
         masks = []
         for form in dict.fromkeys((text, apart)):
             for kept in readings:
                 _redact_reading(form, literals, preserve_status, late, kept, masks)
-        result, count = _restore_original(text, masks)
+        result, count = _restore_original(text, masks, collect)
     # Keep old field names only when masking again found nothing else in the entire text.
     if count and '[REDACTED]' in text and _holds_only_masks(text, result):
         return text, 0

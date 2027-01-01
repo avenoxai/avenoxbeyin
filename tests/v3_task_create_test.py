@@ -183,6 +183,9 @@ class UpdateTest(Base):
                 ({'owner': None}, 'explicit task owner required'),
                 ({'owner': '  '}, 'explicit task owner required'),
                 ({'title': []}, 'task metadata text fields must be strings'),
+                ({'text': None}, 'text must be a nonempty string'),
+                ({'text': ' \n'}, 'text must be a nonempty string'),
+                ({'text': '  ---\nstatus: done\n---\nBody'}, 'text must be body only'),
                 ({'next_action': 42}, 'task metadata text fields must be strings'),
                 ({'title': 2026, 'next_action': None}, 'must be strings: title'),  # the refusal names the field
                 ({'status': 'archived'}, 'valid explicit task status required'),
@@ -205,6 +208,14 @@ class UpdateTest(Base):
         self.create(next_action='Call Ada')
         task = self.update(1, status='done', next_action=None)
         self.assertEqual((task['status'], task['next_action'], task['revision']), ('done', None, 2))
+
+    def test_task_update_can_fill_an_empty_body_after_an_unterminated_line(self):
+        path = self.write('empty', 'status: active\n', body='')
+        path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').rstrip())
+        self.engine.sync()
+        result = self.update(1, 'empty', text='İlk\r\nİkinci\r\n')
+        self.assertEqual(result['text'], 'İlk\nİkinci\n')
+        self.assertTrue(path.read_bytes().endswith(('---\n' + result['text']).encode()))
 
     def test_task_update_keeps_the_bom_and_line_endings_of_the_task_file(self):
         header = '---\nid: atlas-task\nkind: task\nrevision: 1\nstatus: active\nowner: ben\n---\n'

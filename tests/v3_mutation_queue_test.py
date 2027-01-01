@@ -733,6 +733,7 @@ class NoteUpdateTest(Base):
         save(self.vault, {'secret_filter': True})
         own, brought = ('ghp_' + letter * 36 for letter in 'BC')
         for text, outcome in ((f'# Ev\n\nanahtar {own}\n\nSalı.\n', 'failed'),  # the whole body, one word changed
+                              (f'# Ev\n\nanahtar ({own}).\n\nSalı.\n', 'failed'),
                               ('# Ev\n\nSalı.\n', 'applied'), (f'# Ev\n\nyeni {brought}\n', 'applied')):
             with self.subTest(text=text):
                 self.path.write_bytes(f'# Ev\n\nanahtar {own}\n\nCuma.\n'.encode('utf-8'))
@@ -954,6 +955,18 @@ class CrashTest(Base):
                 self.assertEqual({name: metadata[name] for name in stored}, stored)
         self.assertEqual(self.copies() + self.copies('tasks'), [])
         self.assertEqual(self.replay()['replayed'], 0)
+
+    def test_task_body_retry_compares_the_written_line_endings(self):
+        source = 'tasks/body.md'
+        self.sync.task_create(source, 'Before', {'id': 'body-task', **TASK})
+        payload = {'id': 'body-task', 'expected_revision': 1,
+                   'changes': {'text': 'After  \r\n\r\n    code  \r\n\tLine \r\n\r\n'}}
+        self.enqueue('task_update', source, payload)
+        self.crash_before_ack()
+        self.replay(applied=1)
+        self.assertTrue(self.items()[0]['reconciled'])
+        meta, body = parse((self.vault / source).read_bytes().decode())
+        self.assertEqual((meta['revision'], body), (2, 'After  \n\n    code  \n\tLine \n\n'))
 
     def test_crash_inside_task_write_before_sync_is_recovered_and_reconciled(self):
         path = self.task()

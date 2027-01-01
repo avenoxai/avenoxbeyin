@@ -182,7 +182,8 @@ Varsayılan kapalıdır, profil değiştirmek etkilemez. Açıkken tanınan anah
 
 | Komut | Süzgeç açıkken |
 |---|---|
-| `receipt` özeti; `note-create`, `task-create` gövdesi; bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
+| `receipt` özeti, `note-create` ve `task-create` gövdesi, bunların ve `task-update`'in başlık, özet, etiket, takma ad, sahip, `facts` ve kendi eklediğin alanları | Maskeler |
+| `task-update` ile gönderilen yeni gövde (`changes.text`) | Yeni sırları maskeler. Mevcut gövdedeki bir sırrı yeniden gönderirsen eski değeri kaybetmemek için yazmayı reddeder. |
 | Kimlik, proje, bağlantı, tarih ve gizlilik alanları, alan adları, receipt'in event id ve bağlantıları | Olduğu gibi yazar |
 | `note-edit`, `homepage-create`, `chat-trace write`, `checkpoint`'in kart, Threads ve sohbet izi adımları | Sonuçta sır varsa yazmayı reddeder |
 | `mutation-queue` | `--enqueue` olduğu gibi kuyruğa alır, `--replay` yukarıdaki kurallarla yazar; notta zaten duran bir sırrı yeniden yazacak güncellemeyi reddeder |
