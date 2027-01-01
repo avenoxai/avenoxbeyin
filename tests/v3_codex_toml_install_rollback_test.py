@@ -54,6 +54,27 @@ class CodexTomlInstallRollbackTest(unittest.TestCase):
             self.assertEqual(tomllib.loads(reverted), {'features': {'hooks': False, 'other': True}})
             self.assertIn('# codex note', reverted)
 
+    def test_quoted_hooks_survive_install_and_restore_with_later_edits(self):
+        for original in ('[features]\n  "hooks" = false # local\nother = true\n',
+                         "features.'hooks' = false # local\nfeatures.other = true\n"):
+            with self.subTest(config=original), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                vault, state = root / 'vault', root / 'state'
+                cfg = vault / '.codex/config.toml'
+                cfg.parent.mkdir(parents=True)
+                cfg.write_text(original, encoding='utf-8')
+                installer.install(vault, state)
+                installed = cfg.read_text(encoding='utf-8')
+                self.assertEqual(tomllib.loads(installed), {'features': {'hooks': True, 'other': True}})
+                extra = '[project]\nhooks = false\n'
+                edited = installed.replace('hooks = true', '"hooks" = true')
+                cfg.write_text(edited + extra, encoding='utf-8')
+                if original.startswith('['):
+                    installer.install(vault, state, uninstall=True)
+                else:
+                    updater.rollback(vault, state)
+                self.assertEqual(cfg.read_text(encoding='utf-8'), original + extra)
+
     def test_indented_hooks_rollback_preserves_user_edits(self):
         original = '[features]\n  other = true\n'
         with tempfile.TemporaryDirectory() as td:

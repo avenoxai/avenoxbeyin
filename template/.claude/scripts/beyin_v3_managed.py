@@ -390,10 +390,12 @@ def without_block(text, name="AGENTS.md"):
 
 FEATURES_HEADER = _pattern(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
 TABLE_HEADER = _pattern(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-HOOKS_LINE = _pattern(r"(?m)^[ \t]*hooks\s*=.*(?:\r?\n|$)")
-HOOKS_ON = _pattern(r"(?m)^[ \t]*hooks\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
-DOTTED_HOOKS = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
-DOTTED_HOOKS_ON = _pattern(r"""(?m)^[ \t]*(?:features|"features"|'features')[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)""")
+HOOKS_KEY = r"""(?:hooks|"hooks"|'hooks')"""
+_DOTTED_KEY = rf"""(?:features|"features"|'features')[ \t]*\.[ \t]*{HOOKS_KEY}"""
+HOOKS_LINE = _pattern(rf"(?m)^[ \t]*{HOOKS_KEY}\s*=.*(?:\r?\n|$)")
+HOOKS_ON = _pattern(rf"(?m)^[ \t]*{HOOKS_KEY}\s*=\s*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
+DOTTED_HOOKS = _pattern(rf"(?m)^[ \t]*{_DOTTED_KEY}[ \t]*=[^\r\n]*(?:\r?\n|$)")
+DOTTED_HOOKS_ON = _pattern(rf"(?m)^[ \t]*{_DOTTED_KEY}[ \t]*=[ \t]*true[ \t]*(#[^\r\n]*)?(?:\r?\n|$)")
 
 
 FEATURES_ADDED = "\n[features]\nhooks = true\n"

@@ -531,7 +531,7 @@ def codex_hooks_enabled(text):
     if found:
         section, stop = found
         body = text[section.end():stop]
-        body, found = re.subn(r"(?m)^([ \t]*)hooks\s*=.*$", r"\1hooks = true", body)
+        body, found = re.subn(rf"(?m)^([ \t]*){managed.HOOKS_KEY}\s*=.*$", r"\1hooks = true", body)
         if not found:
             body = "\nhooks = true\n" + body
         edited = text[:section.end()] + body + text[stop:]
