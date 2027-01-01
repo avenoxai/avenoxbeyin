@@ -824,6 +824,28 @@ class Delivery(DeliveryFixture):
                 self.assertNotIn('İki defa çalıştı',page)
                 self.assertFalse(self.call())
 
+    def check_rejection(self,text):
+        self.answer('reddet')
+        path=self.dir/'kararlar.md'
+        heading='## Sera vanası\n'
+        path.write_text(heading,encoding='utf8')
+        self.card.update(kind='link',target='Sera vanası',action='Vana basıncını ölç')
+        key,=self.publish()['ids']
+        path.write_text(heading+'Bu öneriyi reddetmedim.',encoding='utf8')
+        self.assertEqual(self.inspect(key)['reason'],'fresh')
+        path.write_text(heading+text,encoding='utf8')
+        self.assertFalse(self.call())
+        with self.assertRaisesRegex(ValueError,'stale'),self.c:
+            q.respond(self.c,self.v,self.h,'answer',key,'uygula')
+        path.write_text(heading+'\n## Bahçe kapısı\n'+text,encoding='utf8')
+        self.assertIn(key[:8],self.call())
+
+    def test_reddettim_under_an_existing_heading_stops_delivery(self):
+        self.check_rejection('Bu öneriyi reddettim.')
+
+    def test_rejected_under_an_existing_heading_stops_delivery(self):
+        self.check_rejection('I rejected this proposal.')
+
     def test_refusal_under_an_existing_heading_and_new_project_rules(self):
         path=self.dir/'kararlar.md'
         path.write_text('# Fener kontrolü reddedildi\n',encoding='utf8')
