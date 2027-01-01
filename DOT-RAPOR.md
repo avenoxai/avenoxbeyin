@@ -27,3 +27,21 @@ Linux Python 3.12.16, Git 2.56.1; ayrı geçici HOME, sentetik veri.
 - #4276: Kaan, eksik zaman ve güven bilgisi kullanıcı için önemli. Yüzde ölçeği ve aralık sınırlarını ayrı ayrı daraltırsak daha güvenle alabiliriz, emeğine teşekkürler.
 - #4279: Kaan, modelin arızasız cevapta farklı yazımları kullanması iyi bir tespit. Normalizasyonu yalnız arıza metnine sınırlayıp engelleme kararının diğer alanlarını olduğu gibi tutmayı tercih ederim.
 - #4280: Kaan, Windows ağ paylaşımındaki hatayı ve deneyini belgelemen çok değerli. Benim ortamımda gerçek UNC testi yapılamıyor; paket özeti ve Windows doğrulaması ile birlikte değerlendirmek daha güvenli, teşekkürler.
+
+## 1 Ocak 2027, 09:00 UTC turu
+
+- #4296 AL | katkıcı `94475f00706b59307948c08f9665feb9f41936b3` | merge `439c91b7e5769624aa8ff3109f7a2df6bb8635a3` | başka kartın yanıtı, eski beceri taslağının okunması hata verdiğinde geri alınıyordu. Yalnız taslak doğrulamasındaki okuma hatası görünür uyarıya dönüşüyor; taslak değişmiyor, doğrulanmayan bağlantı gösterilmiyor. Gerçek Windows dosya kilidi katkıcı tarafından bildirilmiş; yerel sentetik PermissionError aynı uygulama yolunda yeniden üretildi.
+- #4294 BIRAK | `ad5195e5416b7dc73e042367fd9a1e7ec071c533` | açık ret ifadelerinin tanınması önemli, ancak değişiklik kaynak kapsamı ve karar geçerliliği süzgecinde yeni dil kalıpları ekliyor. Eylemin hangi öneriye ait olduğu ve daha sonraki kararın önceliği bağımsız olarak incelenmeli. Bu turda yalnız statik inceleme, test ve kod değişikliği yok.
+
+### Testler
+
+- #4296 exact main `3322db79b563893efa10eba190a45747e1d59b11`: test-only yama, `test_delivery.Delivery.test_unreadable_draft_does_not_roll_back_another_answer` RED (PermissionError, inceleme sayfasında taslak okuma). Baseline test yaması geri alındı; temiz.
+- Birleşik: aynı yeni test ve mevcut taslak sayacı testi 2/2 GREEN. Sonra `test_delivery v3_extras_ruya_test v3_extras_kulak_goz_test v3_extras_threejs_motoru_test` ve iki paket testi: 148 test, 147 geçti, 1 Windows NTFS skip, 0 hata.
+- Paket özeti exact main ve yayımlanan 3.45.3/3.46.0 için aynı `2c9ecf295f0274be6b4dbba72c1d6a21255d8708e7892a71a54c94c79b7dcd8a`. Katkıcının tek satırı her iki sürümün aynı paketini tanıyor; `test_every_published_package_is_known_before_the_package_changes` ve `test_roundtrip` geçti.
+- Rüya'nın tam üç paket harness'i ayrı temiz HOME ile iki ağaçta denendi. Research 218/219 test: her ikisinde aynı iki Consent hatası; reviews 114: aynı Setup hata ve başarısız alt durum; auto 161: aynı Flow izin değişti hatası. Yeni test dışında sayı farkı yok, hata listeleri birebir eşit. Tam harness yeşil değil; bu mevcut engelleri gevşetmedim. Dalda yalnız dar düzeltme var; Echo'nun native Windows/macOS ve normal CI doğrulaması devam etmeli.
+- Linux Python 3.12.16, Git 2.56.1, sentetik veriler ve taklit sağlayıcılar. Gerçek sağlayıcı, ücret, ağ paylaşımı veya native Windows kilidi denenmedi. Ana dal, PR durumu ve sürüm değiştirilmedi.
+
+### Katkıcıya önerilen yanıtlar (gönderilmedi)
+
+- #4296: Bir taslak okunamadığında başka kartın yanıtının kaybolduğunu yakalaman çok değerli. Aynı okuma hatasını Linux'ta taklit ederek önce hatayı gördüm, sonra yanıtın ve taslağın korunduğunu doğruladım. Windows deneyini ayrıca belgelediğin için teşekkürler.
+- #4294: Açık ret ifadesinin gözden kaçması önemli bir sorun, emeğine teşekkürler. Yeni kalıpların her zaman aynı öneriye ve güncel karara bağlandığından emin olmamız gerekiyor. Bu yüzden bunu karar kapsamıyla birlikte ayrı incelemeye bırakıyorum.
