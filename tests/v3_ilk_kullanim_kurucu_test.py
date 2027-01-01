@@ -682,6 +682,7 @@ class UserCommandAfterRenameTest(Case):
     def test_a_client_that_is_not_there_is_said_before_the_profile_changes(self):
         self.assertEqual(self.launcher(self.old, 'uninstall')[0], 0)
         self.assertFalse((self.home / '.zshrc').exists())
+        self.env['PATH'] = str(self.base / 'istemciler')  # only the fake Claude, even on a host with Codex
         (self.home / '.zshrc').mkdir()  # the profile step fails, so what was said came first
         code, _, err = self.launcher(self.old, 'install', '--default', 'codex', '--add-path')
         self.assertNotEqual(code, 0)
