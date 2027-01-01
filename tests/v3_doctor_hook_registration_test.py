@@ -27,6 +27,32 @@ class DoctorHookRegistrationTest(InstalledCase):
         self.assertEqual([row['path'] for row in self.doctor()['katman']['degisen_yonetilen']], [])
         kept.rename(self.vault / name)
 
+    def test_disabled_claude_hooks_are_not_a_path_repair(self):
+        self.observe('claude')
+        path = self.vault / CLAUDE
+        settings = json.loads(path.read_text(encoding='utf-8-sig'))
+        for value in (False, 'true', 1, True):
+            with self.subTest(value=value):
+                settings['disableAllHooks'] = value
+                path.write_text(json.dumps(settings), encoding='utf-8-sig')
+                before = path.read_bytes()
+                report = self.doctor()
+                self.assertEqual(report['hook_paths']['status'], 'ok')
+                if value is not True:
+                    self.assertNotIn('disabled_by_settings', report['hook_paths'])
+                    continue
+                self.assertEqual(report['hook_paths']['disabled_by_settings'], [CLAUDE])
+                self.assertEqual(report['status'], 'needs_attention')
+                human = self.beyin('doctor', '--human')
+                self.assertIn('disableAllHooks', human)
+                self.assertIn(CLAUDE, human)
+                self.assertNotIn('Her şey yolunda', human)
+                self.assertNotIn('hook-reconcile', human)
+                self.assertEqual(path.read_bytes(), before)
+        (self.vault / '.beyin-parts.json').write_text(json.dumps(
+            {'version': 1, 'parts': {'hooks/claude': 'off'}}), encoding='utf-8')
+        self.assertNotIn('disabled_by_settings', self.doctor()['hook_paths'])
+
     def test_a_deleted_registration_is_reported_and_the_advice_restores_it(self):
         for name in (CLAUDE, CODEX, AGENTS):
             (self.vault / name).write_text('{}', encoding='utf-8')

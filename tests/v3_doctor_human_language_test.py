@@ -226,6 +226,15 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertIn('--replay; incelemek için: ', text)
         self.assertIn('beyin.py mutation-queue --list; inceledikten', text)  # both kinds: no --status filter
         self.assertNotIn('incelemek', lines['queue file unreadable'])
+    def test_unreadable_scheduled_check_is_visible_in_both_reports(self):
+        report = dict(healthy_report(), status='observed_metadata', scheduled_check={'status': 'unreadable'})
+        for brief in (False, True):
+            with self.subTest(brief=brief):
+                count, lines = self.entry._human_texts().doctor_report(report, brief=brief)
+                self.assertEqual(count, 1)
+                self.assertEqual(sum('denetimin kaydı okunamadı' in line for line in lines), 1)
+                self.assertNotIn('Her şey yolunda', lines[0])
+
     def test_scheduled_managed_changes_are_named_and_not_counted_twice(self):
         scheduled = {'status': 'needs_attention', 'age_hours': 1, 'issues': {'managed_files': 1}}
         report = dict(healthy_report(), scheduled_check=scheduled, skill_conflicts=['example'])
@@ -294,6 +303,14 @@ class InstalledReportTest(InstalledCase):
             record = dict(schema=1, status=status, finished_at=finished, issues=issues)
             (self.state / 'scheduled-check.json').write_text(json.dumps(record), encoding='utf-8')
             self.assertIn('son kontrol 2 saat önce, ' + expected, self.beyin('doctor', '--human'))
+        path = self.state / 'scheduled-check.json'
+        path.write_text('{broken', encoding='utf-8')
+        self.assertEqual(self.doctor()['scheduled_check'], {'status': 'unreadable'})
+        human = self.beyin('doctor', '--human')
+        self.assertIn('Son zamanlanmış denetimin kaydı okunamadı', human)
+        self.assertNotIn('Her şey yolunda', human)
+        self.assertEqual(path.read_text(encoding='utf-8'), '{broken')
+
     def test_a_healthy_vault_answers_a_terminal_in_one_line(self):
         vault, env = self.vault, self.env
         def terminal(*args):
