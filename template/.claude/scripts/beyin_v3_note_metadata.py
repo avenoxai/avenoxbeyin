@@ -289,6 +289,23 @@ def _check_provider_identity(api, staged):
         raise OSError('staged note already has its own Google Drive item id; retry the edit')
 
 
+def copy_attributes(source, path):
+    """Give the file at `path` the attributes of the open file `source` that a note edit keeps: user.* and, on
+    macOS, Finder tags, text encoding and download address. A file system without them stops no write."""
+    with suppress(OSError):
+        api = _metadata_api()
+        names = api.names(source) if api is not None else ()
+        kept = [name for name in names if name.startswith(b'user.') or name in getattr(api, 'copied', ())]
+        if kept:
+            target = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                for name in kept:
+                    with suppress(OSError):  # one that is too large does not cost the others
+                        api.set(target, name, api.get(source, name))
+            finally:
+                os.close(target)
+
+
 def _apply_permissions_and_attributes(api, source, staged, mode):
     system_managed = getattr(api, 'system_managed', frozenset())
     names, inherited = api.names(source) - system_managed, api.names(staged) - system_managed

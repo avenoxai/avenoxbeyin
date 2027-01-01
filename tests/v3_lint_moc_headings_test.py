@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import plistlib
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,7 @@ from unittest.mock import patch
 from v3_knowledge_lint_test import LintVault, ROOT, cli, linter
 import beyin_v3 as runtime
 from beyin_v3_index import turkish_order
+import beyin_v3_note_metadata
 from beyin_v3_sync import SyncEngine
 from v3_package_helpers import inherited_env, run_python
 
@@ -92,6 +95,40 @@ class OwnTextTest(MocVault):
                 patch.object(time, 'sleep', editor_finishes_write):
             self.assert_refused('restored')
         self.assertEqual(self.target.read_bytes(), saved)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX extended attributes')
+    def test_an_update_keeps_finder_tags(self):
+        values = {b'user.xdg.tags': b'Beyin'}
+        if sys.platform == 'darwin':
+            values |= {b'com.apple.TextEncoding': b'utf-8;134217984',
+                       b'com.apple.metadata:_kMDItemUserTags': plistlib.dumps(['Beyin\n6'], fmt=plistlib.FMT_BINARY)}
+        api = beyin_v3_note_metadata._metadata_api()
+        with open(self.target, 'r+b') as handle:
+            try:
+                for name, value in values.items():
+                    api.set(handle.fileno(), name, value)
+            except OSError:
+                self.skipTest('this file system keeps no extended attributes')
+        self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
+        with open(self.target, 'rb') as handle:
+            names = api.names(handle.fileno())
+            self.assertEqual({name: api.get(handle.fileno(), name) for name in values if name in names}, values)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX extended attributes')
+    def test_a_save_while_the_tags_are_copied_is_refused(self):
+        # An editor that saves through a rename leaves the held file alone: only the last check can see it.
+        saved = f'Handwritten text\n{START}\nold\n{END}\nAtomik kayıt\n'
+        copy = beyin_v3_note_metadata.copy_attributes
+
+        def editor_saves_then_copy(source, path):
+            other = self.target.with_name('editor.tmp')
+            other.write_text(saved, encoding='utf-8')
+            os.replace(other, self.target)
+            copy(source, path)
+
+        with patch.object(beyin_v3_note_metadata, 'copy_attributes', editor_saves_then_copy):
+            self.assert_refused('changed')
+        self.assertEqual(self.target.read_text(encoding='utf-8'), saved)
 
     def test_a_file_without_one_marker_pair_is_never_rewritten(self):
         for text in ('# Elle yazılmış harita\n- [[a]]\n', f'{START}\nx\n{END}\n{START}\ny\n{END}\n',

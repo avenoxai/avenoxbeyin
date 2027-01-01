@@ -747,15 +747,18 @@ def _read_held(fd):
 def _replace_if_unchanged(path, data, expected):
     """Replace path with data only while it still matches the snapshot the new text came from. Obsidian does
     not take Beyin's lock, so the bytes, mtime, size and inode are checked again right before the rename."""
+    from beyin_v3_note_metadata import copy_attributes
     held = None
 
-    def last_look(_):
+    def last_look(temporary):
         nonlocal held
         if os.name != "nt" and held is None:  # Windows cannot rename over a file this process holds open.
             try:
                 held = os.open(path, os.O_RDONLY)
             except FileNotFoundError:
                 raise MocConflict("MOC changed during update; nothing was replaced, rerun moc") from None
+        if held is not None:  # before the check: nothing slow may come between it and the rename
+            copy_attributes(held, temporary)
         current = _snapshot(path)
         if current is None or current[1] != expected or (held is not None and os.fstat(held).st_ino != expected[3]):
             raise MocConflict("MOC changed during update; nothing was replaced, rerun moc")
