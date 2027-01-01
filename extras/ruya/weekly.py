@@ -171,6 +171,9 @@ def _records(path):
             except (KeyError, TypeError, ValueError, RecursionError):
                 if copy:
                     continue  # the queued row was read
+                # A writer may still be appending the last row. Retry only if the file grew during this read.
+                if not line.endswith(b"\n") and stream.tell() > before.st_size:
+                    raise ValueError("Döküm güncelleniyor. Tekrar deneyin.") from None
                 raise ozet.DosyaHatasi(f"{path} eksik veya bozuk döküm satırı ({number}) taşıyor. {DOKUM_ADIMI}") from None
             if text:
                 yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk")), copy
