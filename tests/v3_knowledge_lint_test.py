@@ -62,6 +62,122 @@ class LintVault(unittest.TestCase):
         return report
 
 
+class PreviewMoveTest(LintVault):
+    def test_incoming_outgoing_and_retargeted_links_without_writes(self):
+        old, new = 'projects/active/Plan.md', 'teams/current/Plan.md'
+        source = 'projects/active/index.md'
+        self.write({source: '# Index\n[[projects/active/Plan|Project plan]]\n[Project plan](Plan.md)\n'
+                            '[[Plan#Details]]\n[[Plan]]\n[[projects/active/Reference]]\n'
+                            '[Reference](Reference.md#overview)\n[[#Index]]',
+                    old: '# Plan\n## Details\n[Reference](Reference.md)',
+                    'examples/Plan.md': '# Example plan\n## Template',
+                    'projects/active/Reference.md': '# Reference\n## Overview'})
+        before = snapshot(self.root)
+        report = self.lint_cli('--preview-move', old, new)
+        self.assertEqual(snapshot(self.root), before)
+        self.assertFalse((self.vault / 'teams').exists())
+        self.assertEqual((report['affected_links_count'], report['total_links_count']), (5, 8))
+        rows = {(row['source'], row['line']): row for row in report['affected_links']}
+        self.assertEqual(set(rows), {(source, 2), (source, 3), (source, 4), (source, 5), (new, 3)})
+        for problem, count in [('broken', 4), ('ambiguous', 2)]:
+            self.assertEqual(sum(problem in row['new_issues'] for row in rows.values()), count)
+        self.assertEqual({key for key, row in rows.items() if row['target_changed']}, {(source, 4), (source, 5)})
+
+    def test_a_new_target_in_an_earlier_folder_keeps_the_selected_heading(self):
+        for name in ('first', 'second'):
+            (self.vault / name).mkdir()
+        early, late = next(os.walk(self.vault))[1]
+        self.write({'project/Plan.md': '# Details', 'project/Index.md': '[[Plan#Details]]',
+                    late + '/Plan.md': '# Template'})
+        report = self.lint_cli('--preview-move', 'project/Plan.md', early + '/Plan.md')
+        row, = report['affected_links']
+        self.assertEqual(row['new_issues'], ['ambiguous'])
+        self.assertFalse(row['target_changed'])
+
+    def test_an_unrelated_move_keeps_basename_order_despite_case_aliases(self):
+        self.write({'a/İş.md': '# Good', 'a/iş.md': '# Other', 'Move.md': '# Move', 'Index.md': '[[İş#Good]]'})
+        walk = os.walk
+        with patch('os.walk', lambda *a, **kw: ((folder, dirs, sorted(files, key=lambda f: f == 'iş.md'))
+                                                 for folder, dirs, files in walk(*a, **kw))):
+            self.assertEqual(self.lint_cli()['broken_links_count'], 0)
+            self.assertEqual(self.lint_cli('--preview-move', 'Move.md', 'Moved.md')['affected_links_count'], 0)
+
+    def test_relative_supersedes_reactivates_the_old_neighbour(self):
+        plan = '---\nsupersedes: ./Old.md\n---\n# Plan'
+        self.write({'a/Plan.md': plan, 'a/Old.md': '# A', 'b/Old.md': '# B', 'Index.md': '[[Old]]'})
+        self.assertEqual(self.lint_cli()['ambiguous_links_count'], 0)
+        before = snapshot(self.root)
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'c/Plan.md')
+        row, = report['affected_links']
+        self.assertEqual((row['source'], row['new_issues']), ('Index.md', ['ambiguous']))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_newly_retired_sources_and_targets_stay_out_of_the_preview(self):
+        self.write({'a/Plan.md': '---\nsupersedes: ./Old.md\n---\n# Plan',
+                    'c/Old.md': '[[a/Plan]]', 'Index.md': '[[c/Old]]',
+                    'hidden.md': '---\nvisibility: private\n---\n[[a/Plan]]'})
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'c/Plan.md')
+        self.assertEqual(report['affected_links_count'], 0)
+        self.assertNotRegex(json.dumps(report), 'Old|hidden')
+
+    def test_a_valid_note_embed_can_switch_to_an_attachment(self):
+        self.write({'a/Index.md': '![[./image.png]]', 'a/image.png.md': '# Caption', 'a/image.png': b'image'})
+        report = self.lint_cli('--preview-move', 'a/image.png.md', 'b/image.png.md')
+        row, = report['affected_links']
+        self.assertEqual((row['source'], row['target_changed']), ('a/Index.md', True))
+        self.assertFalse(row['new_issues'] or row['resolved_issues'])
+
+    def test_relative_images_change_but_a_shared_attachment_stays_the_same(self):
+        self.write({'a/Plan.md': '![](photo.jpg) ![[./photo.jpg]] ![](../shared.png)',
+                    'a/photo.jpg': b'a', 'b/photo.jpg': b'b', 'shared.png': b'shared'})
+        self.assertEqual(self.lint_cli()['orphans'], ['a/Plan.md'])
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertEqual(report['affected_links_count'], 2)
+        self.assertTrue(all(row['target_changed'] for row in report['affected_links']))
+        self.assertNotIn('photo.jpg', json.dumps(report))
+
+    def test_resolved_same_line_and_old_breakage(self):
+        self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
+        report = self.lint_cli('--preview-move', 'A.md', 'B.md')
+        rows = report['affected_links']
+        self.assertEqual([(row['line'], row['column']) for row in rows], [(1, 15), (1, 21), (1, 27)])
+        self.assertEqual([row['new_issues'] for row in rows], [['broken'], [], ['broken']])
+        self.assertEqual([row['resolved_issues'] for row in rows], [[], ['broken'], []])
+
+    def test_a_working_link_can_pick_a_different_note_even_after_the_report_limit(self):
+        self.write({'a/Plan.md': '[reference](Ref.md)\n' * (LIMIT + 1), 'a/Ref.md': '# A', 'b/Ref.md': '# B'})
+        self.state.rmdir()
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertFalse(self.state.exists())
+        self.assertEqual(report['affected_links_count'], LIMIT + 1)
+        self.assertEqual(len(report['affected_links']), LIMIT)
+        for row in report['affected_links']:
+            self.assertTrue(row['target_changed'])
+            self.assertFalse(row['new_issues'] or row['resolved_issues'])
+
+    def test_withheld_destinations_are_never_named_or_counted_as_changes(self):
+        self.write({'a/Plan.md': '[private](Hidden.md)\n[missing](Secret.md)',
+                    'a/Hidden.md': '---\nvisibility: private\n---\n# Hidden',
+                    'b/Secret.md': '---\nvisibility: private\n---\n# Secret'})
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertEqual(report['affected_links_count'], 0)
+        self.assertNotRegex(json.dumps(report), r'Hidden|Secret')
+
+    def test_invalid_or_occupied_destination_and_hidden_source_are_refused(self):
+        self.write({'A.md': '# A', 'Busy.md': '# B', 'Private.md': '---\nvisibility: private\n---\n# H'})
+        before = snapshot(self.root)
+        for source, target in [('Private.md', 'B.md'), ('Absent.md', 'B.md'), ('A.md', 'Private.md'),
+                               ('A.md', 'Busy.md'), ('A.md', 'A.md'), ('A.md', 'Archive/B.md'),
+                               ('A.md', '../B.md'), ('A.md', '.hidden/B.md'), ('A.md', 'B.txt'),
+                               ('A.md', 'AGENTS.md'), ('A.md', 'Yakala/dosyalar/B.md'), ('A.md', 'Busy.md/B.md')]:
+            with self.subTest(source=source, target=target):
+                report, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'lint',
+                                         '--preview-move', source, target], return_result=True)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn('Private.md', json.dumps(report))
+        self.assertEqual(snapshot(self.root), before)
+
+
 class MarkdownOpenerTest(LintVault):
     def test_escaped_brackets_are_literal_and_escaped_bang_leaves_a_link(self):
         text = r'\[example](one.md) \\[real](two.md) \![plain](three.png) ![image](four.png)'
@@ -876,6 +992,17 @@ class InstalledTest(LintVault):
                 else run_python(self.vault / 'beyin.py', args, self.vault, self.env))
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
+
+    def test_installed_move_preview_is_read_only_in_both_formats(self):
+        self.write({'a/Plan.md': '# Plan', 'a/Index.md': '[Plan](Plan.md)'})
+        before = snapshot(self.root)
+        args = ('lint', '--preview-move', 'a/Plan.md', 'b/Plan.md')
+        report = self.run_ok('--json', *args, here=True)
+        self.assertEqual(report['affected_links_count'], 1)
+        result = beyin_here(self.vault, self.env, '--human', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('a/Index.md:1:1 · yeni kırık', result.stdout.decode('utf-8'))
+        self.assertEqual(snapshot(self.root), before)
 
     def test_folder_counts_exclusions_of_the_selected_state_and_a_lost_note(self):
         self.write({'knowledge/summary-fixture/note.md': '# Note\n[[missing]]\n[[also-missing]]',
