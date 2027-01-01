@@ -243,6 +243,33 @@ class Weekly(Project):
         with patch.object(w.ozet, "sohbet_kaydi", resumed), patch("time.sleep"):
             self.assertEqual([m["text"] for m in self.view()["messages"]], ["yeni"])
 
+    def test_a_partial_line_appended_during_the_scan_is_read_again(self):
+        self.add("Vana kararı")
+        read = w.ozet.sohbet_kaydi
+        row = dict(type="user", message=dict(content="Son düzeltme"), timestamp=NOW.isoformat())
+        tail = json.dumps(row) + "\n"
+
+        def writing(row, previous):
+            if not pause.called:
+                with self.path.open("a", encoding="utf-8") as out:
+                    out.write(tail[:-2])
+            return read(row, previous)
+
+        def finish(_):
+            with self.path.open("a", encoding="utf-8") as out:
+                out.write(tail[-2:])
+
+        with patch.object(w.ozet, "sohbet_kaydi", writing), patch("time.sleep", side_effect=finish) as pause:
+            self.assertEqual([m["text"] for m in self.view()["messages"]], ["Vana kararı", "Son düzeltme"])
+            pause.assert_called_once()
+
+        # A broken line already on disk still reports the location without waiting.
+        with self.path.open("a", encoding="utf-8") as out:
+            out.write(tail[:-2])
+        with patch("time.sleep") as pause, self.assertRaisesRegex(w.ozet.DosyaHatasi, r"bozuk döküm satırı \(3\)"):
+            self.view()
+        pause.assert_not_called()
+
     def test_a_session_written_during_the_scan_is_read_again(self):
         self.add("vana kararı")
         read, writes = w.ozet.sohbet_kaydi, iter((1, 2))
