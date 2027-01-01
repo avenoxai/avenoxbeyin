@@ -45,3 +45,26 @@ Linux Python 3.12.16, Git 2.56.1; ayrı geçici HOME, sentetik veri.
 
 - #4296: Bir taslak okunamadığında başka kartın yanıtının kaybolduğunu yakalaman çok değerli. Aynı okuma hatasını Linux'ta taklit ederek önce hatayı gördüm, sonra yanıtın ve taslağın korunduğunu doğruladım. Windows deneyini ayrıca belgelediğin için teşekkürler.
 - #4294: Açık ret ifadesinin gözden kaçması önemli bir sorun, emeğine teşekkürler. Yeni kalıpların her zaman aynı öneriye ve güncel karara bağlandığından emin olmamız gerekiyor. Bu yüzden bunu karar kapsamıyla birlikte ayrı incelemeye bırakıyorum.
+
+## 1 Ocak 2027, 10:00 UTC turu
+
+- #4300 AL | katkıcı `1655d7d18ed40b0229ae64349faa1a056108733a` | merge `580ad7102aa973f05fba9dbe72b99694a4141966` | oturum yazılırken yeni satır yarım kalınca haftalık tarama hemen kesiliyordu. Mevcut sınırlı tekrar, yalnız okuma sırasında eklenen ve tamamlanmamış satır için kullanılıyor; baştan bozuk satır konumlu hata vermeye devam ediyor.
+- #4304 AL | katkıcı `6722abab1b22279be3a7d6eac4bd007cd7bcbd4d` | merge `c37ea5b982c21327bea9d8c4ccb6ed10eef616dd` | aylık yerel metriklerde bekletilip kapatılan kart artık eski erteleme kararı olarak sayılmıyor. Kart kaynaklı ret ve karar dışı kapanış ayrılıyor, arşiv ve taslak geri bildirimi karışmıyor; kaynak veritabanı değişmiyor.
+- #4310 AL | katkıcı `3e463a2c3a7717c9196dcb3717a78279b9120aed` | merge `3138ada9e30df43057795e1f8f1acfda1fc3cbf6` | model çağrısından önce yerel okuma başarısızsa dönem haksız yere tükeniyordu. Girdi toplama yerel okuma ve dizinleme ile sınırlı; oturum başladıktan sonraki hata, izin, kota ve kesinti yolu değişmiyor.
+- #4315 BIRAK | `10252c12c085dbf89d74ac35c15195bd5c2323a7` | kimlik ilkesi kurulum doğrulamasında hata teşhisi yararlı, fakat gizlilik dosyasının kabul ölçütleri değişiyor. Araştırma okuyucusu eksik isteğe bağlı alanları kabul ediyor ve dosyanın alias durumunu başka yolla denetliyor; iki okuyucunun eşitlendiği iddiası tam değil. Ayrı güvenlik incelemesi gerekli; statik yalnız.
+- #4308 BIRAK | `658080ce6301a149edc181dbbabac3ee66211b3d` | farklı saat diliminde yeniden inceleme gerçek bir ihtiyaç, ancak beceri önerisinin kanıt yeterliliği ve kapanış kararı değişiyor. Eski kayıtlarla uyumluluk ve karar kapsamını ayrıca incelemek gerekir; statik yalnız.
+
+### Testler
+
+- Üç yeni katkıcı testi yalnız test yaması olarak exact main `3322db79b563893efa10eba190a45747e1d59b11` üzerinde RED: #4300 satır 2 DosyaHatasi; #4304 beklet/ret/kabul 3/0/0, beklenen 1/1/0; #4310 iki yerel PermissionError sonunda deneme 1/2, beklenen 0/0. Baseline yamaları geri alındı.
+- #4300 `test_weekly` 29/29; #4304 `test_strategy` 19/19; #4310 yeni yerel hata ve kaynak yok regresyonu 2/2. Tam `test_runner`: main 40, birleşik 41, her ikisinde aynı mevcut `test_switching_another_grant_does_not_discard_a_paid_answer` hatası; yeni hata yok. Diğer 09:00 tam harness engelleri bu turda yeniden doğrulanmadı.
+- Son birleşik kod ağacı `42498f47ff67c3c173be29560d63d982c217b271`: `test_delivery test_weekly test_strategy test_runner.Flow.test_local_read_failures_leave_the_period_available test_runner.Flow.test_a_period_can_recover_after_two_empty_scans v3_extras_ruya_test v3_extras_kulak_goz_test v3_extras_threejs_motoru_test` ve `v3_ruya_package_test.RuyaPackage.test_every_published_package_is_known_before_the_package_changes`, `test_roundtrip`: 198 test, 197 geçti, 1 mevcut Windows NTFS skip. Paket özeti satırı tek kaldı.
+- Linux Python 3.12.16, Git 2.56.1, yalnız ayrı geçici HOME, sentetik ve taklit akışlar. Gerçek sağlayıcı veya ücretli çağrı yok. Tam repo CI ve native Windows/macOS doğrulaması Echo'da; testler gevşetilmedi.
+
+### Katkıcıya önerilen yanıtlar (gönderilmedi)
+
+- #4300: Yazımı devam eden satırın taramayı durdurması gerçek bir sorun. Yarım satırı yeniden üretip düzeltmenin kalıcı bozuk satırı gizlemediğini de doğruladım, teşekkürler.
+- #4304: Kapanmış kartın aylık özette beklemeye devam etmesi yanıltıcıydı. Ret ile not olarak kapanışı ayıran testi doğruladım, emeğine teşekkürler.
+- #4310: Model hiç çağrılmadığında dönemin deneme hakkını koruması iyi bir tespit. İki yerel okuma hatası ve sonraki taklit çağrıyı doğruladım, teşekkürler.
+- #4315: Kurulumda daha erken ve anlaşılır hata vermek çok yararlı. Kimlik dosyasının iki okuyucusunun bütün kabul koşullarını ayrı güvenlik incelemesinde karşılaştıralım, katkın için teşekkürler.
+- #4308: Aynı raporun başka saat diliminde farklı sonuç vermesi sorunlu. Beceriye yeterli kanıt ve kapanış kararını etkilediği için eski kayıtlarla birlikte daha kapsamlı doğrulama yapmak istiyorum, emeğine teşekkürler.
