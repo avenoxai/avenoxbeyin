@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import stat
 import sys
+import unicodedata
 
 _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
@@ -132,7 +133,8 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
         return store.candidates(query, audience=audience, limit=limit), ()
 
     def normal(text):
-        return " ".join(str(text).split())
+        # The same sentence may be composed in the question and decomposed in the note.
+        return unicodedata.normalize("NFC", " ".join(str(text).split()))
 
     missed, ctrl_missed = [], []
     truncated = 0

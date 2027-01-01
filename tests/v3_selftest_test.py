@@ -130,6 +130,17 @@ class V3SelftestTest(unittest.TestCase):
         self.assertFalse(self.last.exists())
         self.run_ok(1)
 
+    def test_sentence_compares_canonically_equivalent_text_only(self):
+        source = "projects/yard.md"
+        self.note(source, "# Amber Yard\n\nAmber Yard office: I\u0307zmir. Code: ①.\n")
+        for mode in ("context", "candidates"):
+            with self.subTest(mode=mode):
+                self.ask({"query": "Amber Yard", "source": source, "sentence": "İzmir"})
+                self.run_ok(1, mode=mode)
+                for different in ("Izmir", "izmir", "Code: 1"):
+                    self.ask({"query": "Amber Yard", "source": source, "sentence": different})
+                    self.run_ok(0, mode=mode)
+
     def test_context_mode_uses_term_dictionary_like_context_no_sync(self):
         self.note("knowledge/Sozluk.md", "- auth = kimlik doğrulama = oturum açma\n")
         self.note("projects/security.md", "# Güvenlik\n\nSistem kimlik doğrulama akışını OIDC ile yürütür.\n")
