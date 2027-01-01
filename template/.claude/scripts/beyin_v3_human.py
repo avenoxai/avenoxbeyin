@@ -711,6 +711,7 @@ def _client_doctor_issues(result):
         return _rows(report, 'stale') if report.get('status') == 'stale' else []
 
     paths, bridges, pointer = (_part(result, key) for key in ('hook_paths', 'global_bridge_paths', 'antigravity_pointer'))
+    found += [(_HOOK_FILE_CLIENTS.get(file), 'kancalar ayardan kapalı') for file in _rows(paths, 'disabled_by_settings')]
     for row in stale_rows(paths):
         found.append((_HOOK_FILE_CLIENTS.get(row.get('file')),
                       'kanca dosyası okunamadı' if row.get('reason') == 'unreadable' else 'kanca yolu eski'))
@@ -1456,6 +1457,8 @@ def doctor_report(result, installed_version=None, brief=False):
     scheduled = _part(result, 'scheduled_check')
     if scheduled.get('status') == 'ok':
         info('Zamanlanmış denetim (bilgi): son kontrol {age_hours:?} saat önce, sağlıklı.', scheduled)
+    elif scheduled.get('status') == 'unreadable':
+        fault('Son zamanlanmış denetimin kaydı okunamadı. Yeniden denetlemek için {beyin} scheduled-check çalıştırın.')
     elif scheduled.get('status') in ('needs_attention', 'error'):
         found = _part(scheduled, 'issues')
         kinds = ', '.join(f'{label} ({found[kind]})' for kind, label in _SCHEDULED_ISSUES if kind in found)
@@ -1647,6 +1650,8 @@ def doctor_report(result, installed_version=None, brief=False):
             'kopya tutun. Nasıl yapılır: ') + '{docs}BACKUP.md')
 
     paths = _part(result, 'hook_paths')
+    tell(fault, paths, 'disabled_by_settings', 'Claude Code kancaları {disabled_by_settings} dosyasında disableAllHooks '
+         'ayarıyla kapatılmış. Bu istemcide otomatik bağlam gelmeyebilir. Bilerek kapattıysanız işlem gerekmez.')
     missing, stale = _rows(paths, 'missing'), _rows(paths, 'stale')
     for row in missing:
         show("Beyin'in kanca (hook) kaydı silinmiş: {file} ({events}). Hafıza bu istemcide o olaylarda çalışmaz. Geri eklemek "

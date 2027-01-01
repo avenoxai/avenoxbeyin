@@ -1374,7 +1374,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
     With a state, a hook bound to another state folder is stale too: beyin.py and the hooks would use two states."""
     _ensure_scripts_path()  # The source installer also calls hook_reconcile directly.
     from beyin_v3 import same_vault_spelling
-    stale, checked = [], 0
+    stale, checked, disabled = [], 0, []
 
     def add(name, event, reason, path):
         entry = {"file": name, "event": event, "reason": reason, "path": path}
@@ -1410,6 +1410,7 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
             error.beyin_file = str(path)
             raise error
         runner = "/beyin_v3_kiro.py" if name == KIRO_FILE else "/beyin_v3_hook.py"
+        before = checked
         for event, handler, _ in _hook_handlers(name, data):
             for field in ("command", "commandWindows")[:1 if name == KIRO_FILE else 2]:  # Codex runs both
                 command = handler.get(field)
@@ -1432,6 +1433,9 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                         add(name, event, reason, bound)
                 if gone(arguments[0]):
                     add(name, event, "python_missing", arguments[0])
+        # Only report a client switch for a file with Beyin hooks. It needs no path repair.
+        if checked > before and name == ".claude/settings.local.json" and data.get("disableAllHooks") is True:
+            disabled.append(name)
     adapters_checked = 0
     for name, _ in ADAPTER_FILES:
         path = vault / name
@@ -1454,6 +1458,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
     if not checked and not adapters_checked and not stale:
         return {"status": "not_installed", "checked": 0}
     result = {"status": "stale" if stale else "ok", "checked": checked}
+    if disabled:
+        result["disabled_by_settings"] = disabled
     if adapters_checked:
         result["adapters_checked"] = adapters_checked
     if stale:
@@ -3654,7 +3660,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             section('devices', 'beyin_v3_devices', lambda part: part.doctor(state, vault=vault))
             attention = (
                 effective_sync_status in ('conflict', 'degraded') or sync_warning_count > 0
-                or result['hook_paths'].get('status') == 'stale' or result['skill_conflicts']
+                or result['hook_paths'].get('status') == 'stale' or result['hook_paths'].get('disabled_by_settings')
+                or result['skill_conflicts']
                 or result['instruction_conflicts'] or result['hook-error.json'] or result['quarantined_hook_events']
                 or result['task_completion']['strict_issue_count'] or result['task_completion'].get('error')
                 or result['validity']['ignored_rejection_count'] or result['validity'].get('error')

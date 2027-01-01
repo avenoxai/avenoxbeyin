@@ -421,7 +421,8 @@ Otomatik kontroller istemci açılınca çalışır. İstemciler kapalıyken de 
 | `3` | başka bir denetim henüz bitmedi |
 | `2` | komut yanlış yazılmış |
 
-- Son sonuç `doctor` çıktısında `scheduled_check` alanındadır; hiç çalışmadıysa `never_run`.
+- Son sonuç `doctor` çıktısında `scheduled_check` alanındadır. Hiç çalışmadıysa `never_run` görünür.
+- Son kayıt okunamıyorsa `scheduled_check.status` değeri `unreadable` olur. `doctor --human` bu durumu bildirir. Yeni bir denetim için `python3 beyin.py scheduled-check` çalıştırabilirsin.
 - Sorun bulununca bir sonraki ajan oturumunun başında bir kez söylenir, `--notify` olmasa da. Düzelirse söylenmemiş satır geri alınır.
 - `--notify` sorun çıkınca ve düzelince bir kez, sürerse 7 günde bir bildirir. Sorun sürerken yeni türde bir sorun eklenirse onu da bir kez söyler; sayının artması yeni sayılmaz. Metinde yalnız tür ve sayı vardır, not adı ve yol yoktur. Bildirimin görüldüğü bilinemez (Odak modu, tam ekran video); oturum satırı bu yüzden ayrıca çıkar.
 - 14 gündür yeni tarih almayan `Threads.md` konuları varsa haftada en çok bir kez sayısı söylenir. Bu çıkış kodunu değiştirmez ve masaüstü bildirimi göndermez; ayrıntı `beyin.py triage`.

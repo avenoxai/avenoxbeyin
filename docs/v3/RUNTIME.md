@@ -244,6 +244,11 @@ Bütün aramalar (otomatik bağlam, `context`, panel, Hatırla) durum klasörün
 
 ## Kanca süreleri
 
+Claude Code'da otomatik bağlam gelmiyorsa `python3 beyin.py doctor --human` ile proje ayarını da kontrol edebilirsin.
+Beyin kancalarını içeren `.claude/settings.local.json` dosyasında `disableAllHooks` değeri `true` ise rapor bunu belirtir.
+JSON çıktısında `hook_paths.disabled_by_settings` dosyayı gösterir. Yollar doğruysa `hook_paths.status` yine `ok` olur.
+Bu denetim kullanıcı düzeyindeki ayarları okumaz ve kancaları açmaz.
+
 `python3 beyin.py doctor --human`, Claude Code bu kasada kullanıldıysa istem ve oturum açılışı kancalarının son yedi gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini gösterir (JSON'da `claude_hook_times`). Claude Code'un zaten tuttuğu yerel oturum kayıtlarını okur; bir şey yazmaz.
 
 - İstem süresi bir üst sınırdır (`upper_bound: true`): istem ile eklenen bağlam arasındaki farktır. Açılışta istemcinin yazdığı süre kullanılır.
