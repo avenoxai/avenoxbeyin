@@ -281,18 +281,43 @@ def _one_line(value, limit):
     return (cut.rsplit(' ', 1)[0] if ' ' in cut else cut) + '...'
 
 
+BRIDGE_LOOKUP_WAIT = 0.5  # seconds shared by the review and rule lookups (#4285)
+
+
 def review_notice(vault, state, store=None):
     with contextlib.suppress(Exception):
         from beyin_v3_projections import review_health
         if store is None:
             from beyin_v3 import MemoryStore
-            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=BRIDGE_LOOKUP_WAIT)
         review = review_health(store, source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
             return f'Due reviews: {review["due_count"]}; oldest {oldest}.\n'
     return ''
+
+
+def _bridge_project_rule(vault, state, project, deadline):
+    import sqlite3
+    from beyin_v3 import MemoryStore
+    from beyin_v3_companion import project_rule_record
+    try:
+        # Even after the review check spent the wait, a non-blocking read can succeed.
+        store = MemoryStore(state, vault, read_only=True, busy_timeout=max(0, deadline - time.monotonic()))
+        return project_rule_record(store, project)
+    except (ValueError, sqlite3.Error) as exc:
+        # MemoryStore wraps a failed vault-binding read in ValueError. Never log the message or path.
+        cause = exc.__cause__ if isinstance(exc, ValueError) else exc
+        code = (getattr(cause, 'sqlite_errorcode', None) or 0) & 0xff
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            try:
+                from beyin_v3_files import write_file
+                error = 'SQLITE_BUSY' if code == sqlite3.SQLITE_BUSY else 'SQLITE_LOCKED'
+                data = json.dumps({'at': time.time(), 'error': error}).encode('utf-8')
+                write_file(state / 'bridge-busy.json', data, durable=False, waits=())
+            except (ImportError, OSError):
+                pass  # An unavailable diagnostic must not affect the opening.
 
 
 def project_context(vault, state, project_id, project_name, budget=1200, today_iso=None, other_count=True, tasks=True):
@@ -1791,6 +1816,7 @@ def main(argv=None):
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
+        rule_deadline = time.monotonic() + BRIDGE_LOOKUP_WAIT
         prefix = (head
                   + (receipt_header(session) if gate else '') +
                   f'harness={harness}.\n'
@@ -1835,9 +1861,7 @@ def main(argv=None):
         if project:
             with contextlib.suppress(Exception):
                 # Only the path: the rules stay in the vault and are read like any other visible note.
-                from beyin_v3 import MemoryStore
-                from beyin_v3_companion import project_rule_record
-                rules = project_rule_record(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), project)
+                rules = _bridge_project_rule(vault, state, project, rule_deadline)
                 named = rules and f'\nProject rules of the user, read them first: note-read {shlex.quote(rules["source"])}.'
                 if named and len(prefix + note + suffix + named + block) <= args.context_chars:
                     suffix += named
