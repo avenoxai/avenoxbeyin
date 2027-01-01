@@ -216,7 +216,11 @@ def inputs(mode, end, now):
 
 
 def run_review(mode,end,now,dest,*,probe=False):
-    notes,mapping,view,raw,stamp,scope=inputs(mode,end,now)
+    try:
+        notes,mapping,view,raw,stamp,scope=inputs(mode,end,now)
+    except Exception as exc:
+        exc.unsent=True  # Only local reads and indexing so far.
+        raise
     elapsed=[]
     def permitted(*extra):
         # The notes were chosen under this scope. Narrowing it stops the run, widening it changes nothing.
