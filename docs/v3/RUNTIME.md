@@ -91,7 +91,7 @@ Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8
 - **Eksik kelimeler.** `unmatched_terms`, dönen kayıtlarda geçmeyen soru kelimeleridir (`--also` için `also_unmatched_terms`). Konunun kasada olmadığını kanıtlamaz: kırpma, sonuç sınırı, gizlilik süzgeci veya eş anlamlı da neden olabilir.
 - **Soru kalıpları.** `--strip-fillers` Türkçe soru kalıplarını aramadan çıkarır; `--jev` ile kullanılmaz.
 - **Ekler ve numaralar.** `kiram`, `annemin`, `evimiz` notta `kira`, `anne`, `ev` diye de aranır. `2025/733` dosya adındaki `2025-733` ve `2025_733` yazımını da bulur.
-- **Yazım hatası.** Kasada hiç geçmeyen, en az beş harfli bir kelime bir harf farkıyla da aranır; `corrected_terms` düzeltmeyi gösterir, örneğin `{"zorbat": "zorblat"}`.
+- **Yazım hatası.** Kasada hiç geçmeyen, en az beş harfli bir kelime bir harf farkıyla da aranır; `corrected_terms` düzeltmeyi gösterir, örneğin `{"zorbat": "zorblat"}`. Uzunluk ek atıldıktan sonra sayılır. Beş harf kalıyorsa değişen harf ve fazladan son harf düzeltilmez: `kural` ile `kurul`, `altın` ile `altı` ayrı kelimelerdir.
 - **İlk kurulum.** Dizin ilk kez kurulurken yapılan arama kurulmuş bölümden yanıt verir ve bunu `incomplete` satırında söyler.
 - **Dikte hatası.** `knowledge/v3/query-aliases.json` dosyasına `{"zorbat":"zorblat"}` yazarsan o kelime hep öyle de aranır. `--near-name` eski betikler için kabul edilir; yakın yazım artık her aramada denenir.
 
