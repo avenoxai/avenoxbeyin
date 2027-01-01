@@ -129,10 +129,16 @@ def _restore(args, vault, state, home, config, last):
         revision = transport.fetch(store, remote, args.surum)
         count, actual = pack.restore(store, target, identity, proof)
     verified = bool(proof)
+    result = {'status': 'restored', 'files': count, 'revision': revision, 'verified_source': verified,
+              'message': 'Dosyalar yeni klasöre yazıldı. Kullanmadan önce kişisel gizlilik ayarlarını yeniden kur.'}
     if config and remote == config['remote'] and verified:
-        files.write_file(home / 'verified.json', pack.encode({'proof': actual, 'at': _now()}))
-    return {'status': 'restored', 'files': count, 'revision': revision, 'verified_source': verified,
-            'message': 'Dosyalar yeni klasöre yazıldı. Kullanmadan önce kişisel gizlilik ayarlarını yeniden kur.'}
+        try:
+            files.write_file(home / 'verified.json', pack.encode({'proof': actual, 'at': _now()}))
+        except OSError:
+            # The destination is already published. A retry cannot reuse it.
+            result['warning'] = 'restore_history_not_saved'
+            result['message'] += ' Kurtarma zamanı kaydedilemedi. Yedek durumu eski tarihi gösterebilir.'
+    return result
 
 
 def _run(args, vault, state, home):
