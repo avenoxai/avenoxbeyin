@@ -315,13 +315,11 @@ def _files(folder):
                 yield path / name
 
 
-def build_vault_index(vault_root):
-    from beyin_v3_sync import _hash
+def build_vault_index(vault_root, *, preview_move=None):
     vault_root = Path(vault_root)
     if not vault_root.exists():
         return {"by_rel": {}, "by_basename": {}, "attachments": {}}
 
-    visible_paths = []
     attachments = defaultdict(list)
     withheld_attachments = defaultdict(list)
     records = []
@@ -344,25 +342,32 @@ def build_vault_index(vault_root):
         if metadata is _WITHHELD_SENTINEL:
             withheld_paths.append(rel_path)
         elif metadata is not None:
-            record = dict(metadata, source=rel_path)
-            if not isinstance(record.get('id'), str) or not record['id']:
-                record['id'] = 'md-' + _hash(rel_path)[:24]
-            records.append(record)
+            records.append(dict(metadata, source=rel_path))
 
-    # A trusted replacement can retire a note even if the replacement itself is private.
-    from beyin_v3 import resolve_supersedes
-    candidates = [r for r in records if r.get("generated") is not True and r.get("kind") != "receipt"]
-    retired = resolve_supersedes(candidates)[0]
-    for record in records:
-        rel_path = record['source']
-        hidden = _withheld_metadata(record) or record['id'] in retired
-        (withheld_paths if hidden else visible_paths).append(rel_path)
-
-    index = _note_targets(visible_paths)
+    index = _indexed_notes(records, withheld_paths)
     index["attachments"] = dict(attachments)
     index["receipts"] = _receipt_targets(vault_root)
-    index.update({"withheld_" + key: value for key, value in _note_targets(withheld_paths).items()})
     index["withheld_attachments"] = dict(withheld_attachments)
+    if preview_move:
+        index["moved"] = _move_index(vault_root, index, records, withheld_paths, *preview_move)
+    return index
+
+
+def _indexed_notes(records, withheld_paths):
+    # A trusted replacement can retire a note even if the replacement itself is private.
+    # Resolve relative references and path-derived ids anew for each location.
+    from beyin_v3 import resolve_supersedes
+    from beyin_v3_sync import _hash
+    records = [r if isinstance(r.get("id"), str) and r["id"] else dict(r, id="md-" + _hash(r["source"])[:24])
+               for r in records]
+    candidates = [r for r in records if r.get("generated") is not True and r.get("kind") != "receipt"]
+    retired = resolve_supersedes(candidates)[0]
+    visible, withheld = [], list(withheld_paths)
+    for record in records:
+        hidden = _withheld_metadata(record) or record["id"] in retired
+        (withheld if hidden else visible).append(record["source"])
+    index = _note_targets(visible)
+    index.update({"withheld_" + key: value for key, value in _note_targets(withheld).items()})
     return index
 
 
@@ -457,12 +462,12 @@ def _scanned_first(root, proposed, other):
     return len(left) < len(right)
 
 
-def _move_index(root, index, old, new):
+def _move_index(root, index, records, withheld_paths, old, new):
     """Keep the original note identity and contents. Only visible note names move."""
     from beyin_v3_notes import _unlinked, validate_source_name
     from beyin_v3_sync import _captured_files
     # Normalized path aliases may overwrite an earlier entry. Bare names retain scan order.
-    paths = dict.fromkeys(path for group in index["by_basename"].values() for path in group)
+    paths = index["by_basename"].get(_norm_key(Path(old).stem), ())
     if old not in paths or sum(_norm_key(path) == _norm_key(old) for path in paths) != 1:
         raise ValueError("preview-move requires one visible Markdown source")
     try:
@@ -483,12 +488,13 @@ def _move_index(root, index, old, new):
             raise ValueError
     except (ValueError, OSError):
         raise ValueError("preview-move requires a vacant visible Markdown destination in the vault") from None
-    del paths[old]
-    paths[new] = None
-    moved = _note_targets(paths)
+    # Keep the original scan order, including notes that become visible again.
+    proposed = [r for r in records if r["source"] != old]
+    proposed.append(dict(next(r for r in records if r["source"] == old), source=new))
+    moved = _indexed_notes(proposed, withheld_paths)
     # Only bare names use the first candidate in scan order. Partial paths sort their own matches.
-    choices = moved["by_basename"][_norm_key(Path(new).stem)]
-    if len(choices) > 1 and _scanned_first(root, new, choices[0]):
+    choices = moved["by_basename"].get(_norm_key(Path(new).stem), ())
+    if len(choices) > 1 and choices[-1] == new and _scanned_first(root, new, choices[0]):
         choices.insert(0, choices.pop())
     return {**index, **moved}
 
@@ -509,7 +515,7 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         if not folder_path.is_relative_to(vault_root.resolve()) or not folder_path.is_dir():
             raise ValueError(f"lint folder not found in vault: {folder}")
         folder = folder_path.relative_to(vault_root.resolve()).as_posix()
-    vault_index = build_vault_index(vault_root)
+    vault_index = build_vault_index(vault_root, preview_move=preview_move)
     visible = vault_index["by_rel"]
     receipts = vault_index.get("receipts", {})
     target_set = set(visible.values())
@@ -520,7 +526,6 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
     broken_links = []
     ambiguous_links = []
     withheld_count = 0
-    withheld = {key: vault_index.get("withheld_" + key, {}) for key in ("by_rel", "by_basename", "attachments")}
     outgoing, incoming = set(), set()
     all_extracted_count = 0
     target_text = {}
@@ -564,7 +569,10 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         return {"source": source, "line": link["line"],
                 "target": link["file_target"][:MAX_RAW_LINK_CHARS], **details}
 
-    def check(index, source, kind, link):
+    def hidden_targets(index):
+        return {key: index.get("withheld_" + key, {}) for key in ("by_rel", "by_basename", "attachments")}
+
+    def check(index, withheld, source, kind, link):
         """Return the chosen note, ambiguity count and failure kind for either location."""
         target = link["file_target"]
         markdown = kind == "markdown"
@@ -603,12 +611,18 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         return ({"ambiguous"} if count > 1 else set()) | ({"broken"} if failure else set())
 
     old, new = preview_move or (None, None)
+    withheld = hidden_targets(vault_index)
     if preview_move:
-        moved = _move_index(vault_root, vault_index, old, new)
+        moved = vault_index["moved"]
+        hidden_after = hidden_targets(moved)
+        visible_after = set(moved["by_rel"].values())
         changes = []
         affected = 0
 
     for source in dict.fromkeys(visible.values()):
+        after = new if source == old else source
+        if preview_move and after not in visible_after:
+            continue  # Only report from sources visible on both sides.
         try:
             content = (vault_root / source).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
@@ -618,10 +632,9 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         selected = source in target_set
         for kind, link in links(content):
             all_extracted_count += selected
-            resolved, count, failure = check(vault_index, source, kind, link)
+            resolved, count, failure = check(vault_index, withheld, source, kind, link)
             if preview_move:
-                after = new if source == old else source
-                destination, candidates, problem = check(moved, after, kind, link)
+                destination, candidates, problem = check(moved, hidden_after, after, kind, link)
                 if _WITHHELD_SENTINEL in (failure, problem):
                     continue  # Neither side of a hidden link belongs in a diff.
                 before_issues, after_issues = issues(count, failure), issues(candidates, problem)

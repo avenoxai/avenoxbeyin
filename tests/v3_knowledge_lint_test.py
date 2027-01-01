@@ -102,6 +102,24 @@ class PreviewMoveTest(LintVault):
             self.assertEqual(self.lint_cli()['broken_links_count'], 0)
             self.assertEqual(self.lint_cli('--preview-move', 'Move.md', 'Moved.md')['affected_links_count'], 0)
 
+    def test_relative_supersedes_reactivates_the_old_neighbour(self):
+        plan = '---\nsupersedes: ./Old.md\n---\n# Plan'
+        self.write({'a/Plan.md': plan, 'a/Old.md': '# A', 'b/Old.md': '# B', 'Index.md': '[[Old]]'})
+        self.assertEqual(self.lint_cli()['ambiguous_links_count'], 0)
+        before = snapshot(self.root)
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'c/Plan.md')
+        row, = report['affected_links']
+        self.assertEqual((row['source'], row['new_issues']), ('Index.md', ['ambiguous']))
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_newly_retired_sources_and_targets_stay_out_of_the_preview(self):
+        self.write({'a/Plan.md': '---\nsupersedes: ./Old.md\n---\n# Plan',
+                    'c/Old.md': '[[a/Plan]]', 'Index.md': '[[c/Old]]',
+                    'hidden.md': '---\nvisibility: private\n---\n[[a/Plan]]'})
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'c/Plan.md')
+        self.assertEqual(report['affected_links_count'], 0)
+        self.assertNotRegex(json.dumps(report), 'Old|hidden')
+
     def test_resolved_same_line_and_old_breakage(self):
         self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
         report = self.lint_cli('--preview-move', 'A.md', 'B.md')
