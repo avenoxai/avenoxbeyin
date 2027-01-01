@@ -294,7 +294,7 @@ def _ruya3_conflict(item,path,parts,sibling):
     subject=_ruya3_words(item['target'])
     action=_ruya3_words(item.get('action',''))-{'önce','kontrol','sonra','denetle','gereken','tekrar'}
     distinct=subject-{'gerçek','eski','güncel','devir','sonuç','sistem','deneme','tekrar'}
-    overrides=r'(?i)(?:yürürlük|geçersiz(?!\s+kılmaz)|iptal|vazgeç|kaldırıl|uygulanma|yasak|hariç|bırakıldı|vazgeç|son verildi|durduruldu|yapılmasın|kullanılmasın|kullanılmayacak|artık\b|kullanma\b|durdur|yapma\b|redded|devre dışı|yerine geç|değişti|supersed|cancel|override|deprecat|do not|no longer|forbidden|revoked|prohibited)'
+    overrides=r'(?i)(?:yürürlük|geçersiz(?!\s+kılmaz)|iptal|vazgeç|kaldırıl|uygulanma|yasak|hariç|bırakıldı|vazgeç|son verildi|durduruldu|yapılmasın|kullanılmasın|kullanılmayacak|artık\b|kullanma\b|durdur|yapma\b|redded|\breddetti(?:m|n|niz|k|ler)?\b|\b(?:I|we)\s+rejected\b|devre dışı|yerine geç|değişti|supersed|cancel|override|deprecat|do not|no longer|forbidden|revoked|prohibited)'
     mention=r'(?i)(?:istisna|except)'
     wide=r'(?i)(?:önceki karar|bu (?:proje|klasör|dizin)|tüm (?:eski|yöntem|karar)|hepsi|all previous|supersed)'
     for heading,line,nearby in parts:
