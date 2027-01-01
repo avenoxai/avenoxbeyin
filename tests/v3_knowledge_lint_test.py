@@ -94,6 +94,14 @@ class PreviewMoveTest(LintVault):
         self.assertEqual(row['new_issues'], ['ambiguous'])
         self.assertFalse(row['target_changed'])
 
+    def test_an_unrelated_move_keeps_basename_order_despite_case_aliases(self):
+        self.write({'a/İş.md': '# Good', 'a/iş.md': '# Other', 'Move.md': '# Move', 'Index.md': '[[İş#Good]]'})
+        walk = os.walk
+        with patch('os.walk', lambda *a, **kw: ((folder, dirs, sorted(files, key=lambda f: f == 'iş.md'))
+                                                 for folder, dirs, files in walk(*a, **kw))):
+            self.assertEqual(self.lint_cli()['broken_links_count'], 0)
+            self.assertEqual(self.lint_cli('--preview-move', 'Move.md', 'Moved.md')['affected_links_count'], 0)
+
     def test_resolved_same_line_and_old_breakage(self):
         self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
         report = self.lint_cli('--preview-move', 'A.md', 'B.md')

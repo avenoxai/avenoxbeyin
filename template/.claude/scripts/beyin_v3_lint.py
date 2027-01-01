@@ -461,7 +461,8 @@ def _move_index(root, index, old, new):
     """Keep the original note identity and contents. Only visible note names move."""
     from beyin_v3_notes import _unlinked, validate_source_name
     from beyin_v3_sync import _captured_files
-    paths = dict.fromkeys(index["by_rel"].values())
+    # Normalized path aliases may overwrite an earlier entry. Bare names retain scan order.
+    paths = dict.fromkeys(path for group in index["by_basename"].values() for path in group)
     if old not in paths or sum(_norm_key(path) == _norm_key(old) for path in paths) != 1:
         raise ValueError("preview-move requires one visible Markdown source")
     try:
