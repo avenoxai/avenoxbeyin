@@ -958,13 +958,14 @@ class CrashTest(Base):
     def test_task_body_retry_compares_the_written_line_endings(self):
         source = 'tasks/body.md'
         self.sync.task_create(source, 'Before', {'id': 'body-task', **TASK})
-        payload = {'id': 'body-task', 'expected_revision': 1, 'changes': {'text': 'After\r\nLine'}}
+        payload = {'id': 'body-task', 'expected_revision': 1,
+                   'changes': {'text': 'After  \r\n\r\n    code  \r\n\tLine \r\n\r\n'}}
         self.enqueue('task_update', source, payload)
         self.crash_before_ack()
         self.replay(applied=1)
         self.assertTrue(self.items()[0]['reconciled'])
         meta, body = parse((self.vault / source).read_bytes().decode())
-        self.assertEqual((meta['revision'], body), (2, 'After\nLine\n'))
+        self.assertEqual((meta['revision'], body), (2, 'After  \n\n    code  \n\tLine \n\n'))
 
     def test_crash_inside_task_write_before_sync_is_recovered_and_reconciled(self):
         path = self.task()
