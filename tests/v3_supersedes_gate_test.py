@@ -134,6 +134,15 @@ class SupersedesReportTest(Vault):
         self.assertEqual([(item['value'], item['reason']) for item in dead],
                          [('O\u0308lçüm', AMBIGUOUS)])
 
+    def test_network_path_reference_is_not_a_local_markdown_link(self):
+        retired = {"id": "old", "source": "example.org/plan.md", "kind": "inference", "validity": "rejected"}
+        note = {"id": "new", "source": "notes/new.md"}
+        for target in ("//example.org/plan.md", "<//example.org/plan.md>"):
+            note["text"] = f"[external]({target})"
+            self.assertEqual(runtime.rejected_dependents([retired, note])[0], [])
+        note["text"] = "[internal](/example.org/plan.md)"
+        self.assertEqual(len(runtime.rejected_dependents([retired, note])[0]), 1)
+
     def test_self_reference_and_unknown_link_are_reported_not_applied(self):
         self.ingest('md-self', 'Zirkon kovası tek karar.', 'knowledge/self.md', supersedes=['[[self#Karar]]'])
         self.ingest('md-dead', 'Zirkon kovası ikinci karar.', 'knowledge/dead.md', supersedes=['[[yok-boyle-not]]'])

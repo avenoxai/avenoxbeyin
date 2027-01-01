@@ -842,6 +842,8 @@ def _link_keys(record):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
     folder = posixpath.dirname(str(record.get("source", "")).replace("\\", "/"))
     for match in _MARKDOWN_LINK.finditer(text):
+        if (match[1] or match[2]).lstrip().startswith("//"):
+            continue  # A network-path reference has a host, unlike a vault-root link.
         import urllib.parse
         target = urllib.parse.unquote((match.group(1) or match.group(2)).split("#", 1)[0]).strip()
         if not target or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
