@@ -1224,6 +1224,7 @@ def log_event(vault, row):
     """Counters for doctor and calibration. Never request text, answers or credentials."""
     allowed = {'purpose', 'mode', 'provider', 'cache_hit', 'degraded', 'code', 'latency_ms', 'input_tokens',
                'network_requests', 'http_requests', 'event', 'strict', 'loose', 'dropped', 'rescued', 'gate_passed', 'outcome',
+               'local_strict', 'applied_added', 'applied_dropped',
                'cost', 'reported_model', 'reported_provider'}
     row = {k: v for k, v in row.items() if k in allowed and (
         v is None or type(v) is bool or _in_range(v, 1e12) or
