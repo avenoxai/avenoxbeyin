@@ -326,9 +326,9 @@ def preview(project, state, *, enabled=False, now=None, allow_large=False, since
 KINDS = ("rule", "stale", "merge", "learning", "link", "open", "skill", "finding")
 
 
-def asked_again(messages):
+def asked_again(messages, tz=None):
     """The person wrote these on three local days. Repeated wording is evidence for a skill, in one long session too."""
-    return len({_timestamp(m["at"]).astimezone().date() for m in messages if m["role"] == "user"}) >= 3
+    return len({_timestamp(m["at"]).astimezone(tz).date() for m in messages if m["role"] == "user"}) >= 3
 
 
 def _label(raw, limit):
@@ -387,7 +387,7 @@ def _decisions(view, decisions, note_ids):
             (kind == "rule" and len(human) < 2)
             or (kind == "stale" and not (docs and human))
             or (kind in ("link", "skill") and len(sessions) + len(docs) < 2
-                and not (kind == "skill" and asked_again(refs[i] for i in ids if i in refs)))
+                and not (kind == "skill" and asked_again((refs[i] for i in ids if i in refs), view.get("tz"))))
             or (kind == "merge" and not (docs and len(set(ids)) >= 2))
             or not (human or docs)
         ):

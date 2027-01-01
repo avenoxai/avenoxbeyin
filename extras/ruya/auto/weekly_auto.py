@@ -234,7 +234,7 @@ def build(view,notes,ask,*,jev=None,tz=timezone.utc,chat_partial=False):
     messages,articles,tasks,coverage=_select(view,notes)
     coverage["chat_partial"]=chat_partial or coverage["messages_used"]<coverage["messages_total"]
     coverage["partial"] |= coverage["chat_partial"]
-    local=dict(view,messages=messages)
+    local=dict(view,messages=messages,tz=tz)
     text_by_id={row["id"]:row["text"] for row in articles}
     dates={a["id"]:a["date"] for a in articles}
     for m in messages:

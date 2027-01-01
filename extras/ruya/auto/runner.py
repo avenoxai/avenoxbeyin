@@ -281,7 +281,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             item["source_ids"]=[aliases.get(k,k) for k in item["source_ids"]]
         # Rebind only to the underlying local evidence. Never copy chat text into the report.
         if view["project"]!="notes":
-            bound,_,_=review.prepare(dict(view,messages=raw),packet)
+            bound,_,_=review.prepare(dict(view,messages=raw,tz=TZ),packet)
             if bound["excluded"]: raise ValueError("recheck failed")
             if not guard(): raise PermissionError("source changed")
             selected = [mid for alias,mid in aliases.items() if alias in scope["evidence_dates"]]
