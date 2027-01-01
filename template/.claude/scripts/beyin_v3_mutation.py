@@ -301,7 +301,7 @@ def _enqueue_mutation(state, action, source, payload, binding, client_id, privac
         # A caller-chosen id makes a resend of the same mutation a no-op.
         known = next((m for m in list_mutations(state_dir) if m["mutation_id"] == client_id), None)
         if known is not None:
-            same = known.get("payload") == payload
+            same = _payload_digest(known.get("payload")) == _payload_digest(payload)
         else:
             known = next((m for m in _read_tombstones(state_dir) if m["mutation_id"] == client_id), None)
             same = known is not None and known.get("payload_sha256") == _payload_digest(payload)
@@ -550,6 +550,12 @@ def _refuse_kept_secret(engine, raw, content, payload):
         raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
 
 
+def _task_fields_match(record, wanted):
+    # JSON distinguishes a count from a flag even inside lists and maps. Python considers 1 == True.
+    from beyin_v3 import _json
+    return all(_json(record.get(key)) == _json(value) for key, value in wanted.items())
+
+
 def _stored_task_fields(engine, fields):
     """Task fields as task_create and update_task store them, or None if they refuse them."""
     fields = dict(fields or {})
@@ -579,7 +585,7 @@ def _task_reflects(engine, payload):
     changes = _stored_task_fields(engine, payload.get('changes'))
     return (changes is not None and record.get('kind') == 'task' and type(record.get('revision')) is int and
             record['revision'] > payload['expected_revision'] and
-            all(record.get(key) == value for key, value in changes.items()))
+            _task_fields_match(record, changes))
 
 
 def _summary(total, processed):
@@ -638,7 +644,7 @@ def _created(engine, action, path, payload):
     meta = _stored_task_fields(engine, payload['metadata'])
     text, _ = engine._protect(payload['text'])
     return (meta is not None and meta.get('id') and fields.get('kind') == 'task' and fields.get('revision') == 1
-            and all(fields.get(k) == v for k, v in meta.items())
+            and _task_fields_match(fields, meta)
             and body.replace('\r\n', '\n') == (text + '\n').replace('\r\n', '\n'))
 
 

@@ -314,6 +314,21 @@ class EnqueueTest(Base):
         with self.assertRaisesRegex(ValueError, 'different mutation'):
             send(text='other')
 
+    def test_resend_distinguishes_boolean_and_number_before_and_after_clear(self):
+        def send(facts):
+            payload = {'text': 'Items', 'metadata': {'id': 'items', **TASK, 'facts': facts}}
+            return self.enqueue('task_create', 'tasks/items.md', payload, mutation_id='items-0001')
+
+        send({'ready': True, 'bins': [0]})
+        for cleared in (False, True):
+            if cleared:
+                self.replay(applied=1)
+                mutation.clear_applied(self.state)
+            with self.subTest(cleared=cleared):
+                self.assertTrue(send({'bins': [0], 'ready': True})['duplicate'])
+                with self.assertRaisesRegex(ValueError, 'different mutation'):
+                    send({'bins': [False], 'ready': 1})
+
     def test_a_retried_clear_keeps_every_distinct_pruned_id(self):
         older = [{'mutation_id': f'older-{n:04d}', 'action': 'note_create', 'source': f'notes/o{n}.md',
                   'status': 'applied', 'payload_sha256': mutation._payload_digest({'text': f'o{n}'})}
@@ -966,6 +981,20 @@ class CrashTest(Base):
         with self.sync.store._connect() as db:
             record = json.loads(db.execute("SELECT payload FROM records WHERE id='crash-task'").fetchone()[0])
         self.assertEqual((record['revision'], record['status']), (2, 'active'))
+
+    def test_another_writers_boolean_is_not_the_queued_count(self):
+        source = 'tasks/stock.md'
+        metadata = {'id': 'stock', **TASK, 'facts': {'count': 1}}
+        self.sync.task_create(source, 'Stock', dict(metadata, facts={'count': True}))
+        self.enqueue('task_create', source, {'text': 'Stock', 'metadata': metadata})
+        self.sync.task_create('tasks/cart.md', 'Cart', {'id': 'cart', **TASK})
+        self.enqueue('task_update', 'tasks/cart.md', {'id': 'cart', 'expected_revision': 1,
+                                                     'changes': {'facts': {'count': 1}}})
+        self.sync.update_task('cart', 1, {'facts': {'count': True}})
+        self.replay(conflicts=2)
+        self.assertEqual(len(self.copies('tasks')), 1)
+        for item in self.items():
+            self.assertIs(parse((self.vault / item['source']).read_text(encoding='utf-8'))[0]['facts']['count'], True)
 
     def test_another_writers_task_or_note_stays_a_conflict(self):
         path = self.task()
