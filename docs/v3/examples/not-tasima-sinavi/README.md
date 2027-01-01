@@ -30,7 +30,7 @@ Kasa kökünde çalıştır. Windows'ta `python3` yerine `py -3` kullan.
 
 ```bash
 python3 beyin.py sync
-python3 beyin.py selftest --mode context --questions bakim-sorulari.json --limit 3 --budget 8000
+python3 beyin.py selftest --mode context --questions bakim-sorulari.json --limit 3 --budget 8000 --json
 ```
 
 İlk JSON sonucunu yerelde sakla. Sonuçta soru ve dosya yolları bulunabilir. Bağlam kipi önceki sonucu kendiliğinden kaydetmez. İlk ölçümde `passed` ve `controls_passed` değerlerinin ikisi de 1 olmalı.

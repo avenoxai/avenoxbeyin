@@ -189,6 +189,22 @@ class ShownCommandsTest(unittest.TestCase):
         result = json.loads(self.python('beyin.py', 'selftest', '--mode', 'context').stdout)
         self.assertEqual((result['total'], result['passed']), (1, 1), result)
 
+    def test_move_example_reports_json_on_a_terminal(self):
+        self.install()
+        page = read('docs/v3/examples/not-tasima-sinavi/README.md')
+        note = self.vault / 'notes/tezgah.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text(page.split('```markdown\n')[1].split('```')[0], encoding='utf-8')
+        (self.vault / 'bakim-sorulari.json').write_text(
+            page.split('```json\n')[1].split('```')[0], encoding='utf-8')
+        self.assertEqual(self.python('beyin.py', 'sync').returncode, 0)
+        command = next(line for line in page.splitlines() if line.startswith('python3 beyin.py selftest '))
+        result = self.python('-c', 'import runpy, sys; sys.stdout.isatty = lambda: True; sys.argv.pop(0); '
+                             'runpy.run_path(sys.argv[0], run_name="__main__")', *shlex.split(command)[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report['passed'], report['missed'], report['controls_missed']), (1, [], []))
+
     def test_project_example_uses_a_folder_created_by_provision(self):
         self.install()
         page = 'docs/v3/RUNTIME.md'
