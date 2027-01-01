@@ -115,10 +115,22 @@ class AutoContextTest(DeploymentCase):
         result = self.filtered()
         self.assertCountEqual(self.ids(result), ['deploy', 'pricing', 'rollback'])
         self.assertEqual(result['jev'], dict(dropped=0, added=1))
+        scored = [r for r in self.log() if r.get('event') == 'auto_context'][-1]
+        self.assertEqual((scored['applied_added'], scored['applied_dropped']), (1, 0))
         self.assertEqual(sorted(c['id'] for c in result['citations']), ['deploy', 'pricing', 'rollback'])
         result = self.filtered(budget_chars=700)
         self.assertLess(len(result['records']), 3)
         self.assertLessEqual(result['used_chars'], 700)
+
+    def test_scored_rescue_can_fall_out_of_the_returned_context(self):
+        self.config()
+        self.answers.update(pricing=0.95, deploy=0.95, rollback=0.7)
+        result = self.filtered(budget_chars=700)
+        self.assertNotIn('rollback', self.ids(result))
+        scored, = [r for r in self.log() if r.get('event') == 'auto_context']
+        self.assertEqual(scored['rescued'], 1)
+        self.assertEqual(scored['applied_added'], 0)
+        self.assertEqual(scored['applied_dropped'], result['jev']['dropped'])
 
     def test_private_daily_and_excluded_folders_never_enter_the_pool(self):
         (self.state / 'retrieval.json').write_text(json.dumps({'strict_exclude': ['archive/']}), encoding='utf-8')
@@ -210,6 +222,8 @@ class AutoContextTest(DeploymentCase):
         self.assertNotIn('local', self.sent_titles())
         scored = [row for row in self.log() if row.get('event') == 'auto_context']
         self.assertEqual(scored[0]['dropped'], len(local['records']) - 1)
+        self.assertEqual(scored[0]['local_strict'], len(local['records']))
+        self.assertLess(scored[0]['strict'], scored[0]['local_strict'])
 
     def test_shadow_calls_but_changes_nothing_and_logs_counters(self):
         self.config('shadow')
@@ -218,6 +232,7 @@ class AutoContextTest(DeploymentCase):
         scored = [row for row in self.log() if row.get('event') == 'auto_context']
         self.assertEqual({k: scored[0][k] for k in ('strict', 'loose', 'dropped', 'rescued', 'gate_passed')},
                          dict(strict=2, loose=1, dropped=1, rescued=0, gate_passed=True))
+        self.assertEqual((scored[0]['applied_added'], scored[0]['applied_dropped']), (0, 0))
 
     def test_failures_keep_local_context(self):
         self.config()

@@ -746,8 +746,13 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         keep = []  # a day of daily/ never comes by itself
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
-    client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
-                                           gate_passed=passed, dropped=dropped, rescued=rescued))
+    # Preserve pre-budget scoring counts for calibration, including shadow mode.
+    def log_scored(*, added=0, dropped_from_context=0):
+        client.log_event(store.state_dir, dict(
+            outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
+            gate_passed=passed, dropped=dropped, rescued=rescued, local_strict=len(known),
+            applied_added=added, applied_dropped=dropped_from_context))
+
     audit = load_audit_config(store.state_dir)
     if audit['enabled']:
         kept_ids = {r['id'] for r in keep}
@@ -783,9 +788,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
                 'rescued': rescued,
             },
         })
-    if not bar['verified'] or advice['mode'] != 'on' or not (dropped or rescued):
-        return context
-    if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
+    if (not bar['verified'] or advice['mode'] != 'on' or not (dropped or rescued)
+            or not _fresh(store, records) or client.inspect_config(store.state_dir) != mode):
+        log_scored()
         return context
     # Deliver the opening first, then the match. Rescued notes share what the strict ones and the envelope leave.
     room = budget_chars - 200 - sum(delivered_size(r) for r in keep if r['id'] in known)
@@ -814,6 +819,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     result.matching, result.beside = getattr(context, 'matching', {}), getattr(context, 'beside', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
+    log_scored(added=result['jev']['added'], dropped_from_context=result['jev']['dropped'])
     return result
 
 
