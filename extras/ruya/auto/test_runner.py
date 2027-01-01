@@ -241,6 +241,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(run(_ask=lost),("failed",2))
         self.assertEqual(lost.call_count,2)
 
+    def test_local_read_failures_leave_the_period_available(self):
+        now = datetime(2027, 1, 1, 12, 30, tzinfo=r.TZ)
+        reader = MagicMock(stats=[dict(seconds=1)])
+        reader.ask.return_value = dict(goals=[], events=[], patterns=[])
+        note = dict(id="n1", date="2026-12-30", project="p1", text="Vana ölçümü tamamlandı.")
+        with patch.object(r.modelio, "Session", return_value=reader), \
+             patch.object(r.notes_auto, "guard", return_value=True), \
+             patch.object(r.notes_auto, "collect", side_effect=[
+                 PermissionError(), PermissionError(), ([note], {"n1":{"path":"x.md"}},
+                                                        dict(eligible_passages=1, source_read_errors=0))]):
+            failed = [r.execute("monthly", "run", now) for _ in range(2)]
+            reader.ask.assert_not_called()
+            later = r.execute("monthly", "run", now)
+        self.assertEqual([item["attempt"] for item in failed], [0, 0])
+        self.assertEqual((later["status"], later["attempt"]), ("ok", 1))
+        reader.ask.assert_called_once()
+
     def test_a_period_can_recover_after_two_empty_scans(self):
         now = datetime(2027, 1, 3, 12, 30, tzinfo=r.TZ)
         view = dict(batch="notes-only", project="notes", messages=[], accepted=[], pending=[], rejected=[])
