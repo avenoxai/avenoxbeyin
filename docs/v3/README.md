@@ -36,6 +36,7 @@ Komutları not klasöründe çalıştır. Windows'ta `python3` yerine `py -3` ya
   - Frontmatter alanları, görünürlük, görev güncelleme: [Kaynak şeması](MARKDOWN.md)
   - Hedef, proje notu ve görev örneği, Obsidian listeleri: [Obsidian örneği](examples/obsidian/README.md) · bir bölümü hangi ajanın yazdığını belirtme: [Ajan imzası](examples/ajan-imzasi/README.md) (isteğe bağlı kural örneği)
   - `workspace`, `lint` ve `moc` komutları: [Çalışma alanları ve bağlantı denetimi](RUNTIME.md#çalışma-alanları-bağlantı-denetimi-ve-moc)
+  - [Bir dış belgeden yalnız seçilen bilgiyi alıp yeniden doğrulama](examples/dis-belge/README.md)
   - Seçilmiş not alanlarını tek sayfadan düzenleme: [Workspace ana sayfaları](WORKSPACE-HOMEPAGES.md) · [kurmaca örnekler](examples/workspace-homepages/README.md)
 - **Yakalama ve web görünümü**
   - Link, dosya veya metni kısayolla kaydetme: [Yakala](YAKALA.md) · kaydettiğini arayıp kopyalama: [Hatırla](YAKALA.md#hatırla-kaydettiğini-geri-getir)
