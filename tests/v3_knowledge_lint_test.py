@@ -120,6 +120,22 @@ class PreviewMoveTest(LintVault):
         self.assertEqual(report['affected_links_count'], 0)
         self.assertNotRegex(json.dumps(report), 'Old|hidden')
 
+    def test_a_valid_note_embed_can_switch_to_an_attachment(self):
+        self.write({'a/Index.md': '![[./image.png]]', 'a/image.png.md': '# Caption', 'a/image.png': b'image'})
+        report = self.lint_cli('--preview-move', 'a/image.png.md', 'b/image.png.md')
+        row, = report['affected_links']
+        self.assertEqual((row['source'], row['target_changed']), ('a/Index.md', True))
+        self.assertFalse(row['new_issues'] or row['resolved_issues'])
+
+    def test_relative_images_change_but_a_shared_attachment_stays_the_same(self):
+        self.write({'a/Plan.md': '![](photo.jpg) ![[./photo.jpg]] ![](../shared.png)',
+                    'a/photo.jpg': b'a', 'b/photo.jpg': b'b', 'shared.png': b'shared'})
+        self.assertEqual(self.lint_cli()['orphans'], ['a/Plan.md'])
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertEqual(report['affected_links_count'], 2)
+        self.assertTrue(all(row['target_changed'] for row in report['affected_links']))
+        self.assertNotIn('photo.jpg', json.dumps(report))
+
     def test_resolved_same_line_and_old_breakage(self):
         self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
         report = self.lint_cli('--preview-move', 'A.md', 'B.md')

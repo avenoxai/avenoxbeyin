@@ -391,22 +391,22 @@ def _receipt_targets(vault_root):
     return targets
 
 
-def _attachment_exists(vault_index, target, source_file=None, markdown_key=None):
+def _attachment_path(vault_index, target, source_file=None, markdown_key=None):
     """Markdown uses an exact path. Wikilinks can name an attachment in another folder."""
     files = vault_index.get("attachments", {})
     if markdown_key is not None:
         candidates = files.get(posixpath.basename(markdown_key), ())
-        return any(_norm_key(path) == markdown_key for path in candidates)
+        return next((path for path in candidates if _norm_key(path) == markdown_key), None)
     norm = target.replace("\\", "/").strip().strip("/")
     candidates = files.get(_norm_key(posixpath.basename(norm)), ())
-    if not candidates or "/" not in norm:
-        return bool(candidates)
-    keys = {_norm_key(path) for path in candidates}
+    if "/" not in norm:
+        return next(iter(candidates), None)
     if norm.startswith(("./", "../")):
         parent = posixpath.dirname(source_file or "")
-        return _norm_key(posixpath.normpath(posixpath.join(parent, norm))) in keys
+        key = _norm_key(posixpath.normpath(posixpath.join(parent, norm)))
+        return next((path for path in candidates if _norm_key(path) == key), None)
     suffix = "/" + _norm_key(norm)
-    return any(("/" + key).endswith(suffix) for key in keys)
+    return next((path for path in candidates if ("/" + _norm_key(path)).endswith(suffix)), None)
 
 
 def resolve_wikilink(vault_root, link_target, source_file=None, vault_index=None):
@@ -573,7 +573,7 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         return {key: index.get("withheld_" + key, {}) for key in ("by_rel", "by_basename", "attachments")}
 
     def check(index, withheld, source, kind, link):
-        """Return the chosen note, ambiguity count and failure kind for either location."""
+        """Return the chosen target, ambiguity count and failure kind for either location."""
         target = link["file_target"]
         markdown = kind == "markdown"
         count = 0
@@ -598,9 +598,11 @@ def lint_vault(vault_root, folder=None, *, state=None, preview_move=None):
         hidden = markdown and key in withheld["by_rel"]
         if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
             exact = key if markdown else None
-            if _attachment_exists(index, target, source, exact):
-                return None, 0, None
-            hidden = _attachment_exists(withheld, target, source, exact)
+            attachment = _attachment_path(index, target, source, exact)
+            if attachment:
+                # Compare file identities only in previews. Attachments do not create note graph edges.
+                return (attachment if preview_move else None), 0, None
+            hidden = _attachment_path(withheld, target, source, exact)
             if link["is_embed"]:
                 kind = "embed"
         if hidden or (not markdown and resolve_wikilink(vault_root, target, source, withheld)["exists"]):

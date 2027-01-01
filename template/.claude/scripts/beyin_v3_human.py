@@ -402,7 +402,7 @@ def lint_lines(result):
             details = ['yeni ' + labels[key] for key in row['new_issues']]
             details += [labels[key] + ' bağlantı düzeldi' for key in row['resolved_issues']]
             if row['target_changed']:
-                details.append('hedef not değişti')
+                details.append('hedef değişti')
             lines.append(_say('  {source}:{line}:{column} · {details}', row, details=', '.join(details)))
         more = result['affected_links_count'] - len(result['affected_links'])
         if more:

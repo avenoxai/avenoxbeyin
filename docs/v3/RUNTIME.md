@@ -49,9 +49,9 @@ python3 beyin.py lint --preview-move projects/active/Plan.md teams/current/Plan.
 
 İlk yol görünür bir Markdown notu, ikinci yol kasada henüz kullanılmayan bir Markdown yolu olmalı. İkisini de kasa köküne göre `/` ile yaz. Komut dosya taşımaz, klasör oluşturmaz ve bağlantıları güncellemez. `--folder` ile birlikte kullanılmaz.
 
-Önizleme, bağlantı metinleri aynı kalırsa nelerin değişeceğini gösterir. Taşınan notun içindeki göreli bağlantılar da denetlenir. Satır ve sütun 1'den başlar. Taşınan not yeni yoluyla listelenir. İki durumdan birinde gizli hedefe giden bağlantılar gösterilmez.
+Önizleme, bağlantı metinleri aynı kalırsa nelerin değişeceğini gösterir. Taşınan notun içindeki göreli bağlantılar da denetlenir. Satır ve sütun 1'den başlar. Taşınan not yeni yoluyla listelenir. Göreli `supersedes` bağlantıları yeni yola göre yeniden değerlendirilir. Kaynak ya da hedef iki durumdan birinde gizliyse bağlantı gösterilmez.
 
-`--json` çıktısında `affected_links_count` etkilenen bağlantıların toplamı, `affected_links` ilk 100 kayıttır. Bir bağlantıda hem kırık (`broken`) hem belirsiz (`ambiguous`) bulgusu olabilir. Her satır yeni bulguları (`new_issues`), giderilenleri (`resolved_issues`) ve seçilen notun değişip değişmediğini (`target_changed`) ayrı gösterir. Belirsiz kısa adlarda seçim tarama sırasına bağlıdır. Hedef klasör henüz yoksa önizleme Windows’ta ad sırasını varsayar, diğer sistemlerde mevcut adaya öncelik verir. Dosya sisteminin gerçek sırası farklı olabilir.
+`--json` çıktısında `affected_links_count` etkilenen bağlantıların toplamı, `affected_links` ilk 100 kayıttır. Bir bağlantıda hem kırık (`broken`) hem belirsiz (`ambiguous`) bulgusu olabilir. Her satır yeni bulguları (`new_issues`), giderilenleri (`resolved_issues`) ve hedef notun veya ekin değişip değişmediğini (`target_changed`) ayrı gösterir. Belirsiz kısa adlarda seçim tarama sırasına bağlıdır. Hedef klasör henüz yoksa önizleme Windows’ta ad sırasını varsayar, diğer sistemlerde mevcut adaya öncelik verir. Dosya sisteminin gerçek sırası farklı olabilir.
 
 ### moc
 
