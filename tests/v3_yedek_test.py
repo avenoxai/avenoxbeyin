@@ -77,6 +77,40 @@ class YedekTest(unittest.TestCase):
             run.assert_called_once()
             wait.assert_called_once_with(1200)
 
+    def test_restore_result_survives_failure_to_record_its_time(self):
+        with patch.object(pack, 'setup', return_value='test'):
+            self.execute('kur', '--depo', self.remote, '--anahtar', self.key)
+        target = self.root / 'restored'
+        revision, proof = 'a' * 40, 'b' * 64
+        history = self.state / 'yedek' / 'verified.json'
+        write = y.files.write_file
+
+        def locked(path, *args, **kwargs):
+            if path == history:
+                raise PermissionError(str(path))
+            return write(path, *args, **kwargs)
+
+        def restore(store, destination, key, expected):
+            self.assertEqual(expected, proof)
+            destination.mkdir()
+            (destination / 'example.md').write_bytes(b'restored')
+            return 1, proof
+
+        args = ('ac', '--hedef', target, '--anahtar', self.key, '--kanit', proof)
+        with patch.object(y.transport, 'fetch', return_value=revision), patch.object(
+                pack, 'restore', side_effect=restore), patch.object(y.files, 'write_file', locked):
+            result = self.execute(*args)
+            self.assertEqual(result['status'], 'restored')
+            self.assertTrue(result['verified_source'])
+            self.assertEqual(result['revision'], revision)
+            self.assertEqual(result['warning'], 'restore_history_not_saved')
+            self.assertIn('kaydedilemedi', y._human(result))
+            self.assertNotIn(str(history), str(result))
+            self.assertFalse(history.exists())
+            with self.assertRaises(ValueError):
+                self.execute(*args)
+            self.assertEqual((target / 'example.md').read_bytes(), b'restored')
+
     def test_restore_checks_all_files_before_publishing(self):
         store = self.root / 'store'
         store.mkdir()
