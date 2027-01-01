@@ -328,7 +328,12 @@ def display(c,vault,home):
                     try:os.link(tmp,p)
                     except FileExistsError:pass
                     finally:tmp.unlink(missing_ok=True)
-            if p.resolve()==p and not p.is_symlink() and p.read_bytes()==raw.encode():
+            try:
+                unchanged=p.resolve()==p and not p.is_symlink() and p.read_bytes()==raw.encode()
+            except OSError:
+                page.extend(['Taslak okunamadı. Elle doğrulama gerekiyor.',''])
+                continue
+            if unchanged:
                 if not c.execute("SELECT 1 FROM delivery_log WHERE kind='draft' AND json_extract(data,'$.id')=? LIMIT 1",(k,)).fetchone():
                     log(c,'draft',id=k,sha=digest(raw))
                 page.extend(['[Etkin olmayan beceri taslağı]('+p.as_uri()+')',''])
