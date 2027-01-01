@@ -872,8 +872,12 @@ def rejected_dependents(records):
             if len(found) == 1:
                 replaced.add(id(found[0]))
         for raw, key in _link_keys(record):
-            matches = _supersedes_matches(key, {}, by_path, by_name, record.get("source", ""))
-            if not matches and not re.match(r"\[\[|[^\]]*\]\(\s*<?\.{0,2}/", raw):
+            # _link_keys already resolved ./, ../ and / against the citing note or vault.
+            # Trying suffixes after that could accuse a namesake in an unrelated folder.
+            explicit = re.match(r"\[[^\]]*\]\(\s*<?\.{0,2}/", raw)
+            matches = (by_path.get(_link_fold(key), []) if explicit else
+                       _supersedes_matches(key, {}, by_path, by_name, record.get("source", "")))
+            if not matches and not explicit and not raw.startswith("[["):
                 # Obsidian also writes [Karar](Karar.md) for a note elsewhere and paths from the vault root.
                 written = _link_fold(key.removeprefix(posixpath.dirname(str(record.get("source", "")).replace("\\", "/")) + "/"))
                 matches = _supersedes_matches(written, {}, by_path, by_name)

@@ -84,6 +84,21 @@ class SupersedesReportTest(Vault):
         note['supersedes'] = ['south/Ölçüm.md']
         self.assertEqual(runtime.rejected_dependents([rejected, note]), ([], []))
 
+    def test_explicit_markdown_paths_never_match_a_rejected_suffix(self):
+        rejected = {'id': 'r', 'source': 'other/notlar/Ölçüm.md', 'kind': 'inference', 'validity': 'rejected'}
+        note = {'id': 'n', 'source': 'notlar/plan.md'}
+        for target in ('./Ölçüm.md', '../notlar/Ölçüm.md', '/notlar/Ölçüm.md', '<./Ölçüm.md#özet>',
+                       '../Ölçüm.md', '/Ölçüm.md'):
+            with self.subTest(target=target):
+                note['text'] = f'[ölçüm]({target})'
+                self.assertEqual(runtime.rejected_dependents([rejected, note]), ([], []))
+        for target in ('../other/notlar/Ölçüm.md', '/other/notlar/Ölçüm.md', 'Ölçüm.md'):
+            with self.subTest(target=target):
+                note['text'] = f'[ölçüm]({target})'
+                found, ambiguous = runtime.rejected_dependents([rejected, note])
+                self.assertEqual([row['rejected_id'] for row in found], ['r'])
+                self.assertFalse(ambiguous)
+
     def test_rejected_dependents_never_falls_back_to_basename_for_qualified_paths(self):
         rejected = {'id': 'rej', 'source': 'inferences/pricing.md', 'kind': 'inference',
                     'validity': 'rejected', 'text': 'Old claim'}
