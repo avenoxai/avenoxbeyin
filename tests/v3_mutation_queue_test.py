@@ -148,6 +148,20 @@ class QueueFileTest(Base):
                 operation()
             self.assertEqual(self.queue.read_bytes(), original)
 
+    def test_duplicate_id_cannot_overwrite_another_queued_text(self):
+        first = self.enqueue('note_create', 'notes/first.md', {'text': 'First'})
+        # A restored row with the same id: acknowledging the first must not replace both.
+        restored = dict(first, source='notes/other.md', payload={'text': 'Keep this draft'}, status='failed')
+        before = self.queue.read_bytes() + b'\n' + (json.dumps(restored) + '\n').encode()
+        self.queue.write_bytes(before)
+        with self.assertRaisesRegex(ValueError, 'duplicate mutation_id.*lines 1 and 3'):
+            mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertFalse((self.vault / 'notes/first.md').exists())
+        self.assertEqual(self.queue.read_bytes(), before)
+        self.assertEqual(mutation.doctor(self.state)['status'], 'invalid')
+        with self.assertRaisesRegex(ValueError, 'duplicate mutation_id'):
+            self.items(status='pending')
+
     def test_replay_isolates_a_pending_entry_with_a_missing_field(self):
         for missing, run in (('action', run_python), ('source', run_here)):
             with self.subTest(missing=missing):
