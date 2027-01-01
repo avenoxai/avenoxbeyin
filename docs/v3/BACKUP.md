@@ -73,6 +73,10 @@ Yeni makineden yazmaya başlamak için yeni boş bir depo seç. Tek bir cihaz ya
 Anahtar değişiminde eski dosyayı koru, yeni boş depo ve yeni anahtar yolu ile `yedek kur --yenile` çalıştırıp yeniden
 `yedek al` de. Bu işlem eski anahtarla açılan kopyaları değiştirmez.
 
+Gönderim ve yerel kayıt tamamlandıktan sonra eski önbellek dosyaları temizlenemezse sonuçta
+`status: saved` ve `warning: cache_cleanup_failed` birlikte görünür. Sürüm kimliğini ve doğrulama
+kodunu sakla. Sonraki başarılı yedeklemede eski dosyaların temizlenmesi yeniden denenir.
+
 ### Otomatik yedek ve sınırlar
 
 `python3 beyin.py yedek otomatik --dakika 60` ayrı bir süreçte hemen başlar. Her denemeden sonra 60 dakika bekler.

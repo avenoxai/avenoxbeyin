@@ -170,12 +170,18 @@ def _run(args, vault, state, home):
     manifest['at'] = _now()
     files.write_file(profile / 'last.json', pack.encode(manifest), mode=0o600)
     files.remove_file(profile / 'pending')
-    for item in (profile / 'cache').iterdir():
-        if re.fullmatch(r'[a-f0-9]{32}\.age', item.name) and item.name not in manifest['objects']:
-            files.remove_file(item)
-    return {'status': 'saved', 'files': len(manifest['files']), 'encrypted': changed,
-            'revision': manifest['revision'], 'proof': manifest['proof'],
-            'message': 'Gönderim tamamlandı. Kurtarma için sürüm kimliğini ve doğrulama kodunu depodan ayrı sakla.'}
+    result = {'status': 'saved', 'files': len(manifest['files']), 'encrypted': changed,
+              'revision': manifest['revision'], 'proof': manifest['proof'],
+              'message': 'Gönderim tamamlandı. Kurtarma için sürüm kimliğini ve doğrulama kodunu depodan ayrı sakla.'}
+    # The push and its local record are complete. Retry stale cache cleanup on the next backup.
+    try:
+        for item in (profile / 'cache').iterdir():
+            if re.fullmatch(r'[a-f0-9]{32}\.age', item.name) and item.name not in manifest['objects']:
+                files.remove_file(item)
+    except OSError:
+        result['warning'] = 'cache_cleanup_failed'
+        result['message'] += ' Eski önbellek temizlenemedi. Sonraki yedekte yeniden denenecek.'
+    return result
 
 
 def execute(args, vault, state):

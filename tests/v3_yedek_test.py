@@ -60,6 +60,40 @@ class YedekTest(unittest.TestCase):
         self.assertTrue(self.execute('durum')['pending'])
         self.assertIsNone(self.execute('durum')['last_push'])
 
+    def test_locked_obsolete_cache_does_not_hide_a_completed_backup(self):
+        with patch.object(pack, 'setup', return_value='test'):
+            self.execute('kur', '--depo', self.remote, '--anahtar', self.key)
+        home = self.state / 'yedek'
+        profile = home / json.loads((home / 'config.json').read_bytes())['profile']
+        cache = profile / 'cache'
+        cache.mkdir(parents=True)
+        stale = cache / ('a' * 32 + '.age')
+        stale.write_bytes(b'obsolete')
+        manifest = dict(files={'note.md': []}, objects={}, revision='b' * 40, proof='c' * 64)
+        remove = y.files.remove_file
+
+        def locked(path):
+            if path == stale:
+                raise PermissionError(str(stale))
+            remove(path)
+
+        with patch.object(pack, 'publish', return_value=(manifest, 1)) as send:
+            with patch.object(y.files, 'remove_file', locked):
+                result = self.execute('al')
+            send.assert_called_once()
+            self.assertEqual(result['status'], 'saved')
+            self.assertEqual(result['warning'], 'cache_cleanup_failed')
+            self.assertIn('önbellek', y._human(result))
+            self.assertNotIn(str(stale), str(result))
+            current = self.execute('durum')
+            self.assertFalse(current['pending'])
+            for field in ('revision', 'proof'):
+                self.assertEqual(result[field], manifest[field])
+                self.assertEqual(current[field], result[field])
+            self.assertTrue(stale.exists())
+            self.assertNotIn('warning', self.execute('al'))
+            self.assertFalse(stale.exists())
+
     def test_concurrent_edit_detected_before_push(self):
         def changed(data, recipient):
             self.note.write_bytes(b'updated during encryption')
