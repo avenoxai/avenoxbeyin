@@ -494,6 +494,24 @@ class Delivery(DeliveryFixture):
         self.card.update(target='Denizden gelen ışık', action='Spotu ayarla')
         self.assertEqual(self.publish()['published'],1)
 
+    def test_unreadable_draft_does_not_roll_back_another_answer(self):
+        self.card.update(kind='link',target='Işık haritası',action='Sinyali denetle')
+        key,=self.publish()['ids']
+        draft=self.h/'taslak'/self.k/'SKILL.md'
+        original=draft.read_bytes()
+        read=Path.read_bytes
+        def locked(path):
+            if path==draft:raise PermissionError()
+            return read(path)
+        with patch.object(Path,'read_bytes',locked),self.c:
+            q.respond(self.c,self.v,self.h,'answer',key,'reddet')
+        self.assertEqual(self.c.execute('SELECT state FROM cards WHERE id=?',(key,)).fetchone(),('rejected',))
+        page=(self.h/'INCELEME.md').read_text('utf8')
+        self.assertIn('Taslak okunamadı',page)
+        self.assertNotIn(draft.as_uri(),page)
+        self.assertEqual(draft.read_bytes(),original)
+        self.assertIn(draft.as_uri(),self.page())
+
     def test_draft_does_not_increment_card_count(self):
         key = '0'*16
         with self.c:
