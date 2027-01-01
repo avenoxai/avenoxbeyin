@@ -225,6 +225,25 @@ class AutomaticReview(CommandReview):
         self.args.answers.write_text(json.dumps(dict(review_id=row["review_id"], decisions=[])), encoding="utf8")
         self.args.command = "close"
 
+    def test_automatic_skill_keeps_the_scan_offset_through_close(self):
+        for stamp in ("01T20:59", "01T21:01", "02T21:01"):
+            self.add("Durumu özetle.", at=datetime.fromisoformat(f"2024-03-{stamp}:00Z"))
+        view = self.view()
+        selected = [m for m in view["messages"] if m["text"] == "Durumu özetle."]
+        ids = [m["id"] for m in selected]
+        self.meta.update(messages=ids, chat_hash=review.digest(selected))
+        self.packet.update(batch=view["batch"], candidates=[dict(kind="skill", topic="Durum özeti",
+                           source_ids=ids, reason="Üç ayrı günde istendi.", action="Özetle.", confidence="high")])
+        self.resave()  # Only two days in UTC.
+        self.assertTrue(self.invoke()["excluded"])
+        self.meta["at"] = self.at.astimezone(timezone(timedelta(hours=3))).isoformat()
+        self.resave()
+        result = self.invoke()
+        self.assertFalse(result["excluded"])
+        answers = dict(review_id=result["review_id"], decisions=[
+            dict(topic="Durum özeti", decision="accept", reason="Uygun")])
+        self.assertEqual(self.invoke("close", answers=answers)["decisions"], 1)
+
     def test_fixed_window_and_only_reviewed_ids(self):
         self.prepare_close()
         result=self.invoke()

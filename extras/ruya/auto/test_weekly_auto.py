@@ -54,6 +54,16 @@ class WeeklyAuto(unittest.TestCase):
                         "private_field","private_value","internal_path","session_fiction","s_two"):
             self.assertNotIn(blocked,prompt)
 
+    def test_three_requests_follow_the_report_calendar(self):
+        stamps = ("06T20:59", "06T21:01", "07T21:01")
+        self.view["messages"] = [dict(msg(f"m{i}", "Durumu özetle."), at=f"2026-11-{stamp}:00Z")
+                                 for i,stamp in enumerate(stamps)]
+        ask = Mock(return_value=answer(candidate("skill", ("m0", "m1", "m2"))))
+        with self.assertRaisesRegex(ValueError, "insufficient_evidence"):
+            w.build(self.view, [], ask, tz=timezone.utc)
+        _, out = w.build(self.view, [], ask, tz=timezone(timedelta(hours=3)))
+        self.assertEqual(len(out["proposals"]), 1)
+
     def test_capped_retry(self):
         bad=answer(candidate(refs=["m1","invented"]))
         ask=Mock(side_effect=[bad,answer(candidate())])

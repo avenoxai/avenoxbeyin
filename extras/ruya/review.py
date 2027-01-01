@@ -1,5 +1,6 @@
 """Evidence checks shared by the local review and the reproducible benchmark."""
 from __future__ import annotations
+from datetime import datetime
 import hashlib
 import json
 
@@ -99,7 +100,7 @@ def check(preview, candidates, notes):
         if ((kind == "rule" and len(users) < 2)
                 or (kind == "stale" and not (docs and users))
                 or (kind in ("link","skill") and (len(origins)+len(docs) < 2 or len(texts) < 2)
-                    and not (kind == "skill" and weekly.asked_again(refs)))
+                    and not (kind == "skill" and weekly.asked_again(refs, preview.get("tz"))))
                 or (kind == "merge" and (not docs or len(texts) < 2))
                 or (kind == "learning" and not (users or docs))
                 or (not docs and not users)):
@@ -145,7 +146,9 @@ def bind_automatic(view, packet, validator, vault, state, private):
             or set(mapping) != set(packet["notes"])
             or not validator.guard(vault,state,private,notes,mapping,filtered)):
         raise PermissionError("Evidence no longer available")
-    return dict(view, batch=packet["batch"], messages=filtered, chars=sum(len(m["text"]) for m in filtered),
+    # Keep the original reporting calendar when a packet is reopened on another machine.
+    return dict(view, batch=packet["batch"], tz=datetime.fromisoformat(meta["at"]).tzinfo,
+                messages=filtered, chars=sum(len(m["text"]) for m in filtered),
                 sessions=len({m["session"] for m in filtered}), checked_packet=digest(packet))
 
 
