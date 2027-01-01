@@ -797,6 +797,9 @@ class BridgeKapiTest(InstalledBase):
                             self.assertEqual(set(event), {'at', 'error'})
                             self.assertIsInstance(event['at'], float)
                             self.assertEqual(event['error'], 'SQLITE_BUSY')
+        marker.mkdir()  # the diagnostic cannot be written
+        self.assertIn('Beyin bridge active', start('codex', 'no-marker', 'held'))
+        self.assertTrue(marker.is_dir())
         self.assertEqual(writer.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
 
     def receipt_in(self, folder, session_text, summary):
