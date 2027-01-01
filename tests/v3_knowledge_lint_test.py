@@ -62,6 +62,58 @@ class LintVault(unittest.TestCase):
         return report
 
 
+class PreviewMoveTest(LintVault):
+    def test_incoming_outgoing_and_retargeted_links_without_writes(self):
+        old, new = 'projects/active/Plan.md', 'teams/current/Plan.md'
+        source = 'projects/active/index.md'
+        self.write({source: '# Index\n[[projects/active/Plan|Project plan]]\n[Project plan](Plan.md)\n'
+                            '[[Plan#Details]]\n[[Plan]]\n[[projects/active/Reference]]\n'
+                            '[Reference](Reference.md#overview)\n[[#Index]]',
+                    old: '# Plan\n## Details\n[Reference](Reference.md)',
+                    'examples/Plan.md': '# Example plan\n## Template',
+                    'projects/active/Reference.md': '# Reference\n## Overview'})
+        before = snapshot(self.root)
+        report = self.lint_cli('--preview-move', old, new)
+        self.assertEqual(snapshot(self.root), before)
+        self.assertFalse((self.vault / 'teams').exists())
+        self.assertEqual((report['affected_links_count'], report['total_links_count']), (5, 8))
+        rows = {(row['source'], row['line']): row for row in report['affected_links']}
+        self.assertEqual(set(rows), {(source, 2), (source, 3), (source, 4), (source, 5), (new, 3)})
+        for problem, count in [('broken', 4), ('ambiguous', 2)]:
+            self.assertEqual(sum(problem in row['new_issues'] for row in rows.values()), count)
+        self.assertEqual({key for key, row in rows.items() if row['target_changed']}, {(source, 4), (source, 5)})
+
+    def test_resolved_same_line_and_old_breakage(self):
+        self.write({'A.md': '# A\n[[#A]]', 'List.md': '[[old-error]] [[A]] [[B]] [[A]]'})
+        report = self.lint_cli('--preview-move', 'A.md', 'B.md')
+        rows = report['affected_links']
+        self.assertEqual([(row['line'], row['column']) for row in rows], [(1, 15), (1, 21), (1, 27)])
+        self.assertEqual([row['new_issues'] for row in rows], [['broken'], [], ['broken']])
+        self.assertEqual([row['resolved_issues'] for row in rows], [[], ['broken'], []])
+
+    def test_withheld_destinations_are_never_named_or_counted_as_changes(self):
+        self.write({'a/Plan.md': '[private](Hidden.md)\n[missing](Secret.md)',
+                    'a/Hidden.md': '---\nvisibility: private\n---\n# Hidden',
+                    'b/Secret.md': '---\nvisibility: private\n---\n# Secret'})
+        report = self.lint_cli('--preview-move', 'a/Plan.md', 'b/Plan.md')
+        self.assertEqual(report['affected_links_count'], 0)
+        self.assertNotRegex(json.dumps(report), r'Hidden|Secret')
+
+    def test_invalid_or_occupied_destination_and_hidden_source_are_refused(self):
+        self.write({'A.md': '# A', 'Busy.md': '# B', 'Private.md': '---\nvisibility: private\n---\n# H'})
+        before = snapshot(self.root)
+        for source, target in [('Private.md', 'B.md'), ('Absent.md', 'B.md'), ('A.md', 'Private.md'),
+                               ('A.md', 'Busy.md'), ('A.md', 'A.md'), ('A.md', 'Archive/B.md'),
+                               ('A.md', '../B.md'), ('A.md', '.hidden/B.md'), ('A.md', 'B.txt'),
+                               ('A.md', 'AGENTS.md'), ('A.md', 'Yakala/dosyalar/B.md'), ('A.md', 'Busy.md/B.md')]:
+            with self.subTest(source=source, target=target):
+                report, code = cli.main(['--vault', str(self.vault), '--state', str(self.state), 'lint',
+                                         '--preview-move', source, target], return_result=True)
+                self.assertNotEqual(code, 0)
+                self.assertNotIn('Private.md', json.dumps(report))
+        self.assertEqual(snapshot(self.root), before)
+
+
 class MarkdownOpenerTest(LintVault):
     def test_escaped_brackets_are_literal_and_escaped_bang_leaves_a_link(self):
         text = r'\[example](one.md) \\[real](two.md) \![plain](three.png) ![image](four.png)'
