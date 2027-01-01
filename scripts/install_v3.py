@@ -1500,7 +1500,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                        or ".agents/hooks.json" in manifest.get("files", {})):
             add(".agents/hooks.json", jbytes(data))
     else:
-        group = data.get("beyin-v3")
+        group = data.get("beyin-v3", legacy)
         data["beyin-v3"] = {"enabled": group["enabled"]} if isinstance(group, dict) and "enabled" in group else {}
         # PreInvocation serves per-message retrieval (#903). PostToolUse is the one grouped event: its
         # handlers sit under a tool-name matcher.
