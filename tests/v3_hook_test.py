@@ -93,6 +93,25 @@ class HookInstallerTest(unittest.TestCase):
             self.assertIsNone(matcher.search(tool))
         self.assertIn('--event PostToolUse', decoded_command(group['hooks'][0]['command']).replace("'", '').replace('"', ''))
 
+    def test_migrating_antigravity_keeps_a_disabled_hook_group_off(self):
+        path = self.vault / '.agents/hooks.json'
+        path.parent.mkdir()
+        legacy = {'enabled': False, 'PreInvocation': [{'type': 'command', 'command': 'old-adapter'}]}
+        other = {'enabled': True, 'Stop': [{'type': 'command', 'command': 'other-adapter'}]}
+        path.write_text(json.dumps({'avenox-beyin': legacy, 'other': other}), encoding='utf-8')
+        self.install()
+        data = json.loads(path.read_bytes())
+        self.assertIs(data['beyin-v3'].get('enabled'), False)
+        self.assertNotIn('avenox-beyin', data)
+        self.assertNotIn('old-adapter', str(data))
+        self.assertEqual(data['other'], other)
+        self.install(uninstall=True)
+        # An explicit choice on the current group takes precedence over a leftover legacy group.
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({'avenox-beyin': legacy, 'beyin-v3': {'enabled': True}}), encoding='utf-8')
+        self.install()
+        self.assertIs(json.loads(path.read_bytes())['beyin-v3']['enabled'], True)
+
     def test_reinstall_keeps_the_antigravity_on_off_switch_but_still_protects_the_commands(self):
         self.install()
         path = self.vault / '.agents/hooks.json'
