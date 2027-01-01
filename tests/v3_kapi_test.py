@@ -11,6 +11,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -730,6 +731,73 @@ class BridgeKapiTest(InstalledBase):
                 self.assertEqual("note-read '🏰 300-Projects/Mavi Çizgi/Kurallar.md'" in text, told, text)
                 self.assertNotIn('Fener mor', text)
         self.assertIn('Kurallar.md', self.shown[0])
+
+    def test_bridge_rule_check_during_a_pending_commit(self):
+        self.kur('claude', 'codex')
+        self.link(self.app, name='Mavi Çizgi')
+        rules = self.vault / '🏰 300-Projects/Mavi Çizgi/Kurallar.md'
+        rules.parent.mkdir(parents=True)
+        marker = self.state / 'bridge-busy.json'
+        db = self.state / 'memory.sqlite3'
+        connect = sqlite3.connect
+        reader = self.enterContext(contextlib.closing(connect(db)))
+        writer = self.enterContext(contextlib.closing(connect(db, timeout=0)))
+        self.assertEqual(writer.execute('PRAGMA journal_mode=delete').fetchone(), ('delete',))
+
+        def release():
+            reader.rollback()
+            writer.commit()
+
+        def start(harness, session, lock):
+            if lock:
+                reader.execute('BEGIN')
+                reader.execute('SELECT * FROM metadata LIMIT 1').fetchone()
+                writer.execute("INSERT OR REPLACE INTO metadata VALUES ('probe', ?)", (session,))
+                with self.assertRaises(sqlite3.OperationalError) as busy:
+                    writer.commit()
+                self.assertEqual(busy.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+                self.assertTrue(writer.in_transaction)
+
+            def open_db(path, *args, **kwargs):
+                # Release at the first read during startup, or keep the real lock but skip the sleeps.
+                if str(path).endswith('memory.sqlite3?mode=ro'):
+                    if lock == 'brief' and writer.in_transaction:
+                        release()
+                    kwargs['timeout'] = 0
+                return connect(path, *args, **kwargs)
+
+            payload = dict(hook_event_name='SessionStart', session_id=session, event_id=session,
+                           cwd=str(self.app), source='startup')
+            try:
+                with patch.object(sqlite3, 'connect', open_db):
+                    answer = self.run_hook(self.hook_command(harness=harness), payload, self.app)
+            finally:
+                release()
+            return answer['hookSpecificOutput']['additionalContext']
+
+        public = '- Fener mor olacak.\n'
+        private = '---\nvisibility: private\n---\n' + public
+        for case in ('missing', 'private', 'visible', 'newly-private'):
+            if case != 'missing':
+                rules.write_text(public if case == 'visible' else private, encoding='utf-8', newline='\n')
+            if case != 'newly-private':  # the index still holds the visible version
+                self.cli('sync')
+            for harness in ('claude', 'codex'):
+                for lock in ('held', 'brief', None):
+                    with self.subTest(case=case, harness=harness, lock=lock):
+                        marker.unlink(missing_ok=True)
+                        text = start(harness, f'{case}-{harness}-{lock}', lock)
+                        self.assertIn('Beyin bridge active', text)
+                        self.assertEqual(text.count('Kurallar.md'), int(case == 'visible' and lock != 'held'))
+                        self.assertNotIn('Fener mor', text)
+                        self.assertNotIn('SQLITE', text)
+                        self.assertEqual(marker.exists(), lock == 'held')
+                        if marker.exists():
+                            event = json.loads(marker.read_text(encoding='utf-8'))
+                            self.assertEqual(set(event), {'at', 'error'})
+                            self.assertIsInstance(event['at'], float)
+                            self.assertEqual(event['error'], 'SQLITE_BUSY')
+        self.assertEqual(writer.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
 
     def receipt_in(self, folder, session_text, summary):
         session = session_text.split('Receipt session=')[1][:24]
