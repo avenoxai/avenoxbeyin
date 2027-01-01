@@ -178,6 +178,22 @@ class Setup(unittest.TestCase):
                 file.unlink(missing_ok=True) if name == "DUR" else file.write_text('{"hard":[],"aliases":[]}')
         check()
 
+    def test_check_rejects_identity_files_the_research_reader_cannot_use(self):
+        cfg = dict(self.ready(), weekly_jev=False, research_jev=False)
+        path = Path(cfg["trial"])/"remote-identities.json"
+        body = '{"hard":[],"aliases":["Kurgu"]}'
+        for label, raw in (("encoding", body.encode("utf-16")),
+                           ("unknown", b'{"hard":[],"aliases":[],"extra":"Kurgu"}'),
+                           ("oversize", body.encode().ljust(16385))):
+            with self.subTest(case=label):
+                path.write_bytes(raw)
+                with self.assertRaises(kur.DosyaHatasi) as raised:
+                    kur.check(self.vault, cfg)
+                self.assertIn(str(path), str(raised.exception))
+                self.assertNotIn("Kurgu", str(raised.exception))
+        path.write_bytes(body.encode("utf-8-sig").ljust(16384))
+        kur.check(self.vault, cfg)
+
     def test_the_project_is_looked_up_where_claude_keeps_it(self):
         cfg = dict(self.ready(), weekly_jev=False, research_jev=False)
         moved = self.base/"is/projects/tek"

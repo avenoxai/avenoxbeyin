@@ -22,10 +22,10 @@ class DosyaHatasi(ValueError):
     """Bozuk dosyanın yolu, nedeni ve sonraki adım; içeriği yazılmaz."""
 
 
-def oku(path, adim):
+def oku(path, adim, *, encoding=None):
     """Bir JSON nesnesi; okunamıyorsa dosyayı ve nedenini söyleyen DosyaHatasi."""
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(path.read_text(encoding=encoding) if encoding else path.read_bytes())
         if not isinstance(data, dict):
             raise TypeError
         return data
@@ -155,9 +155,12 @@ def check(vault, cfg, *, encode=False):
         identity = Path(cfg["trial"])/"remote-identities.json"
         if identity.resolve() != identity or not identity.is_file():
             raise DosyaHatasi(f"{identity} yok ya da bağlantısız, düz bir dosya değil. {KIMLIK_ADIMI}")
-        names = oku(identity, KIMLIK_ADIMI)
-        if not all(isinstance(names.get(k), list) for k in ("hard","aliases")):
-            raise DosyaHatasi(f"{identity} içindeki 'hard' ve 'aliases' alanları liste olmalı. {KIMLIK_ADIMI}")
+        # Match the file accepted by research/corpus.py before starting the trial.
+        if identity.stat().st_size > 16384:
+            raise DosyaHatasi(f"{identity} en çok 16 KB olabilir. {KIMLIK_ADIMI}")
+        names = oku(identity, KIMLIK_ADIMI, encoding="utf-8-sig")
+        if names.keys() != {"hard", "aliases"} or not all(isinstance(v, list) for v in names.values()):
+            raise DosyaHatasi(f"{identity} yalnız 'hard' ve 'aliases' listelerini içermeli. {KIMLIK_ADIMI}")
     if cfg["weekly_jev"] or cfg["research_jev"]:
         out = subprocess.check_output([sys.executable,"-B",str(vault/"beyin.py"),"jev","status"],cwd=vault)
         try:
