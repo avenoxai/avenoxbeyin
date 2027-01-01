@@ -1273,6 +1273,12 @@ class SyncEngine:
             return text, 0
         return self._refuse_or(text, *redact_secrets(text, self.state, preserve_status=True, late=late))
 
+    def _repeats_secret(self, original, replacement):
+        """Mask new secrets, but never silently erase one the author kept in a full-body edit."""
+        def hidden(text):
+            return Counter(text.split()) - Counter(self._protect(text)[0].split())
+        return bool(hidden(replacement) & hidden(original))
+
     def _protect_metadata(self, metadata):
         if not self._screens() or not metadata:
             return metadata, 0
@@ -2460,8 +2466,21 @@ class SyncEngine:
                 message += f'; the file still says {written} because it was edited by hand'
         return message + '. Reread the task, then use the current revision as expected_revision'
 
+    def _task_update_body(self, text, sample):
+        """The replacement as stored, also used to recognize an interrupted queue replay."""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('text must be a nonempty string')
+        if re.match(r'[\ufeff\s]*---', text):
+            raise ValueError('text must be body only; put frontmatter fields in changes')
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+        text, count = self._protect(text)
+        newline = '\r\n' if '\r\n' in sample else '\n'
+        if not text.endswith('\n'):
+            text += '\n'
+        return text.replace('\n', newline), count
+
     def update_task(self, id, expected_revision, changes):
-        allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
+        allowed = {'text', 'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise self._unsupported_fields('unsupported task metadata changes',
                                            set(changes) - allowed if isinstance(changes, dict) else ())
@@ -2477,6 +2496,8 @@ class SyncEngine:
         _check_task_dates(changes)
         _check_task_text_fields({key: value for key, value in changes.items()
                                  if key != 'next_action' or value is not None})
+        requested = changes
+        changes = {key: value for key, value in changes.items() if key != 'text'}
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -2537,10 +2558,19 @@ class SyncEngine:
                 if issue:
                     raise ValueError(issue)
                 self._canonical_refs(metadata)
-            self.store._validate(dict(metadata, id=id, source=record['source'], text=body))
+            new_body = body
+            if 'text' in requested:
+                new_body, count = self._task_update_body(requested['text'], body if '\n' in body else text)
+                if count and self._repeats_secret(body, requested['text']):
+                    raise ValueError('secret_filter rejected task-update text; remove secrets before retrying')
+                redacted += count
+            self.store._validate(dict(metadata, id=id, source=record['source'], text=new_body))
             if 'visibility' in changes and normalize_privacy_metadata(metadata)[0].get('visibility') != changes['visibility']:
                 raise ValueError('cannot change visibility while another privacy field or tag keeps this task private; edit the frontmatter directly')
-            intended = rewrite_header(text, body, metadata) + body
+            header = rewrite_header(text, body, metadata)
+            if 'text' in requested and not header.endswith('\n'):  # an empty task may end at the closing ---
+                header += '\r\n' if '\r\n' in new_body else '\n'
+            intended = header + new_body
             self._intent(record['source'], record['source_sha256'], intended, 'task')
         result = self.sync()
         if self._write_blockers(result, record['source'], (id,)):

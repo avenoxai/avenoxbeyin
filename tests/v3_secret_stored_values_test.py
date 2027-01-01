@@ -275,6 +275,23 @@ class SecretWriteTest(SecretCase):
         self.assertIn('https://x.example/', content)
         self.assertIn('Parola: gerekli', content)
 
+    def test_task_update_masks_body_and_metadata_together(self):
+        self.filter_on()
+        self.task('body-task')
+        result = self.engine.update_task('body-task', 1, {'text': 'Body ' + self.token, 'title': self.token})
+        self.assertEqual(result['text'], 'Body [REDACTED]\n')
+        self.assertEqual(result['secrets_redacted'], 2)
+        self.assertNotIn(self.token, self.content(result['source']))
+
+    def test_task_update_does_not_mask_a_secret_already_in_the_body(self):
+        source = 'tasks/old.md'
+        self.engine.task_create(source, 'Body ' + self.token, {'id': 'old', 'status': 'active', 'owner': 'me'})
+        before = self.content(source)
+        self.filter_on()
+        with self.assertRaisesRegex(ValueError, 'secret_filter rejected'):
+            self.engine.update_task('old', 1, {'text': 'Body ' + self.token + '\nNew line'})
+        self.assertEqual(self.content(source), before)
+
     def test_completion_criterion_is_masked_like_other_free_text(self):
         self.filter_on()
         created = self.task('strict-task', completion_contract='strict',

@@ -955,6 +955,17 @@ class CrashTest(Base):
         self.assertEqual(self.copies() + self.copies('tasks'), [])
         self.assertEqual(self.replay()['replayed'], 0)
 
+    def test_task_body_retry_compares_the_written_line_endings(self):
+        source = 'tasks/body.md'
+        self.sync.task_create(source, 'Before', {'id': 'body-task', **TASK})
+        payload = {'id': 'body-task', 'expected_revision': 1, 'changes': {'text': 'After\r\nLine'}}
+        self.enqueue('task_update', source, payload)
+        self.crash_before_ack()
+        self.replay(applied=1)
+        self.assertTrue(self.items()[0]['reconciled'])
+        meta, body = parse((self.vault / source).read_bytes().decode())
+        self.assertEqual((meta['revision'], body), (2, 'After\nLine\n'))
+
     def test_crash_inside_task_write_before_sync_is_recovered_and_reconciled(self):
         path = self.task()
         # The source and the engine's write journal are on disk; the projection is not.

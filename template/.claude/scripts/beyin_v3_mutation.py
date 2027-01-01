@@ -545,8 +545,7 @@ def _refuse_kept_secret(engine, raw, content, payload):
     metadata, _ = parse(content)
     protected, count = engine._protect_metadata(metadata)
     kept = metadata.keys() - (payload.get('metadata') or {}).keys()
-    hidden = lambda text: Counter(text.split()) - Counter(engine._protect(text)[0].split())
-    if count and any(protected[field] != metadata[field] for field in kept) or hidden(payload['text']) & hidden(raw):
+    if count and any(protected[field] != metadata[field] for field in kept) or engine._repeats_secret(raw, payload['text']):
         raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
 
 
@@ -576,7 +575,12 @@ def _task_reflects(engine, payload):
     if not row:
         return False
     record = json.loads(row[0])
-    changes = _stored_task_fields(engine, payload.get('changes'))
+    fields = dict(payload['changes'])
+    if 'text' in fields:
+        body, _ = engine._task_update_body(fields.pop('text'), record['text'])
+        if body != record['text']:
+            return False
+    changes = _stored_task_fields(engine, fields)
     return (changes is not None and record.get('kind') == 'task' and type(record.get('revision')) is int and
             record['revision'] > payload['expected_revision'] and
             all(record.get(key) == value for key, value in changes.items()))
