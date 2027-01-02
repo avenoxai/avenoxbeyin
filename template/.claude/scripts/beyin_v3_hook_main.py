@@ -471,10 +471,11 @@ def _retrieval_query(harness, payload):
 _QUOTED = _pattern(r""""[^"]*"|“[^“”]*”|‘[^‘’]*’|«[^«»]*»|`[^`]*`|(?<!\w)'[^']*'(?!\w)""")
 # "Notlarımı kullanma" as a request of its own. "Notlarımı kullanma, yedekleme ve arama" and "Toplantı notlarımı" are topics.
 _NO_NOTES = _pattern(
-    r"(?:^[ \t]*[-*•]?|[.!?;,(]|\blutfen)[ \t]*"
-    r"(?:(?:hic|sakin|gecmis|kisisel|bu (?:kez|sefer|mesajda|yanitta)|\w+ (?:veya|ve|ya da))[ \t,]+){0,3}"
+    r"(?:^(?:[ \t]*[-*•]+)?|[.!?;,(–—]|[ \t]-|\b(?:lutfen|ama|fakat|ancak))[ \t]*"
+    r"(?:(?:hic|sakin|gecmis|kisisel|simdi(?:lik)?|bu (?:kez|defa|sefer(?:lik)?|(?:mesaj|soru|cevap|yanit)[dt]a|mesaj icin)"
+    r"|(?:\w+ )?\w+rken|\w+ (?:veya|ve|ya da))[ \t,]+){0,3}"
     r"(?:not|kayit)larim(?:i kullan|a bak|dan (?:bilgi al|yararlan|faydalan))ma"
-    r"(?: lutfen)?[ \t\r]*(?:$|[.!;)](?!\w)|,(?! \w+m[ae]\b))", re.M)
+    r"(?: lutfen)?(?:[^\w\n?]*$|[ \t]*(?:[.!;)](?!\w)|,(?! \w+m[ae]\b)))", re.M)
 
 
 def _unless_declined(query):
