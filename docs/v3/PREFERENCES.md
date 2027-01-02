@@ -107,7 +107,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 
 - `top` (varsayılan) bütçenin büyük payını ilk kayda verir. `balanced` kayıtlar arasında eşit paylaştırır; doğru not sık sık 2-5. sıradaysa işe yarar. İlk kaydın puanı ikincinin en az bir buçuk katıysa ya da kırpılan kayda 1.000 karakterden az düşecekse yine `top` gibi davranır.
 - Ayar yalnız `context` komutunu etkiler, kanca bağlamını değiştirmez. Komuttaki `--share` ayardan önce gelir; `--jev` ve `--list` ile birlikte verilemez.
-- `--list` her aday için kaynak, başlık, puan, varsa notun tarihi (`updated_at`) ve en çok 150 karakterlik parça verir. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
+- `--list` her aday için kaynak, başlık, puan, varsa notun tarihi (`updated_at`) ve bir parça verir: ilk üç adayda en çok 400, ötekilerde 100 karakter. Varsayılan 20 adaydır, sığmayanların sayısı `omitted_count` alanındadır. Gizlilik ve kapsam kuralları normal aramayla aynıdır. Seçtiğin notu `note-read` ile aç.
 
 <a id="tur-başı-bağlam-pasaj-düzeyinde-strict-arama"></a>
 ## Mesaj yazınca ne zaman not gelir?
