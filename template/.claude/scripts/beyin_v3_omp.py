@@ -119,6 +119,7 @@ function send(state, event, payload) {
 //   session_start          -> SessionStart (context pinned per session, injected on first prompt)
 //   session_switch (new)   -> SessionStart (context pinned for the newly started session)
 //   session_clear          -> SessionStart (/clear keeps the session ID, its context is gone)
+//   session_compact        -> SessionStart (the summary replaced the opening)
 //   before_agent_start     -> UserPromptSubmit (first prompt carries the SessionStart context)
 //   tool_result (writes)   -> PostToolUse
 //   session_stop           -> Stop
@@ -150,6 +151,7 @@ export default function (pi) {
   })
 
   pi.on("session_clear", (_event, ctx) => startSession(ctx, "clear"))
+  pi.on("session_compact", (_event, ctx) => startSession(ctx, "compact"))
 
   pi.on("session_switch", async (event, ctx) => {
     if (event?.reason === "new") await startSession(ctx)

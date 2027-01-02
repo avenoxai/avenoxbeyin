@@ -468,8 +468,17 @@ class PiHarnessTest(unittest.TestCase):
                  dict(event='context', payload=dict(messages=[])),
                  dict(event='session_compact'),
                  dict(event='context', payload=dict(messages=[])),
-                 dict(event='context', payload=dict(messages=[]))]
+                 dict(event='context', payload=dict(messages=[])),
+                 dict(event='session_compact'),
+                 dict(event='before_agent_start', payload=dict(messageType='user', prompt='continue')),
+                 dict(event='context', payload=dict(messages=[])),
+                 dict(event='before_agent_start', payload=dict(messageType='user', prompt='continue'))]
         result = self.drive(steps)['outputs']
+        for opening in (result[1], result[9]):
+            self.assertEqual(opening['message']['content'].count('Use AGENTS.md companion protocol.'), 1)
+        self.assertEqual(result[9]['message']['content'].count('Session goal:'), 1)
+        self.assertIsNone(result[10], 'The opening already brought the goal')
+        self.assertNotIn('companion protocol', (result[11] or {}).get('message', {}).get('content', ''))
         self.assertIn('Session goal: A notunu düzelt', result[1]['message']['content'])
         self.assertNotIn('Session goal:', (result[2] or {}).get('message', {}).get('content', ''))
         self.assertIsNone(result[4])
@@ -478,7 +487,7 @@ class PiHarnessTest(unittest.TestCase):
         self.assertTrue(message['content'].startswith('Session goal: A notunu düzelt [REDACTED]'))
         self.assertLessEqual(len(message['content'].removeprefix('Session goal: ').strip()), 240)
         self.assertNotIn(secret, message['content'])
-        self.assertEqual([row['event'] for row in self.queued()].count('SessionStart'), 1)
+        self.assertEqual([row['event'] for row in self.queued()].count('SessionStart'), 3)
 
     @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
     def test_generated_extension_maps_lifecycle_and_reminder_continuation(self):

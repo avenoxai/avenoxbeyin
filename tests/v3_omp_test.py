@@ -255,7 +255,7 @@ class OMPHarnessTest(unittest.TestCase):
     @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
     def test_omp_hook_maps_lifecycle_to_adapter_events(self):
         result = self.drive()
-        self.assertEqual(result['keys'], ['before_agent_start', 'session_before_compact', 'session_clear', 'session_shutdown',
+        self.assertEqual(result['keys'], ['before_agent_start', 'session_before_compact', 'session_clear', 'session_compact', 'session_shutdown',
                                           'session_start', 'session_stop', 'session_switch', 'tool_result'])
         self.assertIn('Receipt session=', result['first'], 'First prompt injects the pinned SessionStart context')
         self.assertIn('OMP köprüsü kuruldu', result['first'])
@@ -273,7 +273,7 @@ class OMPHarnessTest(unittest.TestCase):
             self.assertNotIn('prompt', event, 'Hook metadata must never persist transcript text')
 
     @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
-    def test_clear_restores_the_opening_and_the_recall_once_in_the_same_session(self):
+    def test_clear_and_compaction_restore_the_opening_and_the_recall_once_in_the_same_session(self):
         (self.state / 'context-dedupe.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
         self.driver.write_text("""
 import { pathToFileURL } from "node:url"
@@ -288,13 +288,18 @@ const ask = async () => (await handlers.before_agent_start({
 await handlers.session_start({ type: "session_start" }, ctx)
 const first = await ask()
 await handlers.session_clear?.({ type: "session_clear" }, ctx)
-console.log(JSON.stringify([first, await ask(), await ask()]))
+const cleared = [await ask(), await ask()]
+await handlers.session_before_compact({ type: "session_before_compact" }, ctx)
+await handlers.session_compact?.({ type: "session_compact" }, ctx)
+console.log(JSON.stringify([first, ...cleared, await ask(), await ask()]))
 """, encoding='utf-8')
-        first, cleared, repeat = self.drive()
+        first, cleared, repeat, compacted, last = self.drive()
         for marker in ('OMP köprüsü kuruldu', 'notes/klima.md'):
             self.assertIn(marker, first)
             self.assertEqual(cleared.count(marker), 1, marker)
             self.assertNotIn(marker, repeat)
+            self.assertEqual(compacted.count(marker), 1, marker)
+            self.assertNotIn(marker, last)
 
     @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
     def test_omp_hook_matches_vault_through_path_alias(self):
