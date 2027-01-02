@@ -32,7 +32,7 @@ _find_siblings()
 
 from beyin_v3 import (MAX_RECORD_DEPTH, _check_record_depth,  # the bound MemoryStore._validate applies
                       _has_change_time, _stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _privacy_tag_match, _trust_denied, _unread_privacy_wish, _json, effective_visibility,
-                      _near_visibility, _status_word, _untrusted, unread_due_date, PRIVACY_TAG_KEYS,
+                      _near_visibility, _status_word, _untrusted, CLOSED_TASK_STATUSES, OPEN_TASK_STATUSES, unread_due_date, PRIVACY_TAG_KEYS,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejection_kind, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -2499,6 +2499,11 @@ class SyncEngine:
                 raise RevisionConflict('source changed; sync and reread: the file was edited after the last sync')
             text = raw.decode('utf-8')
             metadata, body = parse(text)
+            if ('status' in changes and 'status' not in metadata and re.fullmatch(r'\W*\w+\W*', str(metadata.get('durum')))
+                    and _status_word(metadata) in OPEN_TASK_STATUSES | CLOSED_TASK_STATUSES | {*TASK_STATUSES}):
+                # `status` wins over `durum`: beside it, the next status written there by hand would count for nothing.
+                text = re.sub(r'(?m)^durum:', 'status:', text[:len(text) - len(body)], count=1) + body
+                metadata['status'] = metadata.pop('durum')
             revision = metadata.get('revision', 1)
             if metadata.get('id', record['id']) != id or type(revision) is not int or revision > expected_revision:
                 raise RevisionConflict('source revision conflict')
