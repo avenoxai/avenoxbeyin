@@ -77,7 +77,7 @@ klasörüne koy ve orayı `--out` ver. Yeni kimlikle manifest'e ekle, aslıyla y
 
 Kullanıcı seçince `python3 uret.py teslim tur1 v03 v07` ile `teslim/<id>.jpg` hazırla.
 Asıl korunur. Varsayılan 1280x720, opak, 2 MB altıdır. `--boyut 1080x1080` gibi başka ölçü
-ayrı dosya olur (`teslim/<id>-1080x1080.jpg`). Oran tutmazsa durur, merkezden
+ayrı klasöre gider (`teslim/1080x1080/<id>.jpg`). Oran tutmazsa durur, merkezden
 kırpma için `--kirp` kullan. ffmpeg teslim ve 1280 genişlikteki `onizleme/<id>.jpg` için
 alfayı koyu zemine düzleştirir. sips bunu yapamaz ve durur. Son JPG'de gri leke ara.
 
