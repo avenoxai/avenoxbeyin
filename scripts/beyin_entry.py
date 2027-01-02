@@ -774,7 +774,7 @@ def main(argv=None):
                                   found_command is None and any(arg in ('-h', '--help') for arg in argv))
     everything = helping and any(arg in _ALL_FLAGS for arg in argv)
     removing = found_command in _REMOVE_WORDS
-    prose = human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web')
+    prose = human or guide or helping or removing or command in ('bagla', 'ayir', 'durum', 'kapi', 'web', 'yedek')
     # Use UTF-8 for pipes on Windows and preserve the terminal's own encoding. What goes to stderr is always text.
     for stream in (sys.stderr, sys.stdout) if prose else (sys.stderr,):
         if hasattr(stream, 'reconfigure'):
