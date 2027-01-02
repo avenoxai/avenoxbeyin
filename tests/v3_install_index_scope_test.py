@@ -58,6 +58,17 @@ class SensitiveFoldersTest(unittest.TestCase):
                          {'dirs': [{'dir': 'Wallet', 'notes': 2}, {'dir': '🔐 400-Vault', 'notes': 0}]})
         self.assertNotIn('sensitive_review', beyin_v3_index.doctor(state, None, sources))
 
+    def test_doctor_does_not_call_a_folder_of_private_notes_open(self):
+        private = {'visibility': 'private'}
+        for notes, dirs in (({'a': private, 'b': {'tags': ['gizli']}}, []),
+                            ({'a': private, 'b': {'status': 'archived'}, 'c': {}}, [{'dir': 'Wallet', 'notes': 1}])):
+            records = [dict(meta, source=f'Wallet/{name}.md') for name, meta in notes.items()]
+            report = beyin_v3_index.doctor(self.base, self.vault, [r['source'] for r in records], records=records)
+            self.assertEqual(report['sensitive_review']['dirs'], dirs + [{'dir': '🔐 400-Vault', 'notes': 0}])
+        (self.vault / '🔐 400-Vault').rmdir()
+        records = [dict(private, source='Wallet/a.md')]
+        self.assertNotIn('sensitive_review', beyin_v3_index.doctor(self.base, self.vault, ['Wallet/a.md'], records=records))
+
 HOSTILE_NAMES = ('Tax $(touch pwned)', 'Wallet `id`', 'My "Finance" $HOME', "Taha's Vault", '-Wallet',
                  'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *', 'Finance\u2028Eski')
 _SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
