@@ -167,7 +167,9 @@ APP_JS = r"""
       options.headers['X-Beyin-CSRF'] = CSRF;
       options.body = JSON.stringify(body);
     }
-    const response = await fetch('.' + path, options);
+    const response = await fetch('.' + path, options).catch(() => {  // the browser's own words: Failed to fetch
+      throw new Error('Sunucuya ulaşılamadı, kapanmış olabilir. Yeniden açmak için: beyin.py web ac');
+    });
     let data = null;
     try { data = await response.json(); } catch (error) { data = null; }
     if (response.status === 401) {  // the login page would discard a task that is not saved yet

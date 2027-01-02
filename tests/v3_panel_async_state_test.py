@@ -57,7 +57,7 @@ const localStorage = {
 const pending = [];
 function fetch(url) {
   if (url === 'api/durum') return Promise.resolve({ok: true, json: async () => ({kasa: 'demo'})});
-  return new Promise(resolve => pending.push({url, resolve}));
+  return new Promise((resolve, reject) => pending.push({url, resolve, reject}));
 }
 function take(prefix) {
   const req = pending.shift();
@@ -131,6 +131,10 @@ async function main() {
   await respond(take('api/jev?'), data.jev);
   const calls = cagri => ({...data.jev, cagri});
   await race(jev, refresh(jev, 'api/jev?'), refresh(jev, 'api/jev?'), calls, 42, 99);
+
+  refresh(jev, 'api/jev?').reject(new TypeError('Failed to fetch'));  // the server closed itself after 30 idle minutes
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(jev.all().some(n => /kapanmış olabilir.*panel\.py ac/.test(n.textContent)), 'The way to reopen it is missing');
 }
 
 main().catch(err => {
