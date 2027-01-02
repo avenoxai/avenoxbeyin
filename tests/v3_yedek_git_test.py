@@ -141,6 +141,14 @@ class CiphertextTransport(unittest.TestCase):
             self.push()
         self.assertIn(first.encode(), self.git('ls-remote', self.remote))
 
+    def test_disk_that_does_not_record_an_owner_holds_a_backup(self):
+        run = subprocess.run
+        # Git's own switch for a repository that somebody else owns, as on a FAT or exFAT disk.
+        foreign = lambda *args, env, **kwargs: run(*args, env={**env, 'GIT_TEST_ASSUME_DIFFERENT_OWNER': '1'}, **kwargs)
+        with patch.object(transport.subprocess, 'run', side_effect=foreign):
+            revision = self.push()
+            self.assertEqual(transport.fetch(self.root / 'latest', self.remote), revision)
+
     def test_fetch_rejects_non_files_untrusted_names_and_partial_ids_before_extraction(self):
         dest = self.root / 'restored'
         with self.assertRaises(ValueError):
