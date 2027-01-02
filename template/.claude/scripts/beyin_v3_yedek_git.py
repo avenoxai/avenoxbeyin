@@ -62,13 +62,15 @@ def _git(repo, *args, data=b'', cwd=None):
                GIT_ALLOW_PROTOCOL='https:ssh:file', GIT_NO_REPLACE_OBJECTS='1',
                GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
                NoDefaultCurrentDirectoryInExePath='1')
+    # An interrupted transfer starts over, so the largest backup needs its time on a 1 Mbit/s line too.
+    wait = MAX_TOTAL // 100_000 if args[0] in ('push', 'fetch') else 600
     command = [executable, '--git-dir=' + str(repo), '-c', 'core.hooksPath=' + os.devnull,
                '-c', 'core.fsmonitor=false', '-c', 'credential.helper=!gh auth git-credential',
                '-c', 'user.name=Beyin', '-c', 'user.email=backup@example.invalid',
                '-c', 'fetch.fsckObjects=true', '-c', 'http.followRedirects=false', *args]
     try:
         return subprocess.run(command, cwd=cwd or repo, input=data, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=env, timeout=600, check=True).stdout
+                              stderr=subprocess.DEVNULL, env=env, timeout=wait, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         raise ValueError(FAILED) from None
 
