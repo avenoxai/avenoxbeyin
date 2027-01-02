@@ -68,3 +68,11 @@ Linux Python 3.12.16, Git 2.56.1; ayrı geçici HOME, sentetik veri.
 - #4310: Model hiç çağrılmadığında dönemin deneme hakkını koruması iyi bir tespit. İki yerel okuma hatası ve sonraki taklit çağrıyı doğruladım, teşekkürler.
 - #4315: Kurulumda daha erken ve anlaşılır hata vermek çok yararlı. Kimlik dosyasının iki okuyucusunun bütün kabul koşullarını ayrı güvenlik incelemesinde karşılaştıralım, katkın için teşekkürler.
 - #4308: Aynı raporun başka saat diliminde farklı sonuç vermesi sorunlu. Beceriye yeterli kanıt ve kapanış kararını etkilediği için eski kayıtlarla birlikte daha kapsamlı doğrulama yapmak istiyorum, emeğine teşekkürler.
+
+## 2 Ocak 2027, 02:00 UTC turu
+
+- #4330 BIRAK | `cdfff0e39761f8ee0f00cc3e9aa076c0a071da5b` | taşınan betikler nedeniyle kullanıcıların çalışması kesiliyor; ancak koruyucu kancaların denetim yapılmadan devam etmesi güvenlik sınırını değiştiriyor. Bu karar ayrı güvenlik incelemesi ve istemci davranışının bağımsız doğrulanmasını gerektiriyor. Yalnız dosya listesi ve PR açıklaması incelendi; yeni test veya kod değişikliği yok.
+
+### Katkıcıya önerilen yanıt (gönderilmedi)
+
+- #4330: Taşınan eklerin kullanıcıyı sürekli durdurduğunu bildirmen ve Windows deneyini belgelemene teşekkürler. Koruyucu kancaların davranışını değiştirdiği için bu düzeltmeyi ayrı güvenlik incelemesine bırakıyorum.
