@@ -6,8 +6,8 @@ denemelere rağmen çözülememiş arızayı geçirir. Nedenin doğruluğunu sı
 
 ## Kurmadan önce
 
-- **Yanıttaki notlar da modele gidebilir.** Kanca son 6.000 karakterde arıza sözcüğü bulursa
-  bu bölümü ve `istem.txt` dosyasını `claude -p --model opus` ile hesabınızdan gönderir.
+- **Yanıttaki notlar da modele gidebilir.** Kanca son 6.000 karakterde arıza sözcüğü ya da
+  “yeniden denedim” gibi bir söz bulursa bu bölümü ve `istem.txt` dosyasını `claude -p --model opus` ile hesabınızdan gönderir.
   Yargıç araç kullanmaz, ayarlarınızı ve kancalarınızı yüklemez, oturumunu kaydetmez.
 - **Her çağrı kotanızdan veya API hesabınızdan düşer.** Tur yanıtı bekler. “Hata yok” ve “0 failed”
   da çağrı yapabilir. Günlük sınır yoktur. Sözcük yoksa denetim de yoktur.
