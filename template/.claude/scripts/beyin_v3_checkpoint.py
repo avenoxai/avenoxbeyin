@@ -634,9 +634,14 @@ def _saved_and_lost(name, item):
 
 
 def _cited_sources(request):
-    """The vault paths the request names: the receipt's refs and the source of each learning."""
-    refs = (request.get("receipt") or {}).get("refs")
-    named = [*(refs if isinstance(refs, list) else ()), *(item.get("source") for item in request.get("learn") or ())]
+    """What the request names: the receipt's refs, the source of each learning and the notes its open text links."""
+    refs, card = (request.get("receipt") or {}).get("refs"), request.get("card") or {}
+    links = lambda *texts: re.findall(r"\[\[[^\[\]\r\n]+\]\]", "\n".join(text for text in texts if isinstance(text, str)))
+    named = [*(refs if isinstance(refs, list) else ()), *(item.get("source") for item in request.get("learn") or ()),
+             *links(card.get("label"), card.get("title"), card.get("body"), request.get("chat_trace"))]
+    for item in request.get("threads") or ():  # a link that the edited text held already is no news
+        held = links(item.get("old"))
+        named += [link for link in links(item.get("heading"), item.get("next_step"), item.get("new")) if link not in held]
     return list(dict.fromkeys(ref.strip() for ref in named if isinstance(ref, str) and ref.strip()))
 
 
