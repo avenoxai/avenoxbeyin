@@ -1355,11 +1355,12 @@ def doctor_report(result, installed_version=None, brief=False):
          'yerel state klasöründe hook-queue/*.invalid olarak korunuyor.')
     homepages = _part(result, 'workspace_homepages')
     lines += homepage_lines(homepages)
+    views = result.get('receipt_view_conflicts')  # they degrade the sync too, and their own line says what helps
     # Another sync settles no value on a page; it can when the refresh itself failed (a row without a page).
-    told = homepages and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in _rows(homepages, key))
+    told = (homepages or views) and all(row.get('homepage') or row.get('private') for key in ('conflicts', 'warnings') for row in _rows(homepages, key))
     sync_status, left_out = doctor_sync_status(result), unreadable_notes_lines(result)
     # The sync line and the unreadable-notes block report one fault, whichever sync recorded it.
-    sync_fault = bool(left_out) or sync_status in ('conflict', 'degraded', 'error')
+    sync_fault = bool(left_out or sync_status in ('conflict', 'error') or sync_status == 'degraded' and (homepages or not views))
     count += sync_fault
     if sync_status == 'conflict':
         show('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: {beyin} sync')
@@ -1388,7 +1389,7 @@ def doctor_report(result, installed_version=None, brief=False):
     timing = hook_times_lines(result.get('claude_hook_times'))
     aside(timing[:1])
     faults(timing[1:])  # the advice when they are slow
-    live = {'sync_conflict': sync_fault, 'sync_degraded': sync_fault}  # what a scheduled check can have found, as it is now
+    live = {'sync_conflict': sync_fault, 'sync_degraded': sync_fault or views}  # what a scheduled check can have found, as it is now
     for key, title, counted, advice in (
             ('task_completion', 'Görev tamamlama', 'strict_issue_count',
              'görevde tamamlanma kaydı eksik; ilgili görev notlarını kontrol edin.'),

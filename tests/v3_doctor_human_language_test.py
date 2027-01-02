@@ -21,12 +21,19 @@ FORBIDDEN_JARGON = ('dead-weight', 'olu agirlik', 'not_git_repository', 'skipped
     'git_timeout', 'not_worktree', 'makbuz', 'Makbuz', 'Jev: kapali', 'Henuz ', 'Hafiza hijyeni', 'Son bilgi damitmasi',)
 QUEUE_ON = {'enabled': True, 'valid': True, 'identity': True, 'queue_exists': True, 'pending_count': 0,
             'conflict_count': 0, 'applied_count': 0, 'failed_count': 0, 'dismissed_count': 0, 'status': 'ok'}
+DEGRADED_VIEW = dict(status='needs_attention', sync_status='degraded', sync_warnings={'count': 0, 'warnings': []},
+                     receipt_view_conflicts=[{'source': 'daily/v3/2026-11-01.md'}])
 ATTENTION_GRID = (('hook error', {'hook-error.json': {'error': 'OSError'}}, 1),
     ('sync conflict', {'hook-health.json': {'sync': {'status': 'conflict'}}}, 1),
     ('pending events', {'status': 'pending', 'pending_events': 2}, 1),
     ('skill conflict', {'skill_conflicts': ['beyin']}, 1),
     ('instruction conflict', {'instruction_conflicts': [{'file': 'AGENTS.md', 'snippet': 'derle'}]}, 1),
     ('receipt view conflict', {'receipt_view_conflicts': [{'source': 'daily/v3/2026-11-01.md'}]}, 1),
+    ('receipt view conflict that degraded the sync', DEGRADED_VIEW, 1),
+    ('the same, found by a scheduled check', dict(DEGRADED_VIEW, scheduled_check=dict(
+        status='needs_attention', age_hours=3, issues={'sync_degraded': 1})), 1),
+    ('receipt view conflict beside an unreadable note', dict(DEGRADED_VIEW, sync_warnings={'count': 1, 'warnings': [
+        dict(source='a.md', reason='unterminated frontmatter')]}), 2),
     ('recovery required', {'updates': {'status': 'recovery_required'}}, 1),
     ('receipt line endings', {'receipt_line_endings': {'status': 'warning'}}, 1),
     ('scope unavailable', {'index_exclusions': {'status': 'unavailable', 'error': 'OSError'}}, 1),

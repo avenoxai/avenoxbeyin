@@ -271,6 +271,8 @@ class DailyLayoutTest(unittest.TestCase):
             self.assertIn(self.daily(old).relative_to(self.vault).as_posix(),
                           [w['source'] for w in cli_conflict['receipt_view_conflicts']])
             self.assertIn('beyin.py sync --recover-views', entry.human_result(cli_conflict, 'doctor'))
+            # Another plain sync does not settle it.
+            self.assertNotIn('Kaynak eşitlemesinde sorun var', entry.human_result(cli_conflict, 'doctor'))
             from beyin_v3_hook import drain_queue
             self.assertEqual(drain_queue(self.vault, self.engine.state)['failed'], 0)
             doctor = self.cli('doctor')
