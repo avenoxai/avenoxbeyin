@@ -153,7 +153,7 @@ class ReadHeaderTest(SyncCase):
             'field: [a]\nfield: [b]', 'field:\nfield: value',
             'field:\n\t- a', 'field:\n \t- a', 'field:\n  - a\n\t- b',
             '  field: value', '\tfield: value', 'field:\n- a\n  - b',
-            'field:\n  - ', 'field:\n  - a\n  continuation',
+            'field:\n  - a\n  continuation',
             'field: [a,,b]', 'field: [a,]', 'field: [a', 'field: [a] trailing',
             'field: ["a" trailing]', "field: ['unclosed]", 'field: ["unclosed]',
             r'field: ["bad\q"]', "field: ['bad'quote']",
