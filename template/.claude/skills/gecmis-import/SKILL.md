@@ -75,7 +75,7 @@ bayrak ekleme.
 3. Dosya boyutu 50 MB üstündeyse betik son 12 takvim ayını otomatik sınır olarak uygular
    (`--preview` çıktısında bunu kendisi raporlar; önceden ölçmek istersen macOS/Linux'ta
    `python3`, Windows'ta `py -3` ile `os.path.getsize` kullan). Bunu önizlemede söyle.
-   Kullanıcının daha dar tarih sınırı varsa daha dar olan sınır geçerli olur.
+   Kullanıcının verdiği `--start` bu sınırın yerine geçer.
 4. Aşağıdaki betiği sistem geçici klasöründe geçici bir yola aynen yaz (macOS/Linux:
    `/tmp/import-gecmis.py`, Windows: `$env:TEMP\import-gecmis.py`; iş bitince geçici betiği
    silebilirsin). Betik ChatGPT, Claude ve Gemini biçimini kendisi tanır. Biçime göre parça
@@ -428,11 +428,9 @@ def select_conversations(conversations, size, start, end, rules):
         "hits": {word: 0 for word, _folded in rules},
     }
     automatic_start = None
-    if size > MAX_EXPORT_BYTES:
+    if size > MAX_EXPORT_BYTES and start is None:
         automatic_start = recent_cutoff(dt.datetime.now(dt.timezone.utc).date())
-    effective_start = start
-    if automatic_start and (effective_start is None or automatic_start > effective_start):
-        effective_start = automatic_start
+    effective_start = start or automatic_start
     selected = []
     for conversation in conversations:
         if not isinstance(conversation, dict):
@@ -693,4 +691,4 @@ if __name__ == "__main__":
     parça dosyalarını akşam derlemesinden önce silmelidir. Son adım olarak `beyin-doktor`
     çalıştırmayı öner.
 - 50 MB sınırı nedeniyle daha eski arşiv atlandıysa bunu açıkça söyle ve ayrı bir tarih aralığıyla
-  ikinci tur isteyip istemediğini sor.
+  (`--start` ve `--end`) ikinci tur isteyip istemediğini sor.
