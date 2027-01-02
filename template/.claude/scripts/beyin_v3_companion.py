@@ -822,13 +822,13 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _SECTION_MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'
 _ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START + '## ' + _SECTION_MARK +
                              r'(?:Aktif[^\n]*|(?:Active|Open|A[çc][ıi]k)(?:[ \t*][^\n]*)?)\s*$')
-_SECTION_END = r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\**\s*$'
+_SECTION_END = r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?[^\w\n]*$'
 # Only the whole heading counts: `Biten haftadan kalanlar` is open work.
 _FINISHED = r'(?:Tamamlan(?:an(?:lar)?|d[ıi]|m[ıi][şs])|Bit(?:en(?:ler)?|ti|mi[şs])|Done|Completed)' + _SECTION_END
 _FINISHED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK + _FINISHED)
 # `Kapanması gereken işler` and `Kapanacaklar` are open work.
 _CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'##[ \t]+' + _SECTION_MARK
-                           + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]|' + _FINISHED + ')')
+                           + r'(?:Closed|Kapan(?!ma\w|aca)|Kapal[ıi]|Kapat[ıi]lan|' + _FINISHED + ')')
 # Only explicit parked headings qualify. “Bekleyen işler” still lists active work.
 PARKED_THREADS = _pattern(
     r'(?im)' + _LINE_START + '## ' + _SECTION_MARK + r'(?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?' + _SECTION_END)

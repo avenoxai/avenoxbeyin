@@ -272,7 +272,7 @@ class SectionTest(CompanionCase):
 
     def test_closed_section_headings_match_the_opening(self):
         for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı',
-                      'Tamamlananlar', '✅ Biten konular', 'BİTTİ', 'Done', 'Completed topics'):
+                      'Tamamlananlar', '✅ Biten konular', 'BİTTİ', 'Done', 'Completed topics', 'Tamamlananlar ✅', 'Kapatılanlar'):
             for active in ('## Active Threads\n', ''):
                 with self.subTest(title=title, active=active):
                     text = f'{active}### Açık iş\n\n## {title}\n### Biten bir\n### Biten iki\n'
