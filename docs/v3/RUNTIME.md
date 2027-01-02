@@ -38,7 +38,7 @@ Alan ana sayfaları: [WORKSPACE-HOMEPAGES.md](WORKSPACE-HOMEPAGES.md).
 - Hassas ve arşiv klasörleri, kurulum klasörleri, `visibility: private` notlar, ön bilgisi okunamayan veya UTF-8 olmayan notlar ve `AGENTS.md`, `Setup.md` gibi hiç indekslenmeyen adlar taranmaz. Diskte duran böyle bir nota ya da hassas veya arşiv klasöründeki bir eke giden bağlantı `broken_links` yerine `withheld_targets_count` içinde sayılır. UTF-8 olmayan notları `sync` uyarısı ve doctor adıyla gösterir.
 - Kökteki `receipts/` klasörünün düz `.md` dosyalarına tam kasa yoluyla verilen bağlantı çözülür; gövde ve `#başlık` denetlenmez. Yalın ad veya olmayan receipt kırık sayılır.
 - Kısa ad birden çok görünür nota uyuyorsa `ambiguous_links` kaynağı, satırı, hedefi ve `candidate_count` değerini verir. Bu uyarı tek başına `status` değerini değiştirmez; aday yolları listelenmez.
-- `index.json` ile dışlanan notlar yetim ve bağlantısız bulgularına girmez. Bağlantı hedefi olmaya devam ederler ve kendi kırık bağlantıları görünür.
+- `index.json` ile dışlanan notlar, şablon klasörleri ve companion dosyaları yetim ve bağlantısız bulgularına girmez. Bağlantı hedefi olmaya devam ederler ve kendi kırık bağlantıları görünür. Şablon klasöründeki `[[{{date}}]]` ve `[[<% ... %>]]` kırık sayılmaz.
 - Toplam sayılar tamdır; listeler en çok 100 kayıt taşır, kalanı `truncated` sayar; tamamı için daha dar bir `--folder` ver. `folder_counts` kırpmadan önceki bulguları kaynak notun klasörüne göre sayar (`.` kasa kökü, en çok 100 klasör); kalanı `folder_counts_remaining` içindedir.
 
 ### moc

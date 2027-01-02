@@ -41,6 +41,7 @@ BLOCK_ID_PATTERN = re.compile(r"(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")
+TEMPLATE_DIR_NAMES = ("sablon", "sablonlar", "template", "templates")
 _LEADING_NON_LETTERS = re.compile(r"^[\W\d_]+")
 
 # A MOC lists a note only when every reader of the MOC may also read that note.
@@ -229,12 +230,14 @@ def extract_markdown_links(text):
     return _extract(text, wiki=False)[1]
 
 
+def _inside(names, relative):
+    from beyin_v3 import sensitive_fold
+    return any(_LEADING_NON_LETTERS.sub("", sensitive_fold(part)) in names for part in Path(relative).parts[:-1])
+
+
 def _withheld_path(relative):
-    from beyin_v3 import sensitive_fold, sensitive_source
-    return sensitive_source(relative) or any(
-        _LEADING_NON_LETTERS.sub("", sensitive_fold(part)) in ARCHIVE_DIR_NAMES
-        for part in Path(relative).parts[:-1]
-    )
+    from beyin_v3 import sensitive_source
+    return sensitive_source(relative) or _inside(ARCHIVE_DIR_NAMES, relative)
 
 
 def _withheld_metadata(metadata):
@@ -558,7 +561,8 @@ def lint_vault(vault_root, folder=None, *, state=None):
             if selected:
                 broken_links.append(finding(source, link, raw=link["raw"][:MAX_RAW_LINK_CHARS], type=kind))
 
-    # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
+    # Keep excluded notes, templates and what every session opens with in the graph, but omit their orphan/unlinked findings.
+    from beyin_v3_hygiene import companion_names
     from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
     if state is not None:
         excluded_raw, report = exclusions(state, vault_root)
@@ -567,14 +571,21 @@ def lint_vault(vault_root, folder=None, *, state=None):
     else:
         excluded = root_excluded = ()
 
+    companions = {dir_key(name) for name in companion_names(vault_root, state)}
+
     def classified(path):
         parts = tuple(dir_key(part) for part in path.split('/')[:-1])
+        if parts and parts[0] in companions or _inside(TEMPLATE_DIR_NAMES, path):
+            return False
         if parts[:2] in (('knowledge', 'v3'), ('daily', 'v3')) or parts[-2:] == ('yakala', 'ajan'):
             return False
         if any(part in excluded for part in parts):
             return False
         return not (parts and parts[0] in root_excluded)
 
+    # A template's [[{{date}}]] or [[<% ... %>]] is filled in on use.
+    broken_links = [link for link in broken_links
+                    if not (re.search(r"\{\{|<%", link["raw"]) and _inside(TEMPLATE_DIR_NAMES, link["source"]))]
     # Backlinks from outside --folder count too.
     unreferenced = {path for path in target_set - incoming if classified(path)}
     orphans = sorted(unreferenced - outgoing)

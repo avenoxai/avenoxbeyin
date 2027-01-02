@@ -512,6 +512,16 @@ class ReportTest(LintVault):
         self.assertEqual((report['orphans'], report['unlinked']), (['yalniz.md'], ['giden.md']))
         self.assertEqual([link['raw'] for link in report['broken_links']], ['[[#Yok]]'])
 
+    def test_templates_and_the_files_every_session_opens_with_are_no_orphans(self):
+        report = self.lint({
+            '📋 Templates/Kisi.md': '# {{ad}}\n', '🔮 850-Companion/Core.md': '# Core\n', '🔮 850-Companion/Journal.md': '# J\n',
+            '📋 Templates/Günlük.md': '[[{{date:YYYY-MM-DD}}]] [[<% tp.date.now() %>|dün]] ![[{{foto}}]] [[Olmayan]]\n',
+            'Şablon çalışmaları/a.md': '# A\n', 'daily/2026-12-01.md': '[[{{date:YYYY-MM-DD}}]]\n'})
+        self.assertEqual(report['orphans'], ['daily/2026-12-01.md', 'Şablon çalışmaları/a.md'])
+        # A slot left unfilled in a real note is a broken link.
+        self.assertEqual(sorted((link['source'], link['raw']) for link in report['broken_links']),
+                         [('daily/2026-12-01.md', '[[{{date:YYYY-MM-DD}}]]'), ('📋 Templates/Günlük.md', '[[Olmayan]]')])
+
     def test_lists_are_bounded_but_counts_are_complete(self):
         count = LIMIT + 5
         result = self.lint({f'n{index:03}.md': f'# {index}\n[[{"y" * 400}{index}]]\n' for index in range(count)})
