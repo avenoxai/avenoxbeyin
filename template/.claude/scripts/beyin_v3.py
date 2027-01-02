@@ -2585,7 +2585,8 @@ def rejected_matches(store, text, project, audience="internal", limit=4):
 CONTEXT_MARKER = " [truncated]"
 CONTEXT_SHARE_MODES = ("top", "balanced")
 MIN_CONTEXT_TEXT = 150     # smallest excerpt of a source that is worth a slot
-LIST_SNIPPET_CHARS = 150   # compact candidate snippet cap for `context --list` (#974)
+LIST_SNIPPET_CHARS = 400, 100  # of each of the first LIST_FIRST candidates of `context --list`, and of the others (#974)
+LIST_FIRST = 3
 SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else like a long one
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
@@ -2764,7 +2765,7 @@ def _list_title(record):
     return ""
 
 
-def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, near=()):
+def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS[1], project=None, near=()):
     """Return (snippet, truncated) centered on the densest matched query span, bounded to max_chars."""
     if not isinstance(text, str):
         text = "" if text is None else str(text)
@@ -2837,18 +2838,19 @@ def _list_snippet(text, query=None, max_chars=LIST_SNIPPET_CHARS, project=None, 
 
 
 def pack_list_context(records, limit=20, budget_chars=8000, stale_count=0, query=None, project=None,
-                      *, snippet_chars=LIST_SNIPPET_CHARS):
+                      *, snippet_chars=None):
     """Pack up to limit short candidates (#974). The full-text budget does not limit list mode."""
     if type(limit) is not int or limit < 0 or type(budget_chars) is not int or budget_chars < 0:
         raise ValueError("invalid budget")
-    if type(snippet_chars) is not int or snippet_chars <= 0:
+    if snippet_chars is not None and (type(snippet_chars) is not int or snippet_chars <= 0):
         raise ValueError("invalid snippet budget")
     selected, sources = [], []
     used, clipped_any = 0, False
     for record in records[:limit]:
         raw_text = record.get("text", "")
         wording, *found = _asked(query, record)
-        snippet, snippet_clipped = _list_snippet(raw_text, wording, snippet_chars, project, *found[:1])
+        room = snippet_chars or LIST_SNIPPET_CHARS[len(selected) >= LIST_FIRST]
+        snippet, snippet_clipped = _list_snippet(raw_text, wording, room, project, *found[:1])
         is_truncated = bool(snippet_clipped or record.get("text_truncated"))
         score_raw = record.get("score")
         score = round(float(score_raw), 3) if isinstance(score_raw, (int, float)) and type(score_raw) is not bool else 0.0

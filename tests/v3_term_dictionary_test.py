@@ -195,7 +195,7 @@ class TermDictionaryTest(SearchCase):
         before = excerpt('ops')
         self.assertIn('auth', before)
         self.dictionary()
-        self.assertEqual(excerpt('ops'), before)
+        self.assertIn(before[-40:], excerpt('ops'))  # shorter when it is no longer among the first three
         self.assertIn('Kimlik dogrulama', excerpt('synonym'))
 
     def test_overdue_task_matched_by_a_synonym_only_in_its_fields_gets_no_due_bonus(self):

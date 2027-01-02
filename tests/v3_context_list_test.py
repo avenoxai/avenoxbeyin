@@ -83,6 +83,17 @@ class BalancedPackTest(unittest.TestCase):
         listed = pack_context(notes, list_mode=True)['records']
         self.assertEqual([item.get('updated_at') for item in listed], ['2026-11-01', '2026-12-03', None])
 
+    def test_the_first_candidates_of_a_list_show_enough_to_answer(self):
+        """The best three hold the answer most often, so they get the room that all twenty shared."""
+        notes = []
+        for i in range(20):
+            line = f'Pergola teklifi {i} geldi. Usta ölçüyü aldı, ahşabı gösterdi, iki gün düşünün dedi ve gitti. ' \
+                   f'Nakliye ayrı, montaj dahil, ödeme iki taksit. Toplam {i}00 bin lira.'
+            notes.append(record(i, 2000, text='Atölye notu. ' * 60 + line + ' Depo notu.' * 60))
+        listed = pack_context(notes, 20, list_mode=True, query='pergola teklifi')['records']
+        self.assertEqual([f'Toplam {i}00 bin' in item['text'] for i, item in enumerate(listed)], [True] * 3 + [False] * 17)
+        self.assertLessEqual(sum(lengths({'records': listed})), 20 * 150)
+
     def test_oversized_metadata_does_not_take_a_slot(self):
         notes = [record(0, 200), record(1, 200, facts={'details': 'x' * 2000}), record(2, 200)]
         result = pack_context(notes, limit=2, budget_chars=1500, share='balanced')
@@ -241,10 +252,10 @@ class ListOfManyNotesTest(unittest.TestCase):
         self.assertEqual((len(data['records']), data['omitted_count']), (30, 5))
         self.assertFalse(data['abstained'])
         self.assertTrue(data['truncated'])
-        for item in data['records']:
+        for place, item in enumerate(data['records']):
             self.assertLessEqual({'id', 'source', 'title', 'score', 'text', 'text_truncated'}, set(item))
             self.assertTrue(item['text_truncated'])
-            self.assertLessEqual(len(item['text']), 206)
+            self.assertLessEqual(len(item['text']), 400 if place < 3 else 100)
             self.assertIn('orchard pruning tree', item['text'].lower())
         scores = [item['score'] for item in data['records']]
         self.assertEqual(scores, sorted(scores, reverse=True))
@@ -329,13 +340,13 @@ class ContextListTest(SmallVault):
         for name, shown in (('headingless', QUERY), ('single-para', QUERY), ('turkish', 'budama')):
             with self.subTest(name=name):
                 self.assertTrue(found[name]['text_truncated'])
-                self.assertLessEqual(len(found[name]['text']), 206)
+                self.assertLessEqual(len(found[name]['text']), 400)
                 self.assertIn(shown, found[name]['text'].lower())
                 self.assertTrue(found[name]['text'].startswith('...'), found[name]['text'])
         self.assertFalse(found['short-h1']['text_truncated'])
         self.assertIn('Orchard pruning tree tip', found['short-h1']['text'])
         self.assertTrue(found['title-only']['text_truncated'])
-        self.assertLessEqual(len(found['title-only']['text']), 206)
+        self.assertLessEqual(len(found['title-only']['text']), 400)
         self.assertTrue(found['title-only']['text'].endswith('...'))
 
     def test_snippet_finds_words_in_a_decomposed_note(self):
