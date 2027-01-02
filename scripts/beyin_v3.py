@@ -2455,7 +2455,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
             flag("--push", "With --sync-once: push local commits after a clean rebase and local sync"))
     command("context", "Retrieve source-backed shared context",
             flag("--compact-json", "Compact UTF-8 JSON with the fields a prompt gets; without it the index fields come too"),
-            option("query", "Query; alternatively use --file", nargs="?"),
+            option("query", "Query; alternatively use --file", nargs="*"),
             flag("--near-name", "Expand a missing word to a unique nearby title or alias in local context"),
             repeated("--also", "Search one additional wording in the same local scope and alternate unique results", metavar="QUERY"),
             option("--file", "JSON retrieval arguments, or - for stdin"),
@@ -4054,6 +4054,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             else:
                 result = devices_mod.status(vault, state)
         elif args.command == "context":
+            args.query = " ".join(args.query)  # typed without quotes
             fields = ("query", "project", "audience", "statuses", "limit", "budget_chars")
             params = {key: getattr(args, key) for key in fields}
             if args.limit is None:
