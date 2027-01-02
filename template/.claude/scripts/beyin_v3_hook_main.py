@@ -498,7 +498,7 @@ def goal_context(vault, state, harness, event, payload):
         from beyin_v3_writelog import session_key
         with closing(MemoryStore(state, vault, read_only=True, busy_timeout=0.1)) as store:
             key = session_key(raw, vault, payload.get('cwd') or vault, state=state, harness=harness)
-            text = prompt_text(payload) if event == 'UserPromptSubmit' else None
+            text = _retrieval_query(harness, payload) if event == 'UserPromptSubmit' else None
             goal = session_goal(store, harness, key, text)
             return 'Session goal: ' + goal + '\n' if goal else ''
     except Exception:
@@ -2312,7 +2312,7 @@ def main(*, grant_origin=None, gate=None):
                 from beyin_v3_usage import feedback_hint, session_key
                 usage_session = session_key(raw_session)
                 if turn and prompt:
-                    fb_hint = feedback_hint(state, prompt_text(payload), session=usage_session, vault=vault)
+                    fb_hint = feedback_hint(state, _retrieval_query(harness, payload), session=usage_session, vault=vault)
                 if fb_hint:
                     notice = (notice + "\n" if notice else "") + fb_hint + "\n"
         inject = mode == 'turn' or (mode == 'session' and (opening or compacted))

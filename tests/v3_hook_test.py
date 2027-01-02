@@ -555,6 +555,8 @@ class HookInstallerTest(unittest.TestCase):
         first = self.lifecycle('UserPromptSubmit', 'local-goal', prompt='A notunu düzelt')
         self.assertIn('Session goal: A notunu düzelt', str(first))
         self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'local-goal', prompt='devam')))
+        ide = '# Context from my IDE setup:\n\n## Active file: notes/Kira.md\n\n## My request for Codex:\nA notunu düzelt'
+        self.assertIn('Session goal: A notunu düzelt', str(self.lifecycle('UserPromptSubmit', 'ide-goal', 'codex', prompt=ide)))
         private = 'SYNTHETIC_GOAL_PRIVATE_882'
         self.lifecycle('UserPromptSubmit', 'optout-session', prompt='[kaydetme] ' + private)
         self.assertNotIn('Session goal:', str(self.lifecycle('UserPromptSubmit', 'optout-session', prompt='new request')))
