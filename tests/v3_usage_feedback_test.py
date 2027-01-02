@@ -347,6 +347,12 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.ok("feedback", "quartz", "wrong", CLAUDE_CODE_SESSION_ID="topic")
         self.assertNotIn("local_feedback", self.hook("topic", "next", prompt))
 
+    def test_feedback_typed_beside_open_files_in_codex_gets_the_hint(self):
+        prompt = self.quartz("Alpha")
+        self.hook("ide", "open", prompt, harness="codex")
+        ide = "# Context from my IDE setup:\n\n## Active file: notes/Kira.md\n\n## My request for Codex:\n"
+        self.assertIn("[Hafıza geri bildirimi]", self.hook("ide", "report", ide + "yanlış", harness="codex"))
+
     def test_the_session_in_the_hint_works_when_a_receipt_line_follows_it(self):
         self.note("ev.md", "ev", "salon 270 e 340 olabilir ölçü fotosu sarı albüm")
         self.ok("sync")

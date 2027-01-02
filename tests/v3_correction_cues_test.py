@@ -220,6 +220,15 @@ class CorrectionCueTest(unittest.TestCase):
         turn('exec', {'id': 'exec', 'originator': 'codex_exec', 'source': 'exec'}, '[kaydetme]')
         self.assertTrue(self.cue_file('exec', 'codex').with_suffix('.optout').exists())
 
+    def test_a_correction_typed_beside_open_files_in_codex_counts(self):
+        # The editor extension puts the open files above the typed line; that list alone can pass the length limit.
+        ide = '# Context from my IDE setup:\n\n## Active file: notes/other.md\n\n## Open tabs:\n'
+        ide += '- bundan sonra.md: notes/bundan sonra.md\n' * 20 + '\n## My request for Codex:\n'
+        self.say('session-v1', ide + 'devam et', harness='codex')
+        self.assertFalse(self.cue_file('session-v1', 'codex').exists())
+        self.say('session-v2', ide + CORRECTION, harness='codex')
+        self.assertTrue(self.cue_file('session-v2', 'codex').exists())
+
     def test_a_message_from_another_session_is_no_correction(self):
         # The prompt as Claude Code hands it to the hook: the envelope alone, no origin field (#1795).
         peer = f'<cross-session-message from="uds:/tmp/cc-socks/1.sock">\n{CORRECTION}\n</cross-session-message>'

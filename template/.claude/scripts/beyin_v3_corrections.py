@@ -162,13 +162,12 @@ def record_prompt(vault, state, harness, payload, opt_out_only=False):
     if not isinstance(raw, str) or raw in ('', 'unknown') or not re.fullmatch(r'[a-z]+', harness):
         return
     from beyin_v3_chat_trace import _human_content
-    from beyin_v3_hook import atomic, has_opt_out, prompt_text
+    from beyin_v3_hook import _retrieval_query, atomic, has_opt_out, prompt_text
     from beyin_v3_notes import _unlinked
     if not _human_content(payload):
         return  # delegated, synthetic or no-memory turns are not the person's words
-    prompt = prompt_text(payload)
-    opt_out = has_opt_out(prompt)
-    if not opt_out and (opt_out_only or not has_cue(prompt) or _automated(harness, payload)):
+    opt_out = has_opt_out(prompt_text(payload))
+    if not opt_out and (opt_out_only or not has_cue(_retrieval_query(harness, payload)) or _automated(harness, payload)):
         return  # an unattended turn (a Codex one costs a file read) is no correction, but its opt-out still holds
     folder = Path(state) / FOLDER
     name = f'{harness}-{session_hash(raw)}'
