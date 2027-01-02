@@ -147,12 +147,16 @@ class SearchTest(unittest.TestCase):
                     ask + "\nKayıtlarımdan bilgi alma", "Lütfen bu kez notlarımı kullanma. " + ask,
                     ask + ". Geçmiş çalışmalarımızdan veya kayıtlarımdan bilgi alma. İsimleri uydur.",
                     "Kişisel kayıtlarımı kullanma. " + ask, ask + ", notlarımı kullanma", "notlarımı kullanma, " + ask,
+                    ask + " ama notlarımı kullanma", ask + " - notlarımı kullanma 🙏", "**Notlarımı kullanma.** " + ask,
+                    "Bu soruda notlarımı kullanma, " + ask, "Şimdilik notlarımı kullanma. " + ask,
+                    ask + ". Cevap verirken notlarımı kullanma",
                     ask + " lütfen notlarıma bakma", ask + " (hiç notlarımdan yararlanma)", ask + "\n- kısa\n- notlarımı kullanma\n")),
                 *((ask + ". " + rest, True) for rest in (
                     "Notlarımı kullan.", "Notlarımdan bilgi alma yöntemini anlat.", "“Notlarımı kullanma.” ifadesini de ekle.",
                     "Notlarıma bakma demedim.", "“Kısa yaz. Notlarımı kullanma. Sonra özetle.” metnini çevir.",
                     "Notlarımı kullanma hakkım var mı?", "Kayıtlarımdan bilgi al.", "Notlarımı kullanmadan önce yedekle.",
                     "Bu notları kullanma, şunları kullan.", "Eski notlarımı kullanma. Yenilere bak.", "Toplantı notlarımı kullanma.",
+                    "Kısa yaz ama eski notlarımı kullanma.", "Ama notlarımı kullanma şeklim aynı.", "Notlarımı kullanma?",
                     "Yalnız notlarımı kullanma, internete de bak.", "Notlarıma bakmadan cevap verme.",
                     "Notlarımı kullanma, yedekleme ve arama adımlarını yaz.", "```\nNotlarımı kullanma.\n```\ndosyasını düzelt"))):
             with self.subTest(prompt=prompt):
