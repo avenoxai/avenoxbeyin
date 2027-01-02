@@ -121,6 +121,20 @@ class CiphertextTransport(unittest.TestCase):
             transport.push(self.store, another, expected=self.hashes())
         self.assertEqual(self.git('ls-remote', another), b'')
 
+    def test_first_backup_has_time_on_a_slow_line(self):
+        run, waits = subprocess.run, {}
+
+        def timed(command, **kwargs):
+            waits.update({word: kwargs['timeout'] for word in ('push', 'fetch', 'ls-remote') if word in command})
+            return run(command, **kwargs)
+
+        with patch.object(transport.subprocess, 'run', side_effect=timed):
+            self.push()
+            transport.fetch(self.root / 'latest', self.remote)
+        for word in ('push', 'fetch'):
+            self.assertGreater(waits[word] * 1_000_000 / 8, transport.MAX_TOTAL)  # the documented limit at 1 Mbit/s
+        self.assertEqual(waits['ls-remote'], 600)
+
     def test_lost_response_is_reconciled_but_rolled_back_remote_is_refused(self):
         first = self.push()
         self.head.write_bytes(transport.HEADER + b'second')
