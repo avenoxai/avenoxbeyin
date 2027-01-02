@@ -125,6 +125,7 @@ ENV_OVERRIDE_VARS = (
     ("BEYIN_V3_SKIP", "1 disables hooks and global bridge"),
     ("BEYIN_V3_INTERNAL", "non-empty internal recursion guard; suppresses hooks"),
     ("BEYIN_V3_NO_RECEIPT_REMINDER", "1 disables receipt reminders"),
+    ("BEYIN_V3_CODEX_DECISION_REMINDER", "1 enables the Codex Stop reminder for explicit chat decisions without edits"),
     ("BEYIN_V3_RECEIPT_REMINDER", "context moves Claude Code vault Stop reminder to next prompt"),
     ("BEYIN_V3_ABSTAIN_COVERAGE", "(0, 1] lexical coverage threshold below which hook abstains (e.g. 0.6)"),
     ("BEYIN_V3_CONTEXT_DEDUPE", "1 enables in-session context deduplication"),

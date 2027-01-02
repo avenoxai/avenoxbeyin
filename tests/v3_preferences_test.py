@@ -635,6 +635,7 @@ class PreferencesTest(unittest.TestCase):
             'BEYIN_V3_INTERNAL',
             'BEYIN_V3_NO_RECEIPT_REMINDER',
             'BEYIN_V3_RECEIPT_REMINDER',
+            'BEYIN_V3_CODEX_DECISION_REMINDER',
             'BEYIN_V3_ABSTAIN_COVERAGE',
             'BEYIN_V3_CONTEXT_DEDUPE',
             'BEYIN_V3_FILTER_HARNESS_TURNS',
