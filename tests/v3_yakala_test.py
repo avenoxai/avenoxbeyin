@@ -374,6 +374,16 @@ class YakalaUnitTest(YakalaCase):
                 self.assertEqual(ham.read_bytes() if ham.exists() else None, before)
                 self.assertEqual(yakala.read_card(path)[1].strip(), body.strip())
 
+    def test_a_note_written_below_the_moved_clip_stays_in_the_card(self):
+        path = self.clipped('clip-notlu', 'https://ornek.com/notlu', 'Giriş paragrafı. ' * 20)
+        raw = self.isle(path.stem)[1]
+        with path.open('a', encoding='utf-8') as card:
+            card.write('\n## Notlarım\n\nSalı günü konuşacağım.\n')
+        before = yakala.read_card(path)[1]
+        self.assertEqual(self.isle(path.stem)[0]['durum'], 'cikarildi')
+        self.assertEqual(yakala.read_card(path)[1], before)
+        self.assertEqual((self.vault / INBOX / '.ham' / path.name).read_text(encoding='utf-8'), raw)
+
     def test_web_clipper_pointer_on_a_card_turned_youtube_still_reaches_the_transcript_path(self):
         path = self.clipped('clip-video', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
                             'Video sayfasinin Web Clipper ile yakalanan aciklama metni. ' * 6)
