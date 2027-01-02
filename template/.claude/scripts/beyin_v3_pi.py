@@ -172,6 +172,7 @@ export default function (pi) {
     if (!firstPromptSeen) {
       firstPromptSeen = true
       if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")
+      if (pinned) compactedSession = null  // it carries the goal as well
       pinned = ""
     }
     if (text) return { message: { customType: "beyin-v3-context", content: text, display: false } }
@@ -200,9 +201,12 @@ export default function (pi) {
     await send("PreCompact", ctx)
   })
 
-  pi.on("session_compact", (_event, ctx) => {
+  pi.on("session_compact", async (_event, ctx) => {
     const target = scope(ctx)
     compactedSession = target && !target.external && existsSync(join(state, "session-goal.enabled")) ? sessionOf(ctx) : null
+    // The summary replaces the opening: the next message brings it again.
+    pinned = context(await send("SessionStart", ctx, { source: "compact" }))
+    firstPromptSeen = false
   })
 
   pi.on("context", async (event, ctx) => {

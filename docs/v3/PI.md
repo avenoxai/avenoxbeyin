@@ -62,6 +62,7 @@ bayraklar ve dış proje köprüsü ilk yüklenene aittir; diğerleri yalnız ke
 | Başarılı `edit` ve `write` için `tool_result` | `PostToolUse`; not uyarısı varsa araç sonucuna eklenir |
 | `agent_before_settle` | `Stop`; eksik receipt veya öğrenim için bir kez hatırlatır ve turu sürdürür |
 | `session_before_compact` | `PreCompact` |
+| `session_compact` | `SessionStart`; açılış bağlamı sonraki istemle yeniden verilir |
 | `session_shutdown` | `SessionEnd`; `/reload` ve oturum değişiminde de gelir |
 
 - Yarıda kesilen veya hatayla biten turda hatırlatma yapılmaz. Hatırlatma işareti düzenleme başına
