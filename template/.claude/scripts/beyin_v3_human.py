@@ -1391,12 +1391,14 @@ def doctor_report(result, installed_version=None, brief=False):
     live = {'sync_conflict': sync_fault, 'sync_degraded': sync_fault}  # what a scheduled check can have found, as it is now
     for key, title, counted, advice in (
             ('task_completion', 'Görev tamamlama', 'strict_issue_count',
-             'görevde tamamlanma kaydı eksik; ilgili görev notlarını kontrol edin.'),
+             'görevde tamamlanma kaydı eksik: {rows}. İlgili görev notlarını kontrol edin.'),
             ('validity', 'Not geçerlilik', 'ignored_rejection_count',
-             'reddedilmiş kayıt hala etkin notlarda duruyor; notları gözden geçirin.')):
+             'reddedilmiş kayıt hala etkin: {rows}. Ret yalnız kind: inference ya da kind: preference yazan notta geçerlidir.')):
         report, live[key.partition('_')[0]] = _part(result, key), count
         if not tell(fault, report, 'error', title + ' kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.'):
-            tell(fault, report, counted, '{title} uyarısı: {%s} {advice}' % counted, title=title, advice=advice)
+            rows = [row.get('source') or '?' for row in _rows(report, counted.replace('_count', 's'))]
+            tell(fault, report, counted, title + ' uyarısı: {%s} ' % counted + advice, rows=named_rows(
+                rows, report.get(counted) or 0, report.get(counted.replace('_count', '_private_count'))))
         live[key.partition('_')[0]] = count > live[key.partition('_')[0]]
     omp_global = {'path': None, **_part(result, 'omp_global_hook')}
     tell(fault, omp_global, 'stale', 'Genel OMP kanca kopyası güncel değil: {path}. Eski kopyayı güncelleyin veya kaldırın.')

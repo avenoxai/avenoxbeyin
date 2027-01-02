@@ -69,6 +69,8 @@ class DoctorPrivateNamesTest(unittest.TestCase):
         self.assertNotIn(SECRET, text)
         for line in ('review_at, bilgi): notes/bakilacak.md (', ' gün), 1 özel not.\n',
                      'Gerçek tarih olmayan review_at (bilgi): notes/bozuk-tarih.md, 1 özel not.\n',
+                     '2 görevde tamamlanma kaydı eksik: tasks/kati.md, 1 özel not. İlgili',
+                     '2 reddedilmiş kayıt hala etkin: notes/etkisiz-ret.md, 1 özel not. Ret yalnız',
                      'Makaleler/uzun.md (900 kelime), 1 özel not.\n', '1 referans özel notlarda; o notların adını sync yazar.'):
             self.assertIn(line, text)
         self.assertNotIn('tane daha', text)
