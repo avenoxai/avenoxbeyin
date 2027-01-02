@@ -394,7 +394,7 @@ def _receipt_targets(vault_root):
 
 
 def _attachment_exists(vault_index, target, source_file=None, markdown_key=None):
-    """Markdown uses an exact path. Wikilinks can name an attachment in another folder."""
+    """An exact Markdown path, or a link that names an attachment in another folder."""
     files = vault_index.get("attachments", {})
     if markdown_key is not None:
         candidates = files.get(posixpath.basename(markdown_key), ())
@@ -522,12 +522,16 @@ def lint_vault(vault_root, folder=None, *, state=None):
             all_extracted_count += selected
             target = link["file_target"]
             markdown = kind == "markdown"
+            key, by_name = None, True
             if markdown:
                 name = target.replace("\\", "/")
                 relative = name.lstrip("/") if name.startswith("/") else posixpath.join(posixpath.dirname(source), name)
                 key = _norm_key(posixpath.normpath(relative))
                 resolved = visible.get(key) or receipts.get(key)
-            else:
+                # Obsidian also writes [Karar](Karar.md) for a note elsewhere and paths from the vault root.
+                by_name = (not resolved and key not in withheld["by_rel"] and bool(Path(name).suffix)
+                           and not re.match(r"\.{0,2}/", name))
+            if by_name:
                 match = resolve_wikilink(vault_root, target, source, vault_index)
                 resolved = match["resolved_path"]
                 if selected and match.get("candidate_count", 0) > 1:
@@ -544,15 +548,15 @@ def lint_vault(vault_root, folder=None, *, state=None):
             elif selected:
                 # A visible dotted note wins over attachments, which Markdown can link without an extension
                 # (LICENSE). Hidden targets count but never create edges.
-                hidden = markdown and key in withheld["by_rel"]
+                hidden = key in withheld["by_rel"]
                 if not hidden and (markdown or Path(target).suffix) and not target.lower().endswith(".md"):
-                    exact = key if markdown else None
-                    if _attachment_exists(vault_index, target, source, exact):
+                    keys = {key, None if by_name else key}
+                    if any(_attachment_exists(vault_index, target, source, exact) for exact in keys):
                         continue
-                    hidden = _attachment_exists(withheld, target, source, exact)
+                    hidden = any(_attachment_exists(withheld, target, source, exact) for exact in keys)
                     if link["is_embed"]:
                         kind = "embed"
-                if hidden or (not markdown and resolve_wikilink(vault_root, target, source, withheld)["exists"]):
+                if hidden or (by_name and resolve_wikilink(vault_root, target, source, withheld)["exists"]):
                     withheld_count += 1
                     continue
             if selected:

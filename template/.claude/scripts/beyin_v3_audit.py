@@ -159,8 +159,8 @@ def _link_keys_from_body(body: str, rel_path: str) -> tuple[tuple[bool, str], ..
 def _resolve_links(pool: list[dict]) -> None:
     """Set each candidate's `linked` to the vault paths of the other candidates it links to.
 
-    A Markdown link names a vault path and matches only that path. A wikilink matches a whole
-    vault path, else the one note whose path ends with it ([[note]], [[folder/note]]); a name
+    A link matches a whole vault path, else the one note whose path ends with it ([[note]],
+    [[folder/note]], and [note](note.md) as Obsidian writes it for a note in another folder); a name
     two notes share links neither, so an ambiguous link never silences an unrelated pair.
     """
     by_path, by_name = {}, {}
@@ -169,12 +169,13 @@ def _resolve_links(pool: list[dict]) -> None:
         by_path[key] = c['path']
         by_name.setdefault(key.rsplit('/', 1)[-1], []).append((key, c['path']))
     for c in pool:
-        linked = set()
+        linked, folder = set(), _scope_key(c['path'][:c['path'].rfind('/') + 1])
         for is_wiki, key in c.get('link_keys', ()):
             target = by_path.get(key)
-            if target is None and is_wiki:
-                matches = [path for folded, path in by_name.get(key.rsplit('/', 1)[-1], ())
-                           if folded.endswith('/' + key)]
+            if target is None and (is_wiki or key.startswith(folder)):
+                written = key if is_wiki else key.removeprefix(folder)
+                matches = [path for folded, path in by_name.get(written.rsplit('/', 1)[-1], ())
+                           if ('/' + folded).endswith('/' + written)]
                 if len(matches) == 1:
                     target = matches[0]
             if target is not None and target != c['path']:

@@ -409,7 +409,7 @@ class ResolveTest(LintVault):
             '![logo](../Arşiv/logo.png) [[Faturalar/2026-12 elektrik.pdf]] [[Rapor v1.2]]')})
         self.assertEqual((result['status'], result['broken_links'], result['withheld_targets_count']), ('ok', [], 8))
         self.assertNotIn('elektrik', json.dumps(result, ensure_ascii=False))
-        missing = ('[[Kodex]]', '![[amblem.png]]', '![logo](logo.png)', '[[Arşiv/elektrik.pdf]]')
+        missing = ('[[Kodex]]', '![[amblem.png]]', '![logo](./logo.png)', '[[Arşiv/elektrik.pdf]]')
         result = self.lint({'notlar/araçlar.md': ' '.join(missing)})
         self.assertEqual(sorted(link['raw'] for link in result['broken_links']), sorted(missing))
         self.assertEqual((result['broken_links_count'], result['withheld_targets_count']), (4, 0))
@@ -485,13 +485,26 @@ class ResolveTest(LintVault):
         result = self.lint({
             'same.md': '# Root', 'sub/same.md': '# Sibling', 'only-root.md': '# Root only', 'photo.png': b'picture',
             'hidden.md': '# Public root', 'sub/hidden.md': '---\nvisibility: private\n---\n# Canary',
-            'sub/source.md': '[a](same.md#Sibling) [b](/same.md#Root) [c](only-root.md) [d](missing/other.md) '
-                             '[e](../only-root.md) [f](../../same.md) [g](hidden.md) [h](photo.png) [i](/photo.png)',
+            'sub/source.md': '[a](same.md#Sibling) [b](/same.md#Root) [c](./only-root.md) [d](missing/other.md) '
+                             '[e](../only-root.md) [f](../../same.md) [g](hidden.md) [h](./photo.png) [i](/photo.png)',
             'other.md': '# Other'})
         self.assertEqual({link['target'] for link in result['broken_links']},
-                         {'only-root.md', 'missing/other.md', '../../same.md', 'photo.png'})
+                         {'./only-root.md', 'missing/other.md', '../../same.md', './photo.png'})
         self.assertEqual(result['withheld_targets_count'], 1)
         self.assertNotIn('sub/hidden.md', json.dumps(result))
+
+    def test_markdown_links_as_obsidian_writes_them(self):
+        # "Use [[Wikilinks]]" off: the bare name of a note elsewhere, or its path from the vault root.
+        report = self.lint({
+            'ev/Kira.md': '# Kira\n## Artış', 'ev/Depozito.md': '[Kira](Kira.md)', 'Ekler/Plan.png': b'picture',
+            'eski/Not.md': '# Eski', 'yeni/Not.md': '# Yeni', 'özel/Maaş.md': '---\nvisibility: private\n---\n# Canary',
+            'projeler/Taşınma.md': '[Kira](Kira.md#Artış) [Depozito](ev/Depozito.md) ![](Plan.png) [Maaş](Maaş.md)\n'
+                                   '[Not](Not.md) [Yok](Yok.md) ![](Yok.png) [Yol](eski/Kira.md) [Bölüm](Kira.md#Yok)'})
+        self.assertEqual([link['target'] for link in report['broken_links']],
+                         ['Yok.md', 'Yok.png', 'eski/Kira.md', 'Kira.md'])
+        self.assertEqual([(link['target'], link['candidate_count']) for link in report['ambiguous_links']], [('Not.md', 2)])
+        self.assertEqual(report['withheld_targets_count'], 1)
+        self.assertNotIn('ev/Kira.md', report['orphans'])
 
 
 class ReportTest(LintVault):
