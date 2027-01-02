@@ -86,11 +86,14 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
     def test_ekli_hata_sozcugu_de_sorulur(self):
         for mesaj in ('Lint hataları ana dalda da var.', 'Bu hatanın bizimle ilgisi yok.', 'Uygulama ana dalda da çöküyor.',
                       'Lint hatalarını geçtim, eskiden kalma.', 'Bir hatayla karşılaştım, ikinci denemede geçti.',
-                      'İki test ana dalda da düşmüş.', 'Çöken iş yeniden başladı.', 'Bağlantı koptu, sonra düzeldi.'):
+                      'İki test ana dalda da düşmüş.', 'Çöken iş yeniden başladı.', 'Bağlantı koptu, sonra düzeldi.',
+                      'Yeniden denedim, geçti.', 'Derleme patladı, tekrar çalıştırınca oldu.', 'Lint uyarısı ana dalda da var.',
+                      'İki test geçmedi, değişiklikle ilgisi yok.', 'Betik çalışmadı, elle yaptım.', 'Sunucuya bağlanamadı, ikinci seferde bağlandı.'):
             with self.subTest(mesaj):
                 self.assertIn('block', self.calistir(last_assistant_message=mesaj))
         for mesaj in ('Derleme hatasız bitti.', 'Hatay şubesi ve muhatap eklendi.', 'Hataylı ekiple görüştük.',
-                      "Hatay'a gidiyoruz, Hatayda buluşalım.", 'Kopya çıktı, dondurma siparişi eklendi.'):
+                      "Hatay'a gidiyoruz, Hatayda buluşalım.", 'Kopya çıktı, dondurma siparişi eklendi.',
+                      'Notlarda kayıt bulunamadı.', 'Cumartesi çalışmadım.', 'Ali teklifi onaylamadı, tekrar denemek istersen yaz.'):
             with self.subTest(mesaj):
                 self.assertEqual(self.calistir(last_assistant_message=mesaj), '')
     def test_ingilizce_ariza_da_sorulur(self):

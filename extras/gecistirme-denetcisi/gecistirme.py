@@ -27,6 +27,9 @@ ARIZA = re.compile(
     # "hatasını", "hatadan", "hatayla" arızadır; "hatasız", "Hatay" ve "Hataylı" değildir
     r"düş(?:tü|en|üyor|müş)|\bhata(?!sız|y(?!(?:ı|a|la)\b))|takıl|çök(?:tü|müş|üyor|en)|zaman aşımı|başarısız|durmuş|bozul|bozuk"
     r"|yanlış (?:git|yaz|kay|seç|aç)|gitmemiş|çalışmıyor|kop(?:tu|muş|an)|don(?:du\b|muş|uyor)"
+    r"|geçmedi\b|çalışmadı\b|patladı\b"
+    # Arızanın adı hiç geçmeyebilir: "yeniden denedim, geçti", "ana dalda da var"
+    r"|(?:yeniden|tekrar) (?:dene(?:dim|dik|yince)|çalıştır(?:dım|dık|ınca))|ikinci (?:deneme|sefer)de|ana dalda da\b"
     r"|\bfail|\berrors?\b|\bcrash|\bbroken?\b|\bhangs?\b|\bhung\b|\bstuck\b|\btime(?:d |-)?outs?\b|\bflak[ey]"
     r"|(?:not|n['’]t) work", re.I)
 GEREKCE = (
