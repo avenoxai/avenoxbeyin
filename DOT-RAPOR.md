@@ -98,3 +98,13 @@ Linux Python 3.12.16, Git 2.56.1; ayrı geçici HOME, sentetik veri.
 - #4404: İki farklı boyutun birbirini ezmesini yakalaman çok değerli. Başka bir kapağın adı boyut ekiyle aynı olunca yeni düzende de kayıp oluşuyor. Kaynak kimliklerini ayrı tutan bir çıktı yolu üzerinde anlaşmak daha güvenli, teşekkürler.
 - #4405: Geçici dizinlerde gereksiz soruları azaltma ihtiyacını anlıyorum. Silme iznini etkilediği için bunu ayrı güvenlik incelemesine bıraktım, emeğine teşekkürler.
 - #4409: Arıza ifadelerinin kaçması gerçek bir sorun. Fazladan model çağrılarını ve hangi cevabın arıza sayıldığını ayrıca tartmak gerekiyor. Örnekleri ve ölçümü paylaştığın için teşekkürler.
+
+## 2 Ocak 2027, 12:00 UTC turu
+
+- #4436 BIRAK | `e7096af47ea7027e4e48f4272765ccdee3882d33` | kişisel sayıların araştırmaya gönderilmemesi önemli; araştırma ve haftalık özet süzgeci ile paket politikası birlikte değişiyor. Daraltma iddiasının normal tarih, not kimliği ve diğer sayı biçimleri üzerindeki etkisini bağımsız gizlilik incelemesi doğrulamalı. Bu turda yalnız PR açıklaması ve dosya listesi, gerçek ya da sentetik hassas veri gönderimi ve kod/test yok.
+- #4441 BIRAK | `edf84d16bbd880e11dd94f7459c9a1a4914ee8cb` | adres kabulünde kimlik bilgisi koruması değişiyor. Parolasız normal adres uyumluluğu ve farklı adres biçimlerinin sınırı ayrı güvenlik incelemesinde doğrulanmalı; bu tur yalnız açıklama/dosya listesi, kimlik bilgisi işleme, ağ çağrısı, kod/test yok.
+
+### Katkıcıya önerilen yanıtlar (gönderilmedi)
+
+- #4436: Kişisel bilgilerin araştırma paketinden çıkarılması önemli, örnekleri ve sınırları yazdığın için teşekkürler. Araştırma ve özet süzgeçlerinin birlikte doğru çalıştığını ayrıca doğrulamamız gerekiyor.
+- #4441: Adres doğrulamasındaki eksikliği yakalaman için teşekkürler. Normal adresleri bozmadan kimlik bilgisi korumasını doğrulamak üzere ayrı güvenlik incelemesine bırakıyorum.
