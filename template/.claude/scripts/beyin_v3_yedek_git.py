@@ -73,6 +73,11 @@ def _git(repo, *args, data=b'', cwd=None):
         raise ValueError(FAILED) from None
 
 
+def _serve(remote, side):
+    """Git asks who owns a repository on a disk, and a FAT or exFAT disk cannot tell. The address was checked above."""
+    return [f'--{side}-pack=git -c safe.directory=* {side}-pack'] if Path(remote).is_absolute() else []
+
+
 def _init(repo):
     repo.mkdir(mode=0o700, exist_ok=True)
     if repo.is_symlink():
@@ -123,7 +128,7 @@ def push(store: Path, remote: str, *, expected: dict[str, str]) -> str:
     if (tracked and not target.exists() or tracked.keys() - {REF, PENDING}
             or not all(SHA.fullmatch(value) for value in tracked.values())):
         raise ValueError(INVALID)
-    refs = _git(repo, 'ls-remote', '--refs', remote).splitlines()
+    refs = _git(repo, 'ls-remote', '--refs', *_serve(remote, 'upload'), remote).splitlines()
     if refs and (len(refs) != 1 or not re.fullmatch(rb'[0-9a-f]{40}\t' + REF.encode(), refs[0])):
         raise ValueError('Yedek için boş, ayrı bir depo gerekli.')
     tip = refs[0][:40].decode('ascii') if refs else None
@@ -150,7 +155,7 @@ def push(store: Path, remote: str, *, expected: dict[str, str]) -> str:
         new = _git(repo, 'commit-tree', tree, *parent, data=b'Beyin backup\n').strip().decode('ascii')
         # A failed attempt never becomes a parent of a later snapshot unless published.
         _git(repo, 'update-ref', PENDING, new)
-        _git(repo, 'push', '--no-verify', remote, f'{new}:{REF}')
+        _git(repo, 'push', '--no-verify', *_serve(remote, 'receive'), remote, f'{new}:{REF}')
         _git(repo, 'update-ref', REF, new, local or '0' * 40)
         local = new
     if PENDING in tracked or local != tip:
@@ -205,7 +210,8 @@ def fetch(dest: Path, remote: str, revision: str | None = None) -> str:
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         repo = Path(temp).resolve()
         _init(repo)
-        _git(repo, 'fetch', '--no-tags', '--depth=1', '--no-recurse-submodules', remote, revision or REF)
+        _git(repo, 'fetch', '--no-tags', '--depth=1', '--no-recurse-submodules',
+             *_serve(remote, 'upload'), remote, revision or REF)
         commit = _git(repo, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}').strip().decode('ascii')
         if not SHA.fullmatch(commit) or (revision is not None and revision != commit):
             raise ValueError(INVALID)
