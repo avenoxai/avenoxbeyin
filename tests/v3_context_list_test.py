@@ -433,8 +433,8 @@ class ContextShareTest(SmallVault):
 
     def assertTop(self, result):
         self.assertEqual(len(result['records']), 5)
-        self.assertGreater(lengths(result)[0], 4500)
-        self.assertLess(max(lengths(result)[1:]), 250)
+        self.assertGreater(lengths(result)[0], 2500)
+        self.assertLess(max(lengths(result)[1:]), 1200)
 
     def test_balanced_brings_the_answer_of_every_long_note(self):
         self.dossiers()
@@ -442,6 +442,8 @@ class ContextShareTest(SmallVault):
                                   for share in ((), ('--share', 'top'), ('--share', 'balanced')))
         self.assertEqual(default, top)
         self.assertTop(json.loads(top))
+        for item in json.loads(top)['records']:
+            self.assertIn('ANSWER_' + item['id'][-1], item['text'])
         balanced = json.loads(balanced)
         self.assertEqual((len(balanced['records']), balanced['omitted_count']), (5, 0))
         self.assertLessEqual(balanced['used_chars'], 8000)
@@ -459,7 +461,7 @@ class ContextShareTest(SmallVault):
     def test_dominant_rank1_falls_back_to_top(self):
         self.dossier(0, 'dominant', 'cobalt turbine calibration', title='Cobalt Turbine', filename='cobalt-turbine')
         for i in range(1, 5):
-            self.dossier(i, f'sec-{i}', 'cobalt turbine mention', title=f'Misc {i}')
+            self.dossier(i, f'sec-{i}', 'turbine mention', title=f'Misc {i}')
         self.cli('sync')
         top, balanced = (self.context('--share', share, query='cobalt turbine') for share in ('top', 'balanced'))
         self.assertEqual(balanced, top)

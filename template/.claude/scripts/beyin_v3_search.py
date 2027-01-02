@@ -103,6 +103,7 @@ _ASKS = frozenset(map(_stem, "kim kimdi kimin kime kac kaca kacta kacti kadar ka
 _ASKED_OF = re.compile(r"\b(?:numarasi|telefonu|adresi|maili|ibani|\w+[iu]yor)\b")
 # A name of nothing but these says no more than a folder does; every project has its Kurallar.md (#811).
 _STOCK = frozenset(map(_stem, "durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel kural kurallar".split()))
+_SECTION = re.compile(r"^#{1,6}[ \t]", re.M)
 _STOCK_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+kural(?:lar)?(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 # The person means something that was said, done or decided before.
 _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|elastik|mantik|sandik|yastik|bitik|acik)\b)"
@@ -114,6 +115,7 @@ INDEX = "search.sqlite3"
 # version: with two Pythons on one computer each would build the index of the other again.
 _PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını"
 PASSAGE = 900  # characters
+SECTION = 100  # a heading begins another passage, unless less than this stands before it
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
 QUERY_WORDS = 32  # the rarest words of a prompt
@@ -149,17 +151,22 @@ _SCHEMA = (
 
 
 def passages(record):
-    """[(start, end)] of about PASSAGE characters, cut after a line, else after a word."""
+    """[(start, end)] of at most PASSAGE characters, cut before a heading, after a line, else after a word."""
     text = "" if blank_person_form(record) else record["text"]
     if record.get("chat_trace"):  # a month of other conversations: one summary never brings the next one along
         return [match.span() for match in re.finditer(r"(?s)\S.*?(?=\n[ \t]*\n|\Z)", text[:TEXT_CHARS])][:1 << BITS] or [(0, 0)]
     spans, start, size = [], 0, min(len(text), TEXT_CHARS)
-    while size - start > PASSAGE:
-        half, full = start + PASSAGE // 2, start + PASSAGE
-        end = max(text.rfind("\n", half, full), text.rfind(" ", half, full) if "\n" not in text[half:full] else -1) + 1 or full
-        spans.append((start, end))
-        start = end
-    return spans + [(start, size)]
+    least = max(SECTION, (size >> BITS) + 1)  # never more passages than BITS can number
+    for stop in [*(match.start() for match in _SECTION.finditer(text, 1, size)), size] if size > PASSAGE else [size]:
+        while stop - start > PASSAGE:
+            half, full = start + PASSAGE // 2, start + PASSAGE
+            end = max(text.rfind("\n", half, full), text.rfind(" ", half, full) if "\n" not in text[half:full] else -1) + 1 or full
+            spans.append((start, end))
+            start = end
+        if stop - start >= least or stop == size:
+            spans.append((start, stop))
+            start = stop
+    return spans
 
 
 def _counts(text):
@@ -170,8 +177,8 @@ def _counts(text):
     return counts
 
 
-# With an older core the passages are those of 11, and the next complete update builds the index of 13.
-VERSION = ("11:" if stored_record is json.loads else "13:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
+# An older core reads other texts, so its index is another one: the next complete update builds the index of 14.
+VERSION = ("14a:" if stored_record is json.loads else "14:") + hashlib.sha256(" ".join(sorted(_counts(_PROBE))).encode()).hexdigest()[:16]
 
 
 @contextmanager
