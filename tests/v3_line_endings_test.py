@@ -35,7 +35,8 @@ def copied(value):
 
 
 def remember_conversions(cleanup):
-    """Cache conversions of identical inputs. Vault and state bytes still come from disk on each call."""
+    """Cache conversions of identical inputs. Vault and state bytes still come from disk on each call, but for an install
+    record: it takes megabytes, and comparing those again and again took longer than the gates themselves."""
     def once(convert):
         # Whole install records take megabytes each: only the last few of them are kept.
         small, large = lru_cache(maxsize=4096)(convert), lru_cache(maxsize=4)(convert)
@@ -45,13 +46,16 @@ def remember_conversions(cleanup):
     parsed = once(loads)
     text = once(lambda data, *options: io.TextIOWrapper(io.BytesIO(data), *options).read())
     stock = str(ROOT / 'template') + os.sep  # nothing here writes to the checkout
-    unchanging = lru_cache(maxsize=None)(lambda name: read_bytes(Path(name)))
+    unchanging = lru_cache(maxsize=None)(lambda name, *stamp: read_bytes(Path(name)))
 
     def cached_loads(source, **options):
         return copied(parsed(source)) if isinstance(source, (str, bytes)) and not options else loads(source, **options)
 
     def cached_read_bytes(path):
-        return unchanging(str(path)) if str(path).startswith(stock) else read_bytes(path)
+        if str(path).startswith(stock):
+            return unchanging(str(path))
+        stat = path.stat()
+        return unchanging(str(path), stat.st_ino, stat.st_mtime_ns) if stat.st_size >= 10 ** 6 else read_bytes(path)
 
     def cached_read_text(path, encoding=None, errors=None, newline=None):
         if encoding is None:
