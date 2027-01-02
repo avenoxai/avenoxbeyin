@@ -15,6 +15,7 @@ Aşağıdaki `scripts/install_v3.py` komutlarını, indirip doğruladığın sü
 | `Git makineye özel kurulum dosyalarını izliyor`, `tracked_machine_files` | [İzlenen makine dosyaları](#doctor-gitte-izlenen-makine-dosyaları) |
 | `Reinstall conflict: managed file changed` | [Öbür makinenin dosyası geldiyse](#kurulum-dosyası-çakışması) |
 | `Oturum kaydı satır sonu`, `receipt_line_endings` | [Satır sonu](#satır-sonu-coreautocrlftrue-ve-receiptler) |
+| `dirty_worktree` ya da `conflict`, dosya hep `.obsidian/workspace.json` | [Dosyayı Git'ten çıkar](#daha-önce-izlenen-kurulum-dosyalarını-ayırmak) |
 | `.gitattributes` eksik ya da `merge=union` uyarısı | [Önerilen `.gitattributes`](#önerilen-gitattributes) |
 | Komutlar iki kasa yolu yazıp duruyor; `runtime belongs to another vault`, `State is bound to another vault path`, `Rebind refused` | Taşıdıysan [Kasayı taşımak](#vaultu-başka-klasöre-ya-da-hesaba-taşımak), taşımadıysan [Öbür makinenin dosyası](#kurulum-dosyası-çakışması) |
 | `Unmanaged file conflict`, `kurulum kaydı yok` | [Eski state yoksa](#eski-statee-artık-ulaşılamıyorsa) |
@@ -128,6 +129,9 @@ __pycache__/
 # Yerel veritabanından üretilen görünümler: her makine kendisininkini üretir
 daily/v3/
 knowledge/v3/
+# Obsidian'ın açık sekmeleri ve Finder kayıtları: her makinede durmadan değişir, eşitlenirse her gün çakışır
+.obsidian/workspace*
+.DS_Store
 ```
 
 `.gitignore`, Git'in zaten izlediği dosyayı bırakmaz; onun için
