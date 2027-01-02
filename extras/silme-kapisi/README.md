@@ -41,7 +41,7 @@ Python 3.11+ yeterlidir. Kanca kayıt tutmaz, ağ veya model kullanmaz. Kaldırm
 - Bash içinden çağrılan `powershell`, `pwsh` ve `cmd` ile silme (`Remove-Item`, `del`, `rd` gibi).
   `-WhatIf` geçer. Ayrı PowerShell aracını ve `[IO.File]::Delete` çağrısını görmez.
 
-`rm` ve `find` için yerel `/tmp` altındaki belirli yollar ve aynı komutta oluşturulan dosyalar serbesttir.
+`rm` ve `find` için yerel `/tmp` ve `$TMPDIR` altındaki belirli yollar ve aynı komutta oluşturulan dosyalar serbesttir.
 `touch`, `cp`, `>>` veya koşullu `>` ile yazılan dosya önceden varsa kanca yine durur.
 Geçici SQLite dosyasındaki işlem ve `/tmp` altında tam yolla verilen Git çalışma ağacını kaldırma geçer.
 
@@ -58,6 +58,6 @@ Geçici SQLite dosyasındaki işlem ve `/tmp` altında tam yolla verilen Git ça
 - `gtimeout`, `caffeinate`, `lxc exec`, `adb shell`, `docker run`, `truncate` ve `>` ile boşaltma
   kapsam dışındadır. `git checkout klasor` sonunda `/` yoksa geçebilir. `/tmp` altına taşınan
   eski dosya da geçici sayılır.
-- `cd` başarılı sayılır. Geçici klasördeki bağlantıları, koşul dallarındaki tüm değişkenleri ve
+- `cd` başarılı, `$TMPDIR` tanımlı sayılır. Geçici klasördeki bağlantıları, koşul dallarındaki tüm değişkenleri ve
   `source` ile değişen yolları izlemez. Tam liste için `kapi.py` içindeki `KOMUTLAR` tablosuna bakın.
 - Zaman aşımı veya kancanın kendi arızası komutu durdurmaz. Alıntı verilip döküm okunamazsa komut durur.

@@ -159,7 +159,9 @@ INCELEME_DURAN = [
     'rm ~/x$$', 'rm x{1..3}', 'rm -rf /tmp/$$/../../home', 'rm /tmp/x$(seq 3)', 'rm -rf /tmp/$(date)', 'rm -rf "/tmp/$(date +../x)"',
     'rm -rf /tmp/$(date +%s && echo ../x)', 'rm -rf /tmp/{1..3,../x}', 'for i in {1..3} ../x; do rm -rf /tmp/$i; done',
     'for i in $(seq 3); do rm x$i; done', 'for i in $(seq -s ../ 3); do rm -rf /tmp/$i; done', 'ssh ev "rm -rf /tmp/x$$"',
-    'echo a >> log-$(date +%F).md; rm log-$(date +%F).md']
+    'echo a >> log-$(date +%F).md; rm log-$(date +%F).md',
+    'rm -rf "$TMPDIR"', 'cd "$TMPDIR" && rm -rf a', 'D=$TMPDIR; cd "$D" && rm -rf a', 'rm -rf "${TMPDIR:-/tmp}"/*', 'rm -rf "$TMPDIR/../home/x"', 'TMPDIR=~/x; rm -rf "${TMPDIR:-/tmp}/a"', 'unset TMPDIR; rm -rf "$TMPDIR/a"',
+    'rm -rf "${D:-/tmp}/a"', 'rm -rf "${TMPDIR:-$HOME}/a"', "ssh ev 'rm -rf \"$TMPDIR/a\"'"]
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -175,7 +177,8 @@ INCELEME_GECEN = [
     'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete',
     'T=/tmp/x.$$; echo a > $T; sort $T; rm -f "$T"', 'D="/tmp/yedek-$(date +%Y%m%d-%H%M%S)"; mkdir $D; rm -rf "$D"', 'D=/tmp/x_$RANDOM; rm -rf $D',
     'rm -f /tmp/x{1..3} /tmp/y{1..3}.txt', 'for i in {1..3}; do rm -f /tmp/x$i.txt; done', 'for i in $(seq 1 $N); do rm -f /tmp/x$i; done',
-    'find /tmp/x$$ -delete', 'cd /tmp/x$$ && rm -rf b']
+    'find /tmp/x$$ -delete', 'cd /tmp/x$$ && rm -rf b',
+    'rm -rf "$TMPDIR/a"', 'cd "$TMPDIR/a" && rm -rf b', 'D="${TMPDIR:-/tmp}/a"; mkdir -p "$D"; rm -rf "$D"', 'D=$(mktemp -d "${TMPDIR:-/tmp}/a.XXXX"); rm -rf "$D"']
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
     def ac(kaliplar, tirnak):
