@@ -810,10 +810,12 @@ class FirstMessagesTest(Case):
                 said += data
             os.close(master)
             return process.wait(timeout=300), said.decode('utf-8').replace('\r\n', '\n')
-        code, said = terminal()
+        code, said = terminal('--index-exclude-dir', 'Danisanlar')
         self.assertEqual(code, 0, said)
         self.assertNotIn('{', said)
-        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klasörler: Finans', '/hooks', 'Settings > Hooks', 'uygulamada aç'):
+        self.assertIn('Aranmayan klasörler: Finans\n', said)
+        self.assertIn('Kasada bu adda klasör yok: Danisanlar.', said)
+        for part in ('Beyin kuruldu: ' + str(self.old), '/hooks', 'Settings > Hooks', 'uygulamada aç'):
             self.assertIn(part, said)
         code, said = terminal('--uninstall')
         self.assertEqual(code, 0, said)

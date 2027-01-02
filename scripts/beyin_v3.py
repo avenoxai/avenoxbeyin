@@ -3145,6 +3145,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                                               if key not in ('pruned', 'pruned_dirs')}
             if any(index_lists):
                 result['index_exclusions_notice'] = 'Klasör hariç tutma listesi kaydedildi; bir sonraki sync ile uygulanır.'
+                absent = index_settings.missing(vault, [*index_lists[0], *index_lists[2]])
+                if absent:
+                    result['index_exclusions_notice'] += (' Kasada bu adda klasör yok: ' + ', '.join(absent) +
+                                                          '. Türkçe harfleriyle, klasördeki gibi yazın.')
             elif index_report is not None and 'error' in index_report:
                 depth, root = index_settings.CONFIG_NAME, index_settings.ROOT_CONFIG_NAME
                 root_error = index_report.get('root_error')
