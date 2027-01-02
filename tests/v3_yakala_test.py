@@ -294,6 +294,18 @@ class YakalaUnitTest(YakalaCase):
         self.assertIn('extract note', first['not'])
         self.assertFalse(list((self.vault / INBOX).rglob('.yakala-ham-*')))
 
+    def test_the_page_title_replaces_the_address_but_not_a_heading_the_person_wrote(self):
+        def extraction(vault, card, found, allow_audio, info, state=None):
+            info['title'] = 'Sayfa başlığı'
+            return 'Metin.', 'http', None
+        for heading, kept in ((None, '# Sayfa başlığı'), ('# Nuri Beyin önerdiği yazı', '# Nuri Beyin önerdiği yazı')):
+            with self.subTest(heading=heading), patch.object(yakala, 'extract', side_effect=extraction):
+                path = self.vault / yakala.capture(self.vault, url='https://ornek.com/' + str(bool(heading)))['path']
+                if heading:
+                    path.write_text(re.sub('(?m)^# .*$', heading, path.read_text(encoding='utf-8')), encoding='utf-8')
+                self.isle(path.stem)
+                self.assertEqual(yakala.read_card(path)[1].split('\n', 1)[0], kept)
+
     def clipped(self, name, url, text, heading='Icerik', **fields):
         path = self.vault / INBOX / (name + '.md')
         path.parent.mkdir(parents=True, exist_ok=True)

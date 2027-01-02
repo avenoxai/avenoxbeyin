@@ -3072,7 +3072,8 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             entry['ek_urller_yerel'] = local  # references only: never fetched here, the skill says not to open them
         try:
             if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).lower().startswith(('http://', 'https://'))):
-                body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
+                # Only the address that stood in for a title: a heading the person wrote stays.
+                body = re.sub(r'\A# *(?:https?://.*)?$', lambda _m: '# ' + _first_line(info['title'], 160), body, flags=re.I | re.M)
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
             if text:
                 _local_only(vault, raw.parent)
