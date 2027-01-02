@@ -919,7 +919,7 @@ class HookInstallerTest(unittest.TestCase):
                 self.assertEqual(self.lifecycle('Stop', name, **stops), {})
                 self.assertEqual(self.lifecycle('Stop', name), {})
 
-    def test_codex_search_ignores_tabs_and_annotation_metadata(self):
+    def test_search_ignores_editor_context_and_annotation_metadata(self):
         engine = self.seed()
         tabs = ''
         for name in ('bahce', 'butce', 'gezi', 'spor', 'tarif'):
@@ -949,6 +949,16 @@ class HookInstallerTest(unittest.TestCase):
         for raw in (header + '[', header + '[null]' + end, 'example: ' + selection, 'plain' + ide,
                     selection.split(end)[0], header + '[{"text":"x","annotation":7}]' + end):
             self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
+        # Claude Code's VS Code extension puts the open file and the selected lines above the typed line.
+        opened = '<ide_opened_file>The user opened the file /v/notes/bahce.md in the IDE.</ide_opened_file>'
+        selected = '<ide_selection>The user selected the lines 1 to 2:\nSynthetic tarif plani.\n</ide_selection>'
+        for i, raw in enumerate((opened + '\n' + question, opened + '\n' + selected + '\n' + question)):
+            text = self.lifecycle('UserPromptSubmit', f'claude-{i}', prompt=raw)['hookSpecificOutput']['additionalContext']
+            self.assertIn('notes/task.md', text)
+            self.assertNotIn('plani', text)
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'claude-thanks', prompt=opened + '\nteşekkürler'), {})
+        for raw in (selected, 'Explain ' + opened, opened + '<ide_selection>'):
+            self.assertIn('<ide_', self.hook._retrieval_query('claude', {'prompt': raw}))
         for end in ('\n', '\r\n'):
             pasted = {'prompt': end.join(('Şuna bak', '<pasted_content id="b2f1">', 'Bulut fırını', '</pasted_content id="b2f1">'))}
             self.assertEqual(self.hook._retrieval_query('claude', pasted), 'Şuna bak' + end + 'Bulut fırını' + end)

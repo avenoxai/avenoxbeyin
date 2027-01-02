@@ -427,14 +427,16 @@ def prompt_text(payload):
     return ""
 
 
+# The open file and the selected lines, which Claude Code's VS Code extension puts above the typed line.
+_IDE_BLOCKS = _pattern(r'\A(?:\s*<(ide_opened_file|ide_selection)>.*?</\1>)+\s*(?=\S)', re.S)
 _PASTE_MARK = _pattern(r'^</?pasted_content(?: id="[^"\r\n]*")?>[ \t]*(?:\r?\n|\Z)', re.M)
 
 
 def _retrieval_query(harness, payload):
     """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
     text = prompt_text(payload)
-    if harness == 'claude' and '<pasted_content' in text:
-        return _PASTE_MARK.sub('', text)
+    if harness == 'claude':
+        return _PASTE_MARK.sub('', _IDE_BLOCKS.sub('', text))
     if harness == 'codex' and text.lstrip().startswith('# Context from my IDE setup:'):
         # A code selection can contain the same heading. The request comes last.
         _, heading, request = text.rpartition('## My request for Codex:')
