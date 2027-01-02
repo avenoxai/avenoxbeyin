@@ -1060,6 +1060,9 @@ def hook_reconcile_lines(result):
             lines.append('    Yeni: ' + plain_text(after))
     if any(entry.get('changes') for entry in files):
         lines.append('Eski komutlar bu makinenin Python ve vault yollarıyla değiştirildi.')
+    if _rows(result, 'trust_review_files'):
+        lines.append('Codex değişen kancaları siz onaylayana kadar çalıştırmaz: terminalde /hooks yazın, masaüstünde Settings > '
+                     'Hooks bölümünü açın.')
     return lines + kept_lines
 
 

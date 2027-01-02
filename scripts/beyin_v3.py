@@ -1813,6 +1813,9 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
               "reconciled_count": sum(row["reconciled"] for row in done), "files": done, **kept_pin}
     if refused or unreadable_files:
         result["unreadable_files"] = refused + [name for name in unreadable_files if name not in refused]
+    # Codex skips a changed hook until it is approved again.
+    if any(row["file"] == ".codex/hooks.json" for row in done):
+        result["trust_review_files"] = [".codex/hooks.json"]
     return result
 
 
