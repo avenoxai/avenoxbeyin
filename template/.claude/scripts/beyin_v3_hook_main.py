@@ -878,6 +878,20 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     return {"decision": decision, "reason": reason}
 
 
+def _codex_decision_cue(prompt):
+    """A narrow cue for an explicit commitment, never a decision or permission to save by itself."""
+    from beyin_v3 import sensitive_fold
+    text = prompt.strip()
+    if not text or len(text) > 400 or '\n' in text or '?' in text:
+        return False
+    folded = sensitive_fold(text)
+    return re.search(
+        r"^(?:i (?:have )?decided to\b|(?:ok(?:ay)?|agreed)[ ,.!]+i will\b|"
+        r"i(?:'|’)ve decided to\b|(?:ok(?:ay)?|agreed)[ ,.!]+i(?:'|’)ll\b|"
+        r"tamam\b.{1,240}\b(?:deneyeyim|deneyecegim|yapacagim|uygulayacagim)\b)", folded
+    ) is not None
+
+
 def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None, gate=None):
     """Ask once per edit window for a receipt and once for any missing learning note."""
     if harness == "hermes":  # its plugin reminds by itself; only [kaydetme] is kept here, also from the first message
@@ -901,6 +915,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         base = folder / digest
         done, kdone = base.with_suffix(".done"), base.with_suffix(".kdone")
         edited = base.with_suffix(".edited")
+        decision_cue = base.with_suffix(".decision")
+        decision_enabled = (harness == "codex" and bridge_cli is None and gate
+                            and os.environ.get("BEYIN_V3_CODEX_DECISION_REMINDER") == "1")
         pending_receipt = base.with_suffix(".pending-receipt")
         pending_knowledge = base.with_suffix(".pending-knowledge")
         context_mode = gate and _defer_reminder(harness, bridge_cli)
@@ -925,10 +942,17 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                 if gate:
                     done.touch()
                     kdone.touch()
-                    for path in (edited, pending_receipt, pending_knowledge):
+                    for path in (edited, decision_cue, pending_receipt, pending_knowledge):
                         remove_file(path)
                 remove_file(base.with_suffix(".pending-context-fill"))
                 return None
+            if decision_enabled and payload.get("turn_id") and not reminder_opt_out(folder, digest):
+                from beyin_v3_chat_trace import _human_content
+                from beyin_v3_corrections import _automated
+                if (_human_content(payload) and _codex_decision_cue(prompt_text(payload))
+                        and not _automated(harness, payload)):
+                    # The prompt hook is the only source of this cue. Keep a turn ID and time, never its text.
+                    atomic(decision_cue, {"turn": payload["turn_id"], "at": time.time()})
             if not deferred or not (pending_receipt.is_file() or pending_knowledge.is_file()):
                 return None
         if reminder_opt_out(folder, digest):
@@ -959,7 +983,26 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             # The global bridge keeps its editor-only window (#500): no transcript read there.
             shell = _shell_edit(payload, vault, state, harness) if bridge_cli is None else None
             if shell is None:
-                return None
+                if not (decision_enabled and payload.get("turn_id") and decision_cue.is_file()):
+                    return None
+                cue = json.loads(decision_cue.read_text(encoding="utf-8"))
+                if cue["turn"] != payload["turn_id"]:
+                    return None
+                since = float(cue["at"])
+                session = digest[:24]
+                if _get_session_receipts(Path(state) / "memory.sqlite3", harness, session, since, session_id):
+                    return None
+                reason = _local_cli(
+                    "Check whether the current turn contains an explicit user decision worth keeping. "
+                    "Only save it if appropriate under the vault's privacy and memory rules. "
+                    "If saved, verify the note and use "
+                    f"python3 beyin.py receipt --harness codex --session {session} "
+                    "--event-id EVENT_ID --summary SUMMARY --ref PATH. "
+                    "If there is nothing to save or access is unavailable, do not create a receipt."
+                    + RECEIPT_LEARNING_GUIDANCE
+                )
+                return _receipt_reminder_result(done, pending_receipt, event, False, reason,
+                                                harness=harness, window=since, payload=payload)
             atomic(edited, {"at": shell["at"], "knowledge": True} if shell["knowledge"] else {"at": shell["at"]})
             os.utime(edited, (shell["at"], shell["at"]))
             _queue_observed_edit(vault, state, payload, harness, grant_origin)

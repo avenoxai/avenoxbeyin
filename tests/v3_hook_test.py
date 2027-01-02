@@ -1178,6 +1178,47 @@ class HookInstallerTest(unittest.TestCase):
                     stop = self.lifecycle('Stop', name)
                     self.assertEqual(stop, {}) if silent else self.assertIn('Learnings were reported', stop['reason'])
 
+    def test_codex_chat_decision_reminder_without_edits(self):
+        engine = self.seed()
+        self.env['BEYIN_V3_CODEX_DECISION_REMINDER'] = '1'
+        decision = 'Okay, I will try the quiet mode tomorrow.'
+        for name, prompt, extra in (
+            ('decision', decision, {}),
+            ('turkish', 'Tamam, sabah sessiz modu deneyeyim.', {}),
+            ('quote', '> Okay, I will try the quiet mode tomorrow.', {}),
+            ('question', 'Should I try the quiet mode?', {}),
+            ('optout', decision + ' [nosave]', {}),
+            ('automated', decision, {'originator': 'codex_exec'}),
+        ):
+            with self.subTest(name=name):
+                self.lifecycle('UserPromptSubmit', name, 'codex', prompt=prompt, turn_id='one', **extra)
+                stop = self.lifecycle('Stop', name, 'codex', turn_id='one')
+                if name in ('decision', 'turkish'):
+                    self.assertEqual(stop.get('decision'), 'block')
+                    self.assertIn('user decision', stop['reason'])
+                    self.assertEqual(self.lifecycle('Stop', name, 'codex', turn_id='one'), {})
+                    note = f'knowledge/{name}.md'
+                    engine.note_create(note, 'Try quiet mode tomorrow.', {'id': name})
+                    receipt = engine.receipt(f'save-{name}', 'Recorded.\nLearned: none (routine).',
+                                             [note], 'codex', session=session_key(name))
+                    self.assertIsNotNone(receipt)
+                    self.assertTrue((self.vault / note).is_file())
+                    self.assertEqual(self.lifecycle('Stop', name, 'codex', turn_id='one', stop_hook_active=True), {})
+                else:
+                    self.assertEqual(stop, {})
+        name = 'already-recorded'
+        self.lifecycle('UserPromptSubmit', name, 'codex', prompt=decision, turn_id='one')
+        engine.receipt(name, 'Recorded.\nLearned: none (routine).', ['notes/task.md'],
+                       'codex', session=session_key(name))
+        self.assertEqual(self.lifecycle('Stop', name, 'codex', turn_id='one'), {})
+        name = 'new-turn'
+        self.lifecycle('UserPromptSubmit', name, 'codex', prompt=decision, turn_id='one')
+        self.lifecycle('UserPromptSubmit', name, 'codex', prompt='Thanks!', turn_id='two')
+        self.assertEqual(self.lifecycle('Stop', name, 'codex', turn_id='two'), {})
+        del self.env['BEYIN_V3_CODEX_DECISION_REMINDER']
+        self.lifecycle('UserPromptSubmit', 'off', 'codex', prompt=decision, turn_id='one')
+        self.assertEqual(self.lifecycle('Stop', 'off', 'codex', turn_id='one'), {})
+
     def test_stop_receipt_reminder_passes_without_edits(self):
         self.assertEqual(self.lifecycle('Stop', 'no-edits'), {})
         # The global bridge (--metadata-only) keeps no reminder state.
