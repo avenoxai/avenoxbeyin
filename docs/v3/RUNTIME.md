@@ -50,6 +50,7 @@ Alan ana sayfaları: [WORKSPACE-HOMEPAGES.md](WORKSPACE-HOMEPAGES.md).
 - Jev'e gönderilmeyen notun başlığı (`remote_allowed: false`, `sensitivity: sensitive`, `.beyin-remote.json`, `daily/`) yalnız kendisi de yerelde tutulan bir MOC'a yazılır (`skipped.local_only`). Hepsini listelemek için MOC'un ön bilgisine `remote_allowed: false` ekle.
 - Etiket ön bilgideki `title`, yoksa kod bloğu dışındaki ilk H1, o da yoksa dosya adıdır. Yolunda `[`, `]`, `|`, `#`, `^`, satır sonu veya MOC işareti geçen not bağlanamaz (`skipped.unlinkable`).
 - Kapsam dosyası değişince `moc` komutunu yeniden çalıştır. Değişiklik yoksa dosyaya yazılmaz.
+- Haritadaki bir notu sonradan gizler, taşır ya da silersen harita, `moc` yeniden çalışana kadar aramaya ve bağlama girmez.
 - Dosya yazımdan hemen önce yeniden karşılaştırılır; bu arada değiştiyse yazılmaz ve komutu yeniden çalıştırman istenir. Obsidian Beyin kilidini kullanmaz: bir editör dosyayı tam yeniden adlandırma anında yeni bir dosyayla değiştirirse bu engellenemez.
 
 ## Proje klasörü kapsamlarını yönetme
