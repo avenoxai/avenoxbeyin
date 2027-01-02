@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from v3_homepage_create_test import Applications, selection
 from v3_homepage_boundaries_test import ROOT, SyncEngine, parse, render
+from beyin_v3 import render_context
 from beyin_v3_homepages import CELL
+from beyin_v3_search import context_for
 
 
 class HomepageTest(Applications):
@@ -51,6 +53,18 @@ class HomepageTest(Applications):
                          selections=[selection('notes/aksam.md', 'gorusme')]))
         self.assertTrue(page.read_text(encoding='utf-8').startswith(
             text.replace('  - plan\n', '  - plan\nworkspace_homepage: true\n') + '\n## Seçilen bilgiler\n'))
+
+    def test_the_agent_reads_the_values_without_the_hidden_marks(self):
+        self.cli('sync')
+        for way, context in (('hook', context_for(self.engine.store, 'claude', 'başvurularım sayfasında adres ne', project='kariyer')),
+                             ('context', self.engine.store.retrieve('başvurularım adres', explicit=True))):
+            with self.subTest(way):
+                shown = render_context(context, 5000)[0]
+                self.assertIn('**adres:** Eski adres _(düzenlenebilir)_', shown)
+                self.assertIn('Serbest metnim.', shown)
+                for hidden in ('beyin-field', 'beyin-homepage-create', 'homepage_dependencies', 'homepage_scope'):
+                    self.assertNotIn(hidden, shown)
+        self.assertEqual(len(CELL.findall(self.home.read_text(encoding='utf-8'))), 3)
 
     def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
         def page():

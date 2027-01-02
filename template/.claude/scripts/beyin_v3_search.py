@@ -109,10 +109,22 @@ _REMEMBERED = re.compile(r"\b(?!(?:artik|plastik|klasik|otomatik|grafik|pratik|e
                          r"(?:\w{2,}[dt][iu]k|\w{2,}m[iu]s(?:t[iu][kmn]?|[iu][mz])|\w+[iu]yordu\w*|\w+[ae]cakt[iu]\w*|ney[dt]i|kimdi|"
                          r"hangisiydi|neresiydi|nere[dy]e?ydi|zamandi|hatirlat|kacti|kactaydi|kadardi|did (?:we|i)|our)\b")
 
+# Around each value a workspace homepage shows: some 200 letters for the sync, none for a reader.
+_HOMEPAGE_MARKS = re.compile(r"<!-- /?beyin-(?:field|homepage-create)\b.*?-->")
+
+
+def _readable(payload):
+    """An indexed record as it is searched and delivered. Every other reader of a homepage checks its marks."""
+    record = stored_record(payload)
+    if record.get("workspace_homepage") is True:
+        record["text"] = _HOMEPAGE_MARKS.sub("", record.get("text") or "")
+    return record
+
+
 INDEX = "search.sqlite3"
 # Another way to read words is another index: the version holds what this release makes of a few. Not the Unicode
 # version: with two Pythons on one computer each would build the index of the other again.
-_PROBE = "Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını"
+_PROBE = _readable('{"workspace_homepage": true, "text": "<!-- beyin-field:{} -->19 ekimde<!-- /beyin-field --> Kütüphanesindeki notlarımızı güncellediler, kutudakini; running tests İstanbul ŞEHİR 2026 kurulmalı D-68 2026_481 2026-12-03 3 ocakta lab 4 plan-2026-11-04 izni kağıdı kilide cüzdanını"}')["text"]
 PASSAGE = 900  # characters
 TEXT_CHARS = 3_600_000  # leading text of a note that is searched
 BITS = 13  # a passage is note << BITS | its number
@@ -249,7 +261,7 @@ def _step(db, seconds, rebuild=False):
             db.execute("DELETE FROM notes WHERE id=?", (id,))
         if payload is not None:
             try:
-                _add(db, id, stored_record(payload), digest, rows)
+                _add(db, id, _readable(payload), digest, rows)
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):  # an odd row costs only itself
                 db.execute("INSERT INTO notes(id, digest, level, replaces, updated, words) VALUES (?,?,?,0,'','1')", (id, digest, NOBODY))
         edges += 1
@@ -698,7 +710,7 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
         for _, id, digest, *_ in rows:
             payload = (db.execute("SELECT payload FROM vault.records WHERE id=?", (id,)).fetchone() or (None,))[0]
             if payload and id not in gone and hashlib.sha256(payload.encode("utf-8", "surrogatepass")).digest() == digest:
-                records.append(stored_record(payload))
+                records.append(_readable(payload))
         # A homepage is made of other notes: it is put together before anything is read in it.
         unread = automatic and not store._homepage_dependent(records)
         fresh = records if unread else eligible(records)
