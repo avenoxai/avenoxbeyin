@@ -8,17 +8,19 @@
     },
     {
       "id": "local-skill-additions",
+      "before": "3.19.0",
       "condition": "always",
       "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
     },
     {
       "id": "threads-parked-section",
+      "before": "3.33.0",
       "condition": "always",
       "text": "Threads.md içinde ## Beklemede, ## Parked ya da ## On hold başlıklı bir bölümün varsa konuları artık açılışta tek tek görünmez, yalnız sayıları yazar. Her oturumda görmek istediğin konuyu aktif bölüme al ya da başlığın adını değiştir."
     },
     {
       "id": "restart-hermes-backend",
-      "condition": "always",
+      "condition": "file_exists:hermes-local-context.json",
       "component": "adapters/hermes",
       "text": "Hermes profilinde Beyin eklentisi etkinse çalışan işleri bitirdikten sonra o profilin gateway servisini yeniden başlat veya elle başlattığın serve/Desktop arka ucunu kapatıp yeniden aç. Beyin bunu otomatik yapmaz."
     }

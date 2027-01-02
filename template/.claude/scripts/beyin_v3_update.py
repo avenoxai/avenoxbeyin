@@ -244,7 +244,9 @@ def _filter_after_update_steps(steps, vault, state, result, excluded=()):
         cond = step.get('condition')
         conds = step.get('conditions', ['always']) if cond is None else [cond]
         try:
-            matched = isinstance(conds, list) and conds and all(
+            # `before` names the release that brought the change: whoever updates from a later one was told then.
+            told = 'before' in step and version(result['from_version']) >= version(step['before'])
+            matched = not told and isinstance(conds, list) and conds and all(
                 _evaluate_condition(c, vault, state, result) for c in conds)
         except Exception:
             # Runs after the journal is applied: an optional notice never turns an update into a failure.

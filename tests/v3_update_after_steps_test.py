@@ -13,6 +13,7 @@ class UpdateAfterStepsTest(InstalledUpdate):
     changed = False
 
     def test_shipped_update_preserves_doctor_guide_and_advises_hermes_restart(self):
+        (self.state / 'hermes-local-context.json').write_text('{}', encoding='utf-8')  # the plugin writes it in Hermes
         result = self.cli('update', '--package', self.package)
         self.assertEqual(result['status'], 'updated')
         step, = [row for row in result['after_update_steps'] if row['id'] == 'restart-hermes-backend']
@@ -30,9 +31,10 @@ class UpdateAfterStepsTest(InstalledUpdate):
             for path in ('PI.md', 'OPENBOT.md', 'PREFERENCES.md'):
                 self.assertNotIn(f'`docs/v3/{path}`', skill)
 
-    def test_shipped_hermes_step_follows_the_hermes_exclusion(self):
+    def test_shipped_hermes_step_follows_the_use_and_the_exclusion_of_hermes(self):
         # The group excludes Hermes too; another adapter's exclusion does not.
-        for number, excluded in enumerate((['adapters/hermes'], ['adapters'], ['adapters/kiro']), start=2):
+        used = self.state / 'hermes-local-context.json'
+        for number, excluded in enumerate(([], ['adapters/hermes'], ['adapters'], ['adapters/kiro']), start=2):
             with self.subTest(excluded=excluded):
                 (self.vault / '.beyin-exclusions.json').write_text(
                     json.dumps({'excluded_components': excluded}), encoding='utf-8')
@@ -51,6 +53,17 @@ class UpdateAfterStepsTest(InstalledUpdate):
                 ids = [row['id'] for row in result.get('after_update_steps', [])]
                 self.assertIn('local-skill-additions', ids)
                 self.assertEqual('restart-hermes-backend' in ids, excluded == ['adapters/kiro'])
+                used.write_text('{}', encoding='utf-8')
+
+    def test_news_of_an_older_release_is_not_told_again(self):
+        steps = json.loads((ROOT / 'after-update.json').read_text(encoding='utf-8'))['steps']
+
+        def told(old):
+            return [step['id'] for step in self.module._filter_after_update_steps(
+                steps, self.vault, self.state, {'from_version': old})]
+        self.assertEqual(told('3.18.0'), ['local-skill-additions', 'threads-parked-section'])
+        self.assertEqual(told('3.20.0'), ['threads-parked-section'])
+        self.assertEqual(told('3.33.0'), [])
 
     def conditions(self, *expected):
         # Make traversal tempting. A missing outside file proves nothing.
