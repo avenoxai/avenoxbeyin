@@ -81,8 +81,8 @@ zamanlayıcısına `python3 /tam/yol/beyin.py yedek al` ekleyebilirsin. Aynı an
 gönderim ertelenir. Büyük kasalarda bu işi bilgisayarı az kullandığın saate ayarla. Tur sırasında yedek kodu çalışmaz,
 arka plan işi ise disk ve işlemci kullanır.
 
-- Markdown, düz metin, CSV, PDF, DOCX, XLSX, PPTX, yaygın resim, ses ve video dosyaları, özel notlar, makbuzlar ve
-  makbuz gizlilik işaretleri dahildir. Tüm klasörün birebir kopyası değildir. Önizlemeyi kontrol et.
+- Markdown, Obsidian'ın `.canvas` ve `.base` dosyaları, düz metin, CSV, PDF, DOCX, XLSX, PPTX, yaygın resim, ses ve
+  video dosyaları, özel notlar, makbuzlar ve makbuz gizlilik işaretleri dahildir. Tüm klasörün birebir kopyası değildir. Önizlemeyi kontrol et.
 - Gizli dosyalar, yerel ayarlar, anahtar ve kimlik bilgileri için yaygın dosya adları, çalıştırma talimatları,
   kod klasörleri, bağlantılar, alt Git depoları ve yerel durum dışarıda kalır. Dosya içeriğine göre sır taraması yapılmaz.
   Yerel durumdaki yedek ayarı ve önbellek adları ve özetleri içerir. Bu klasörü de özel tut.

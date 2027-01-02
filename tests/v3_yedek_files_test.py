@@ -31,7 +31,7 @@ class BackupFilesTest(unittest.TestCase):
 
     def test_data_only_with_private_notes_and_receipt_markers(self):
         receipt = 'receipts/' + 'a' * 64 + '.md'
-        names = ['Private/note.md', 'daily/2026-01-01.md', 'companion/Rules.md', 'attachments/img.PNG',
+        names = ['Private/note.md', 'daily/2026-01-01.md', 'companion/Rules.md', 'attachments/img.PNG', 'Plan.canvas', 'Kitaplar.base',
                  receipt, receipt + '.private-0.json', receipt + '.view-provenance.json']
         for name in names:
             self.put(name)

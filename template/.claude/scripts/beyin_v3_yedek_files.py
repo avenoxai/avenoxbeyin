@@ -16,7 +16,7 @@ from beyin_v3_source_paths import EXCLUDED_FILES
 
 _WINDOWS = os.name == 'nt'
 MAX_BYTES = 48 << 20
-EXTENSIONS = ('.md', '.markdown', '.txt', '.csv', '.pdf', '.docx', '.xlsx', '.pptx',
+EXTENSIONS = ('.md', '.markdown', '.canvas', '.base', '.txt', '.csv', '.pdf', '.docx', '.xlsx', '.pptx',
               '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.avif',
               '.mp3', '.m4a', '.wav', '.ogg', '.flac', '.mp4', '.mov', '.webm')
 # A receipt without its privacy markers can disclose private note summaries on a fresh install.
