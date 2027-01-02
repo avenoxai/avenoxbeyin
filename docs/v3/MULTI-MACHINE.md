@@ -401,16 +401,22 @@ klasörü başka bir işletim sistemi hala açıyorsa bunu yapma, [bir sonraki b
 bak.
 
 1. Kasayı yedekle.
-2. Planı al; hiçbir şey yazmaz:
+2. Planı al; hiçbir şey yazmaz ve kaydı olmayan Beyin dosyalarını `Unmanaged file conflict` ile sayar:
 
    ```text
    python3 scripts/install_v3.py --vault "/yol/Beynim" --plan
    ```
 
-3. Mesajda `Unmanaged file conflict` ile başlayan her dosyayı, klasör düzenini koruyarak kasanın **dışına** taşı.
-   Silme; kendi eklediğin satırlar yalnız orada kalır. `G\u00fcncelle` görünen ad `Güncelle`dir.
-4. Komutu `--plan` olmadan çalıştır, sonra kasada `python3 beyin.py doctor --json` çıktısında `hook_paths` altındaki `status` değerinin `ok` olduğuna bak.
-5. Kendi satırlarını geri ekle. Bir skill'e eklediğin metnin yeri `.agents/skills-local/SKILL_ADI.md` dosyasıdır.
+3. Kur. `--restore-changed` bu dosyaların kopyasını state klasöründeki `changed-files/` altına alır, yerlerine paketinkini
+   yazar:
+
+   ```text
+   python3 scripts/install_v3.py --vault "/yol/Beynim" --restore-changed
+   ```
+
+   Yine de sayılan dosya varsa onu kasanın **dışına** taşı ve komutu yinele.
+4. Kasada `python3 beyin.py doctor --json` çalıştır; `hook_paths` altındaki `status` değeri `ok` olmalıdır.
+5. Kendi satırlarını kopyadan geri ekle. Bir skill'e eklediğin metnin yeri `.agents/skills-local/SKILL_ADI.md` dosyasıdır.
 
 Başka cihazdan gelen kasada `beyin.py update` çalıştırma; doğruladığın paketin kurucusunu kullan.
 

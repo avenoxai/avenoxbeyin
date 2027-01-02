@@ -1649,7 +1649,11 @@ Before cloning, installing or building code check that the target is outside the
         elif not item and current is not None and not already:
             legacy = (current_hash in legacy_skill_hashes.get(name, ()) or
                       stock_legacy_runner(name, current_hash, legacy_hashes.get(name)))
-            if name not in USER_REGION_FILES and name != ".beyin-version" and not legacy:
+            if name in USER_REGION_FILES or name == ".beyin-version" or legacy:
+                pass
+            elif restore_changed:  # Beyin's files of another computer, or of a lost install record
+                changed_copies[name] = current
+            else:
                 conflicts.append("Unmanaged file conflict " + name)
     stale_bytecode, shadows = import_bypasses(vault, set(planned) | set(manifest.get("files", {})))
     conflicts.extend("Unmanaged file conflict " + name for name in shadows)
@@ -1678,7 +1682,9 @@ Before cloning, installing or building code check that the target is outside the
                          ".agents/skills-local/<skill>.md")
         if steps:
             message += ". Nothing was changed: " + "; ".join(steps)
-        raise ValueError(message)
+        conflict = ValueError(message)
+        conflict.unrecorded = any("Unmanaged file conflict " + name in conflicts for name in planned)
+        raise conflict
     next_manifest = deepcopy(manifest)
     if taken_out:
         next_manifest["files"].pop(".claude/settings.json", None)
@@ -1755,7 +1761,8 @@ Before cloning, installing or building code check that the target is outside the
         if name == PERSON_TEMPLATE_PATH or name in removed: continue
         if "agents_block" in user_excluded and name in ("AGENTS.md", "CLAUDE.md"): continue
         record, path = manifest["files"].get(name, {}), vault / name
-        original = record["original"] if "original" in record else encode(path.read_bytes() if path.exists() else None)
+        original = record["original"] if "original" in record else encode(
+            path.read_bytes() if path.exists() and name not in changed_copies else None)
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
     # Keep each linked skill's recorded hash in sync with its target (#1101).
     for name in skill_mirror_links(vault, next_manifest["files"]):
@@ -2308,8 +2315,8 @@ def main():
                         help="this vault was moved or renamed: bind the --state index to its new path "
                              "(refused while the old path still exists; the index is backed up first)")
     parser.add_argument("--restore-changed", action="store_true",
-                        help="where Beyin's own text was changed (its AGENTS.md block, a managed skill), keep a copy "
-                             "of that version in the state folder and put the installed text back")
+                        help="where Beyin's own text was changed (its AGENTS.md block, a managed skill) or its files came "
+                             "from another computer, keep a copy in the state folder and put the installed text back")
     parser.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                         help="keep folders of this name out of the index from the first scan on "
                              "(state/index.json, as beyin.py preferences --index-exclude-dir); repeatable")
@@ -2406,6 +2413,12 @@ def main():
         elif "managed file changed" in message and "--restore-changed" not in message and not args.restore_changed and not getattr(exc, "inseparable", False):
             message += ("\nKurulu metne dönmek için aynı komutu --restore-changed ekleyerek çalıştır. Değiştirdiğin hal "
                         "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
+        if getattr(exc, "unrecorded", False):
+            error["hint"] = ("Bu dosyalar burada bir kurulum kaydında yok. Başka bilgisayardan eşitlenen ya da kaydı silinmiş bir "
+                             "Beyin'den kaldılarsa aynı komutu --restore-changed ekleyerek çalıştır: kopyaları state klasörüne "
+                             "alınır, yerlerine bu paketin dosyaları kurulur, notlarına dokunulmaz. Aynı klasörü iki işletim "
+                             "sistemi açıyorsa önce oku: "
+                             "https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md")
         if at_terminal(sys.stderr):
             show([message or type(exc).__name__, *filter(None, [error.get("hint")])], sys.stderr)
         else:
