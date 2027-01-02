@@ -240,6 +240,18 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(report['status'], 'active')
         self.assertEqual(report['sensitive_review'], {'dirs': [{'dir': 'Personal-Finance', 'notes': 1}]})
 
+    def test_a_name_that_no_folder_has_is_said_and_a_completed_one_is_taken(self):
+        self.new_vault('Danışanlar', 'Projects')
+        for mode in (('--plan',), ()):
+            scope = self.installer(*mode, '--index-exclude-dir', 'Danisanlar')['index_scope']
+            self.assertEqual(scope['missing'], ['Danisanlar'])
+        said = self.beyin('preferences', '--index-exclude-dir', 'Danisanlar')
+        self.assertIn('klasör yok: Danisanlar.', said['index_exclusions_notice'])
+        said = self.beyin('preferences', '--index-include-dir', 'Danisanlar/', '--index-exclude-dir', 'Danışanlar/')
+        self.assertNotIn('klasör yok', said['index_exclusions_notice'])
+        self.assertEqual(self.saved(), {'schema': 1, 'excluded_dirs': ['Danışanlar']})
+        self.assertNotIn('missing', self.installer()['index_scope'])
+
     def test_install_without_the_option_writes_no_list_and_excludes_nothing(self):
         self.new_vault('🔐 400-Vault')
         result = self.installer()

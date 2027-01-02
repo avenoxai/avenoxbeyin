@@ -268,12 +268,24 @@ def prune(root, directory, dirs, keys, report, root_dir_keys=frozenset()):
     return kept
 
 
+def missing(vault, names):
+    """The names that no folder of the vault has: a typo, or Turkish letters typed without their marks."""
+    left = {dir_key(name.rstrip('/\\')): name for name in names}
+    for _, dirs, _ in os.walk(vault) if left else ():
+        for name in dirs:
+            left.pop(dir_key(name), None)
+        if not left:
+            break
+    return list(left.values())
+
+
 def plan_lists(state, vault, add=(), remove=(), root_add=(), root_remove=()):
     """Validate both edits before writing. Only a newly protected name can be repaired by removal."""
     def edit(current, filename, field, check_names, added, removed):
         names, error, _ = current
         if error is not None and not error.startswith(READ_BACK):
             raise ValueError(f'{filename} in the runtime state is invalid ({error}); fix or remove it first')
+        added, removed = ([name.rstrip('/\\') for name in each] for each in (added, removed))  # Tab completion adds a slash
         dropped = set(map(dir_key, removed))
         kept = [name for name in names if dir_key(name) not in dropped]
         kept.extend(unicodedata.normalize('NFC', name) for name in added)

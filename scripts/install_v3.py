@@ -1946,9 +1946,10 @@ def index_scope(vault, state, add=(), root_add=()):
             names, root_names = index_settings.plan_lists(state, vault, add, (), root_add)
             error, root_error = error if not add else None, root_error if not root_add else None
         found = index_settings.sensitive_folders(vault, names + root_names)
+        absent = index_settings.missing(vault, names + root_names)
     report = {'excluded_dirs': names, 'root_excluded_dirs': root_names,
               'error': error or root_error and f'{index_settings.ROOT_CONFIG_NAME}: {root_error}',
-              'root_error': root_error, 'skipped': found['skipped']}
+              'root_error': root_error, 'skipped': found['skipped'], 'missing': absent}
     report = {key: value for key, value in report.items() if value}
     if found['review']:
         report['review'] = found['review']
@@ -2210,8 +2211,13 @@ def install_lines(result, vault):
         lines.append("Aynı adlı kendi skill'lerin olduğu gibi kaldı: " + ", ".join(own))
     scope = result.get("index_scope") or {}
     closed = [*scope.get("skipped", ()), *scope.get("excluded_dirs", ()), *scope.get("root_excluded_dirs", ())]
+    absent = scope.get("missing", ())
+    closed = [name for name in dict.fromkeys(closed) if name not in absent]
     if closed:
-        lines.append("Aranmayan klasörler: " + ", ".join(dict.fromkeys(closed)))
+        lines.append("Aranmayan klasörler: " + ", ".join(closed))
+    if absent:
+        lines.append("Kasada bu adda klasör yok: " + ", ".join(absent) + ". Aranmasın istediğin klasörün adını Türkçe "
+                     "harfleriyle, klasördeki gibi yaz.")
     if scope.get("review"):
         lines.append("Adı özel görünen ama aranan klasörler: " + ", ".join(scope["review"]) + ". Aranmasın istersen kasa "
                      "klasöründe: " + python + " beyin.py preferences --index-exclude-dir \"" + scope["review"][0] +
