@@ -37,7 +37,7 @@ Düzenlenebilir değerleri bu notta değiştirebilirsin; değişiklikler olağan
 **Kişisel notum:** yol süresini ve adresi sor
 ```
 
-Kaynak modunda her değerin iki yanında gizli HTML yorumları görürsün. Bunları değiştirme; yalnız aradaki değeri düzenle.
+Kaynak modunda her değerin iki yanında gizli HTML yorumları görürsün. Bunları değiştirme; yalnız aradaki değeri düzenle. Arama ve ajana giden bağlam işaretleri göstermez.
 
 ### Koşullar
 

@@ -3022,7 +3022,7 @@ def context_project(vault, query):
 
 # Omit index bookkeeping and defaults. A note must never supply its own local_feedback.
 _BOOKKEEPING = ("source_sha256", "revision", "created", "modified", "visibility", "supersedes", "workspace_readers",
-                "local_feedback")
+                "local_feedback", "homepage_dependencies", "homepage_scope_sha256")
 _DEFAULTS = {"kind": "note", "facts": {}, "project": None}
 
 
