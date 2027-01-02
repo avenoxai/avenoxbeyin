@@ -2632,19 +2632,24 @@ def _asked(query, record):
     return list(query) if isinstance(query, tuple) else [query]
 
 
+@functools.lru_cache(maxsize=16)
+def _blocks(text):
+    from beyin_v3_passage import split_blocks
+    return split_blocks(text)
+
+
 def _locate_matching_passage(text, query, project=None, reach=0, near=None):
     """Best block, of the passage `near` if there is one, and the center to keep when even that block needs clipping."""
     if not query or not isinstance(query, str) or not text:
         return None
     try:
-        from beyin_v3_passage import split_blocks
         ignored = STOPWORDS | _tokens(project or '')
         words = lambda value: _tokens(value).union(re.findall(r"\b\w+(?:[-./]\w+)+", _fold(value)))  # AB42.1 is one word more
         terms = words(query) - ignored
         terms = _strict_terms(terms) or terms
         if not terms:
             return None
-        blocks = split_blocks(text)
+        blocks = _blocks(text)
         if near:
             blocks = [(head, max(start, near[0]), min(end, near[1])) for head, start, end in blocks if start < near[1] and near[0] < end]
         if not blocks:
@@ -2691,16 +2696,17 @@ def _clip_to(record, citation, room, query=None, project=None, near=()):
                 left, right = near[0]
             if length >= right - left:
                 center = (left + right) // 2
-                start = max(0, min(center - length // 2, len(text) - length))
+                # What stands before a found section belongs to another heading, what follows may go on with it.
+                start = max(0, min(left if near and _heading_of(text, left) else center - length // 2, len(text) - length))
             else:
                 start = max(left, min(hit - length // 2, right - length))
-        window = text[start:start + length]
+        window = _under_heading(text, start, start + length) if near else text[start:start + length]
         # The two quotes and the truncation marker are already in clipped.
         if len(_json(window)) - 2 <= remaining:
             best, low = window, length + 1
         else:
             high = length - 1
-    second = text[slice(*near[1])].strip() if near[1:] and _locate_matching_passage(text, query, project, near=near[1]) else ""
+    second = _under_heading(text, *near[1]).strip() if near[1:] and _locate_matching_passage(text, query, project, near=near[1]) else ""
     if second not in best and (less := remaining - len(_json("\n\n[…]\n\n" + second)) + 2) >= min(
             TOP_CONTEXT_TEXT, len(_json(text[slice(*near[0])]))):
         best = _clip_to(record, citation, room - remaining + less, query, project, near[:1])["text"].removesuffix(CONTEXT_MARKER)
@@ -2718,9 +2724,20 @@ def _clipped_size(item, chars):
     return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
 
 
+def _heading_of(text, start):
+    """The headings that the text at `start` stands under: "2026-08-20 > Fiyat"."""
+    return next((head for head, _, stop in _blocks(text) if stop > start), "")
+
+
+def _under_heading(text, start, end):
+    """text[start:end], below its headings unless the last one is in it."""
+    heading, shown = _heading_of(text, start), text[start:end]
+    return shown if heading.split(" > ")[-1] in shown else heading + "\n\n" + shown
+
+
 def _found_size(item, query):
     """Cost of the passages that the search found in a note, capped like the one above."""
-    shown = "\n\n[…]\n\n".join(item.record["text"][slice(*span)] for span in _asked(query, item.record)[1:])
+    shown = "\n\n[…]\n\n".join(_under_heading(item.record["text"], *span) for span in _asked(query, item.record)[1:])
     clipped = dict(item.record, text=shown + CONTEXT_MARKER, text_truncated=True)
     return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
 

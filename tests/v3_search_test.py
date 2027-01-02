@@ -92,6 +92,15 @@ class SearchTest(unittest.TestCase):
         alone = self.store.retrieve("pergola boyası mutfak", explicit=True, limit=1)["records"][0]["text"]
         self.assertGreater(len(alone), 6000)  # the rest of the room still goes to the best note
 
+    def test_an_excerpt_names_the_heading_it_stands_under(self):
+        days = "\n\n".join(f"## 2026-{month:02}-05\n\n{LONG}\nPergola teklifi {month}0 bin lira.\n{LONG}" for month in (3, 9))
+        self.write("pergola.md", days)
+        text = self.store.retrieve("pergola teklifi", explicit=True, budget_chars=3000)["records"][0]["text"]
+        for day, price in (("2026-03-05", "30 bin"), ("2026-09-05", "90 bin")):
+            self.assertLess(text.index(day), text.index(price))
+        self.assertLess(text.index("30 bin"), text.index("2026-09-05"))
+        self.assertEqual(text.count("2026-"), 2)
+
     def test_a_copy_of_the_question_in_a_diary_does_not_replace_the_answer(self):
         question = "Orkide için sulama ve gübre konusunda ne karar vermiştik"
         copy, answer = f'- (20:00) "{question}"\n', "Orkide sulama işinde gübre yerine KOD7000 seçildi."
