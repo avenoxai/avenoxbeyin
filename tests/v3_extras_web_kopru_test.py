@@ -439,6 +439,11 @@ class PrivacyGateTest(WebKopruCase):
                               "[[renk]] düz satır"}, set(text.splitlines()))
         self.assertEqual(reasons(info), dict.fromkeys(hidden, "index_row_blocked"))
 
+    def test_the_note_of_an_index_row_is_read_once(self):
+        with mock.patch("os.open", wraps=os.open) as opened:
+            self.assertIn("[[ornek-urun|Ornek Urun]]", self.ozet()[1])
+        self.assertEqual([Path(c.args[0]).name for c in opened.call_args_list].count("ornek-urun.md"), 1)
+
     def test_turkish_dotted_and_dotless_i_index_links_match_private_and_public_notes(self):
         hidden = {
             "Klinik/İlaçlar.md": "---\nvisibility: private\n---\nx\n",
