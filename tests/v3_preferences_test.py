@@ -241,6 +241,12 @@ class PreferencesTest(unittest.TestCase):
         again = self.cli('preferences', '--secret-filter', 'off')
         self.assertNotIn('companion_context_notice', again)
         self.assertNotIn('companion_context_default', again)
+        # Back from the economical profile the opening is still not the default 8000: said again.
+        self.cli('preferences', '--profile', 'economical')
+        normal = self.cli('preferences', '--profile', 'normal')
+        self.assertIn('5000 karakter. 8000 için: ', normal['companion_context_notice'])
+        self.cli('preferences', '--companion-context-chars', '8000')
+        self.assertNotIn('companion_context_notice', self.cli('preferences', '--profile', 'normal'))
 
     def test_the_wider_opening_stays_below_the_client_cutoff_in_any_script(self):
         for text, harness, encoding, unit in (('🎯🧪 ', 'claude', 'utf-16-le', 2), ('決定資料', 'codex', 'utf-8', 1)):
