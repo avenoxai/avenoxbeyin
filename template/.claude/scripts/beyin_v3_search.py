@@ -31,8 +31,8 @@ import unicodedata
 from beyin_v3 import (CONTEXT_MARKER, CONTEXT_SHARE_MODES, HARNESSES, STOPWORDS, TASK_SEARCH_FIELDS,
                       TERM_DICTIONARY_SOURCE, asks_about_topic, blank_person_form, effective_visibility, is_due_task,
                       pack_context, pack_list_context, pack_widened, resolve_supersedes, sensitive_source,
-                      _allowed_statuses, _check_deadline, _context_deadline, _delivered_text, _dictation_aliases,
-                      _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task, _is_task,
+                      _allowed_statuses, _check_deadline, _context_deadline, _delivered_text, _delivery_view, _dictation_aliases,
+                      _dictionary_expansion, _fold, _folded_counts, _grouped_numbers, _is_closed_task, _is_task, _json,
                       _link_topic, _name_candidates, _rejected_inference, _ROOTS_IN_N, _scope_key, _short_root,
                       _status_allowed, _stem, _term_dictionary, _tokens, _untrusted)
 try:
@@ -922,7 +922,7 @@ def _hide_halves(store, result, around):
         shown["text"] = head + re.sub(r"\[REDACTED\](?:\s+\[REDACTED\])+", "[REDACTED]", body) + tail
 
 
-def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
+def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, brief=False,
                 strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
                 term_dictionary=False, write=True):
     """The records that answer `query`, packed. near_name, term_dictionary: older callers, the command always does both."""
@@ -959,8 +959,12 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if list_mode:
         result = pack_list_context([dict(row[1], score=round(row[0], 3)) for row in chosen], limit, budget_chars, stale, around, project)
     else:
-        result = pack_context(records, limit, budget_chars, stale, query=around, project=project, share=share,
-                              scores=[row[0] for row in chosen])
+        pack = lambda room: pack_context(records, limit, room, stale, query=around, project=project, share=share,
+                                         scores=[row[0] for row in chosen])
+        result = pack(budget_chars)
+        if brief:  # the answer leaves out the index fields and the citations: their room goes to the text
+            result = pack(budget_chars + sum(map(len, map(_json, [*result["records"], *result["citations"]])))
+                          - sum(len(_json(_delivery_view(r))) for r in result["records"]))
     with suppress(AttributeError):  # an older core (interrupted update) screens no list
         _hide_halves(store, result, around)
     for key, words, found in zip(("corrected_terms", "also_corrected_terms"), (query, also), fixes) if explicit else ():

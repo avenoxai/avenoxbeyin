@@ -84,7 +84,7 @@ python3 beyin.py context "Kombi bakımı ne zaman"
 python3 beyin.py context "Kombi bakımı ne zaman" --also "boiler service"
 ```
 
-Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5 kayıt ve 8.000 karakter döner (`--limit`, `--budget-chars`). `--no-sync` var olan indeksi okur, hiçbir şey yazmaz.
+Arama kelime tabanlıdır; embedding veya model kullanmaz. En çok 5, `--compact-json` ile en çok 10 kayıt ve 8.000 karakter döner (`--limit`, `--budget-chars`). `--no-sync` var olan indeksi okur, hiçbir şey yazmaz.
 
 - **İkinci ifade.** `--also` aynı soruyu başka kelimelerle de sorar. Uzun ifade yalnız daha çok kelime taşıdığı için öne geçmez; ikisinin de bulduğu not biraz öne geçer. İki ifade farklı çalışma alanları adlandırıyorsa `--project` ver. `--file` ve `--jev` ile kullanılamaz.
 - **Kesik alıntı.** Kayıtta `text_truncated: true` varsa aradığın cevap notta olup alıntıda olmayabilir; notu `note-read` ile aç. Cevap birkaç nota dağılıyorsa her parçayı ayrı ara, `--also` çağrı başına bir ifade alır.
