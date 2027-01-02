@@ -107,9 +107,9 @@ async function test() {
   assert.equal(inbox.children.length, 0, 'panel rendered after navigating away');
 
   navigate('#gozden-gecir');
-  next(route).reject(new Error('Current error'));
+  next(route).reject(new TypeError('Failed to fetch'));  // the server closed itself after 30 idle minutes
   await flush();
-  assert.match(inbox.text(), /Current error/, 'current fetch errors must still be shown');
+  assert.match(inbox.text(), /kapanmış olabilir.*beyin\.py web ac/, 'current fetch errors must still be shown');
 
   // Undated tasks and topics are counted, and the first 20 are listed.
   navigate('#arama');

@@ -48,7 +48,9 @@
       opts.headers['X-Panel-CSRF'] = CSRF;
       opts.body = JSON.stringify(body);
     }
-    const r = await fetch(yol, opts);
+    const r = await fetch(yol, opts).catch(function () {  // tarayıcının kendi sözü: Failed to fetch
+      throw new Error('Sunucuya ulaşılamadı, kapanmış olabilir. Yeniden açmak için: panel.py ac');
+    });
     let veri = null;
     try { veri = await r.json(); } catch (e) { veri = null; }
     if (r.status === 401) { window.location.replace('/'); }
