@@ -82,6 +82,16 @@ class SearchTest(unittest.TestCase):
                     found = self.store.retrieve("karavan " + name.lower(), explicit=True, budget_chars=budget)["records"][0]
                     self.assertIn(fact, found["text"])
 
+    def test_every_found_note_shows_its_matching_passage(self):
+        rooms = {"salon": "KOD1", "mutfak": "KOD2", "banyo": "KOD3", "balkon": "KOD4"}
+        for room, code in rooms.items():
+            self.write(f"{room}.md", f"{LONG}\nPergola boyası için {room} tarafına usta geldi, iki kat sürdü, akşama kadar kurumasını "
+                                     f"bekledi, masrafları tek tek deftere yazdı. Seçilen renk {code}.\n{LONG}")
+        found = {r["id"]: r["text"] for r in self.store.retrieve("pergola boyası", explicit=True)["records"]}
+        self.assertEqual({room: code in found[room] for room, code in rooms.items()}, dict.fromkeys(rooms, True))
+        alone = self.store.retrieve("pergola boyası mutfak", explicit=True, limit=1)["records"][0]["text"]
+        self.assertGreater(len(alone), 6000)  # the rest of the room still goes to the best note
+
     def test_a_copy_of_the_question_in_a_diary_does_not_replace_the_answer(self):
         question = "Orkide için sulama ve gübre konusunda ne karar vermiştik"
         copy, answer = f'- (20:00) "{question}"\n', "Orkide sulama işinde gübre yerine KOD7000 seçildi."
