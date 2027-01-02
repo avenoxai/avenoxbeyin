@@ -2392,8 +2392,9 @@ def main():
             found = {'index_scope': scope, 'other_vaults': other_vaults(args.vault.resolve()),
                      'elevated_shell_warning': elevated_windows() and ELEVATED_SHELL_WARNING}
             result.update({key: value for key, value in found.items() if value})
-        if at_terminal(sys.stdout) and not args.plan:
-            show((uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
+        if at_terminal(sys.stdout):
+            show([json.dumps(result, ensure_ascii=False, indent=2)] if args.plan else
+                 (uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
         else:
             print(json.dumps(result))
     except Exception as exc:

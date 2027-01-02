@@ -25,7 +25,7 @@
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --plan
    ```
 
-   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Türkçe harfler kodlu çıkar: `M\u00fc\u015fteriler`, `Müşteriler` demektir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak ([gizlilik](README.md#gizlilik)).
+   Çıktı uzundur, yalnız sonuna bak. Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. Listeler her özel adı tanımaz; `Aile`, `Günlük` gibi klasörlere kendin de bak ([gizlilik](README.md#gizlilik)).
 5. **Kur.** Aranmasını istemediğin her klasör adı için komutun sonuna `--index-exclude-dir "Danışanlar"` gibi bir seçenek ekle.
 
    ```powershell

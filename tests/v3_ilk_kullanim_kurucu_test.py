@@ -821,6 +821,10 @@ class FirstMessagesTest(Case):
         code, said = terminal('--uninstall')
         self.assertEqual(code, 1, said)
         self.assertTrue(said.startswith('Bu klasörde kaldırılacak'), said)
+        (self.old / 'Müşteriler').mkdir()
+        code, said = terminal('--plan')  # a person reads this one too: real letters, one name a line
+        self.assertEqual(code, 0, said)
+        self.assertIn('    "skipped": [\n      "Finans",\n      "Müşteriler"\n', said)
 
     def test_a_folder_inside_or_around_another_vault_is_named(self):
         self.install()
