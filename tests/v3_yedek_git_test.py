@@ -79,6 +79,13 @@ class CiphertextTransport(unittest.TestCase):
         self.assertEqual(history.count(b'Beyin backup'), 3)
         self.assertEqual(history.count(self.body.name.encode()), 2)  # added once, then deleted
 
+    def test_no_time_is_spent_on_shrinking_ciphertext(self):
+        self.body.write_bytes(transport.HEADER + bytes(100_000))  # real ciphertext would stay as long either way
+        self.push()
+        repo = self.root / 'history.git'
+        self.assertGreater(max(path.stat().st_size for path in (repo / 'objects').rglob('*')), 100_000)
+        self.assertEqual(transport._git(repo, 'config', '--get', 'pack.window').strip(), b'0')  # no search for similar objects
+
     def test_rejects_unexpected_files_wrong_content_and_oversize(self):
         expected = self.hashes()
         unexpected = self.store / 'note.md'

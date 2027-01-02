@@ -65,7 +65,9 @@ def _git(repo, *args, data=b'', cwd=None):
     command = [executable, '--git-dir=' + str(repo), '-c', 'core.hooksPath=' + os.devnull,
                '-c', 'core.fsmonitor=false', '-c', 'credential.helper=!gh auth git-credential',
                '-c', 'user.name=Beyin', '-c', 'user.email=backup@example.invalid',
-               '-c', 'fetch.fsckObjects=true', '-c', 'http.followRedirects=false', *args]
+               '-c', 'fetch.fsckObjects=true', '-c', 'http.followRedirects=false',
+               # Ciphertext neither shrinks nor resembles another object: looking for either is most of a first backup.
+               '-c', 'core.compression=0', '-c', 'pack.window=0', *args]
     try:
         return subprocess.run(command, cwd=cwd or repo, input=data, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=env, timeout=600, check=True).stdout
