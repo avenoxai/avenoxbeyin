@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import time
 import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -44,10 +45,10 @@ class GecmisImportFiltersTest(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
 
-    def run_import(self, export, *keywords, preview=False, name='conversations.json', refused=False):
+    def run_import(self, export, *keywords, preview=False, name='conversations.json', refused=False, dates=()):
         source = self.base / name
         source.write_text(json.dumps(export, ensure_ascii=False), encoding='utf-8')
-        argv = ['import', str(source), '--out-dir', str(self.out)]
+        argv = ['import', str(source), '--out-dir', str(self.out), *dates]
         for word in keywords:
             argv += ['--exclude-keyword', word]
         if preview:
@@ -63,6 +64,15 @@ class GecmisImportFiltersTest(unittest.TestCase):
 
     def written(self):
         return ''.join(p.read_text(encoding='utf-8') for p in self.out.iterdir())
+
+    def test_a_start_date_reaches_the_older_part_of_a_large_export(self):
+        self.module.MAX_EXPORT_BYTES = 10
+        now = int(time.time())
+        export = [chatgpt('Balkon', 'Cam balkon', 1709640000), chatgpt('Bülten', 'Kapak', now)]
+        self.assertIn('otomatik başlangıç', self.run_import(export, preview=True))  # the last 12 months only
+        report = self.run_import(export, preview=True, dates=('--start', '2024-01-01', '--end', '2024-12-31'))
+        self.assertIn('tarih aralığı: 2024-03-05 .. 2024-03-05', report)
+        self.assertNotIn('otomatik başlangıç', report)
 
     def test_turkish_capitals_and_nfd_text_match_lower_case_keywords(self):
         export = [
