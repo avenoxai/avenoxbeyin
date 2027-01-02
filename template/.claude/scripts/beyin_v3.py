@@ -656,7 +656,8 @@ def _is_open_task(record):
 
 
 _TEMPLATE_FOLDER = _pattern(r'[\W\d_]*(?:templates?|sablon(?:lar)?)')
-_ARCHIVED_TASK = _pattern(r'(?:tasks|gorevler)/(?:.*/)?(?:arsiv(?:ler)?|archives?)/.*')
+# An icon, a number or a year beside the name too: `✅ Görevler/📦 900-Arşiv`, `tasks/Arşiv 2025`.
+_ARCHIVED_TASK = _pattern(r'[^a-z/]*(?:tasks|gorevler)/(?:.*/)?[^a-z/]*(?:arsiv(?:ler)?|archives?)[^a-z/]*/.*')
 
 
 def is_task_form(record):
