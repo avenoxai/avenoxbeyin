@@ -40,6 +40,15 @@ class InstalledHumanUtf8Test(InstalledCase):
             self.assertEqual(done.returncode, 2, done.stderr)
             self.assertIn(expected, done.stderr.decode('utf-8'))
 
+    def test_redirected_backup_help_is_utf8(self):
+        for encoding in ('cp1252', 'cp1254'):  # cp1252 has no Ş: the help ended in an error there
+            with self.subTest(encoding=encoding):
+                env = dict(self.env, PYTHONIOENCODING=encoding)
+                env.pop('PYTHONUTF8', None)
+                done = run_python(self.vault / 'beyin.py', ['yedek', '--help'], self.vault, env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn('Şifreli yedek', done.stdout.decode('utf-8'))
+
     def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
         vault, project, env = self.vault, self.root / 'Projelerim İş', self.env
         project.mkdir()
