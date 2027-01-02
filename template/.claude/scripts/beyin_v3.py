@@ -433,11 +433,16 @@ def sensitive_fold(name):
 # "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
 _KASA_WORD = _pattern(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')
 
+# "Özel eğitim" and its like name a field of work, not a private folder (#4322).
+_OZEL_FIELD = _pattern(r'(?:egitim|yetenek|gereksinim)\w*|ogrenme guclu[gk]\w*')
+
 
 def sensitive_words(words):
-    """Folded name words that count for privacy: a kasa word right after "yazar" names a device."""
+    """Folded name words that count for privacy: not a kasa word right after "yazar", which names a
+    device, nor "ozel" right before the name of its field."""
     return [word for i, word in enumerate(words)
-            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word))]
+            if not (i and words[i - 1] == 'yazar' and _KASA_WORD.fullmatch(word)
+                    or word == 'ozel' and _OZEL_FIELD.match(' '.join(words[i + 1:i + 3])))]
 
 
 def sensitive_excluded(name):
