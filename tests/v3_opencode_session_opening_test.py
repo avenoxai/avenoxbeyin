@@ -54,10 +54,12 @@ if (api === "v1") {
   const client = { session: { get: async ({ path }) => ({ data: { id: path.id, directory } }) } }
   const hooks = await mod.BeyinV3({ client, directory })
   for (const text of prompts) {
-    await hooks["chat.message"]({ sessionID: sid }, { message: {}, parts: [{ type: "text", text }] })
+    const message = { info: { id: `m-${turns.length}`, sessionID: sid, role: "user" }, parts: [] }
+    await hooks["chat.message"]({ sessionID: sid }, { message: message.info, parts: [{ type: "text", text }] })
     const output = { system: [] }
     await hooks["experimental.chat.system.transform"]({ sessionID: sid, model: {} }, output)
-    turns.push(output.system)
+    await hooks["experimental.chat.messages.transform"]({}, { messages: [message] })
+    turns.push([...output.system, ...message.parts.map((part) => part.text)])
   }
 } else {
   const hooks = {}
@@ -70,10 +72,11 @@ if (api === "v1") {
   }
   await mod.default.setup(ctx)
   for (const text of prompts) {
-    await hooks["session.prompt"]({ sessionID: sid, messageID: "msg", prompt: { text, files: [] } })
-    const event = { sessionID: sid, system: [] }
+    const id = `m-${turns.length}`
+    await hooks["session.prompt"]({ sessionID: sid, messageID: id, prompt: { text, files: [] } })
+    const event = { sessionID: sid, system: [], messages: [{ id, role: "user", content: [] }] }
     await hooks["session.context"](event)
-    turns.push(event.system.map((part) => part.text))
+    turns.push([...event.system, ...event.messages[0].content].map((part) => part.text))
   }
 }
 console.log(JSON.stringify({ turns, calls }))

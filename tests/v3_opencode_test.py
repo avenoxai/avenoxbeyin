@@ -29,15 +29,25 @@ const system = async (sessionID) => {
   await hooks["experimental.chat.system.transform"]?.({ sessionID, model: {} }, output)
   return output.system.slice(1)
 }
-const say = (sessionID, text) => hooks["chat.message"]?.({ sessionID }, {
-  message: {}, parts: [{ type: "text", text }, { type: "text", text: "IGNORED", synthetic: true }],
+// OpenCode reads the stored messages again for every request.
+const sent = async (sessionID, ids) => {
+  const messages = ids.map((id) => ({ info: { id, sessionID, role: "user" }, parts: [{ type: "text", text: id }] }))
+  await hooks["experimental.chat.messages.transform"]?.({}, { messages })
+  return messages.map(({ parts }) => parts.map((part) => part.text))
+}
+const say = (sessionID, text, id) => hooks["chat.message"]?.({ sessionID }, {
+  message: { id }, parts: [{ type: "text", text }, { type: "text", text: "IGNORED", synthetic: true }],
 })
 const result = { keys: Object.keys(hooks).sort() }
 if (result.keys.length) {
   await say("oc-1", "merhaba")
   result.first = await system("oc-1")
-  await say("oc-1", "klima kargo DHL")
+  await say("oc-1", "klima kargo DHL", "m-2")
   result.second = await system("oc-1")
+  result.sent = await sent("oc-1", ["m-1", "m-2"])
+  await say("oc-1", "teşekkürler", "m-3")
+  result.third = await system("oc-1")
+  result.sentLater = await sent("oc-1", ["m-1", "m-2", "m-3"])
   await hooks["tool.execute.after"]({ tool: "edit", sessionID: "oc-1", callID: "c1", args: {} }, { title: "", output: "", metadata: {} })
   await hooks["tool.execute.after"]({ tool: "read", sessionID: "oc-1", callID: "c2", args: {} }, { title: "", output: "", metadata: {} })
   await hooks["experimental.session.compacting"]({ sessionID: "oc-1" }, { context: [] })
@@ -105,17 +115,27 @@ const cleanup = await definition.setup(ctx)
 result.cleanup = typeof cleanup
 result.keys = Object.keys(hooks).sort()
 if (result.keys.length) {
-  const prompt = (sessionID, text) => hooks["session.prompt"]({ sessionID, messageID: "msg", prompt: { text, files: [] }, delivery: "steer" })
+  const prompt = (sessionID, text, messageID = "msg") => hooks["session.prompt"]({ sessionID, messageID, prompt: { text, files: [] }, delivery: "steer" })
   const system = async (sessionID) => {
     const event = { sessionID, agent: "build", model: {}, system: [{ type: "text", text: "base" }], messages: [], options: {}, tools: {} }
     await hooks["session.context"](event)
     return event.system.slice(1)
   }
+  const sent = async (sessionID, messages) => {
+    const event = { sessionID, system: [], messages: messages.map(([id, role]) => ({ id, role, content: [{ type: "text", text: id }] })) }
+    await hooks["session.context"](event)
+    return event.messages.map(({ content }) => content.map((part) => part.text))
+  }
   const tool = (tool, status) => hooks["tool.execute.after"]({ tool, sessionID: "oc-1", agent: "build", messageID: "msg", id: tool, input: {}, status })
   await prompt("oc-1", "merhaba")
   result.first = await system("oc-1")
-  await prompt("oc-1", "klima kargo DHL")
+  await prompt("oc-1", "klima kargo DHL", "m-2")
   result.second = await system("oc-1")
+  result.sent = await sent("oc-1", [["m-1", "user"], ["m-2", "user"]])
+  await prompt("oc-1", "teşekkürler", "m-3")
+  result.third = await system("oc-1")
+  // A tool result carries the id of the prompt it belongs to.
+  result.sentLater = await sent("oc-1", [["m-1", "user"], ["m-2", "user"], ["m-2", "tool"], ["m-3", "user"]])
   await tool("edit", "completed")
   await tool("write", "error")
   await tool("read", "completed")
@@ -202,6 +222,15 @@ class OpenCodeHarnessTest(unittest.TestCase):
         self.assertEqual(drain.returncode, 0, drain.stderr)
         return [json.loads(p.read_text(encoding='utf-8')) for p in (self.state / 'hook-done').glob('*.json')]
 
+    def assert_requests_only_grow(self, result):
+        # Providers cache a request by its beginning: a changed system prompt or earlier message costs all that follows.
+        self.assertEqual(result['second'], result['first'], 'SessionStart context stays for the whole session')
+        self.assertEqual(result['third'], result['first'])
+        self.assertEqual(result['sent'][0], ['m-1'])
+        self.assertIn('notes/klima.md', result['sent'][1][1])
+        self.assertEqual(result['sentLater'][:2], result['sent'], 'An earlier message keeps its notes')
+        self.assertEqual([len(content) for content in result['sentLater'][2:]], [1] * len(result['sentLater'][2:]))
+
     def project_label(self):
         return ''.join(c for c in self.vault.name if c.isalnum() or c in ' ._-')
 
@@ -229,7 +258,7 @@ class OpenCodeHarnessTest(unittest.TestCase):
                          without_hook_client(without_hook_clock(outputs['opencode'])), 'Harness selection must not change retrieval semantics')
 
     def test_a_follow_up_gets_the_note_again_with_context_dedupe_on(self):
-        # The plugin sends the opening and the latest turn only: the earlier turn's note is gone from the request.
+        # The plugin keeps earlier notes in its process only: a restarted OpenCode continues the session without them.
         self.assertEqual(self.cli('preferences', '--context-dedupe', 'on').returncode, 0)
         for prompt in ('klima kargo DHL', 'klima kargo neden yasak'):
             result = self.hook('opencode', {'hook_event_name': 'UserPromptSubmit', 'session_id': 'ayni', 'prompt': prompt})
@@ -251,19 +280,19 @@ class OpenCodeHarnessTest(unittest.TestCase):
     def test_plugin_maps_opencode_lifecycle_to_adapter_events(self):
         patient_install(self.vault)
         result = self.drive({'sub-1': 'oc-1'})
-        self.assertEqual(result['keys'], ['chat.message', 'event', 'experimental.chat.system.transform',
+        self.assertEqual(result['keys'], ['chat.message', 'event', 'experimental.chat.messages.transform',
+                                          'experimental.chat.system.transform',
                                           'experimental.session.compacting', 'tool.execute.after'])
         self.assertEqual(len(result['first']), 1, 'First turn injects only the SessionStart context')
         self.assertIn('Receipt session=', result['first'][0])
         self.assertIn('OpenCode köprüsü kuruldu', result['first'][0])
-        self.assertEqual(result['second'][0], result['first'][0], 'SessionStart context stays for the whole session')
-        self.assertIn('notes/klima.md', result['second'][1])
+        self.assert_requests_only_grow(result)
         self.assertEqual(result['child'], [], 'Sub-agent sessions get no memory context')
         self.assertEqual(result['afterDelete'], [], 'Deleted sessions are forgotten')
         done = self.done_events()
         self.assertEqual({e['harness'] for e in done}, {'opencode'})
         self.assertEqual(sorted(e['event'] for e in done),
-                         sorted(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd']),
+                         sorted(['SessionStart', 'UserPromptSubmit', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd']),
                          'One event per mapped hook; read tools and the sub-agent session queue nothing')
         self.assertEqual({e['project'] for e in done}, {self.project_label()},
                          'The session directory names the project, not the service directory')
@@ -285,15 +314,14 @@ class OpenCodeHarnessTest(unittest.TestCase):
         self.assertEqual(result['first'][0]['type'], 'text')
         self.assertIn('Receipt session=', result['first'][0]['text'])
         self.assertIn('OpenCode köprüsü kuruldu', result['first'][0]['text'])
-        self.assertEqual(result['second'][0], result['first'][0], 'SessionStart context stays for the whole session')
-        self.assertIn('notes/klima.md', result['second'][1]['text'])
+        self.assert_requests_only_grow(result)
         self.assertEqual(result['child'], [], 'Sub-agent sessions get no memory context')
         self.assertEqual(result['afterDelete'], [], 'Deleted sessions are forgotten')
         self.assertEqual(result['afterCleanup'], [], 'Cleanup forgets every session')
         done = self.done_events()
         self.assertEqual({e['harness'] for e in done}, {'opencode'})
         self.assertEqual(sorted(e['event'] for e in done),
-                         sorted(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd',
+                         sorted(['SessionStart', 'UserPromptSubmit', 'UserPromptSubmit', 'PostToolUse', 'PreCompact', 'Stop', 'SessionEnd',
                                  'SessionStart', 'SessionEnd', 'SessionStart', 'SessionEnd']),
                          'One Stop per prompted turn, one SessionEnd per session, nothing for read tools, '
                          'failed tools or the sub-agent session')
