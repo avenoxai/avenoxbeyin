@@ -1652,8 +1652,9 @@ def compact_card_notice(store, session_id):
     return '', ''
 
 
+FIELD_ICON = r'(?:(?![✅✔☑❌])[\u2190-\u2bff\ufe0f\u200d\U0001F000-\U0001FAFF]+[ \t]*)?'  # an emoji before a label; a tick ends it
 THREAD_FIELD = _pattern(
-    r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
+    r'(?i)^[ \t]*(?:[-*+] )?' + FIELD_ICON + r'(?:\*\*)?' + FIELD_ICON +
     r'(status|durum|next(?: steps?)?|(?:sonraki|s[ıi]radaki)(?: ad[ıi]m(?:lar)?)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*')
 THREAD_ACTION = _pattern(
@@ -1723,7 +1724,7 @@ def thread_cards(text, brief=False):
         body = thread_prose(body)
         # An indented history item belongs to the action above, a top-level one starts a field.
         fields = re.split(r'\n(?=[-*+][ \t]+(?:Geçmiş|History)[ \t]*:|'
-                          r'[ \t]*(?:[-*+] )?(?:\*\*[^*\n]+\*\*|(?:Status|Durum|Next|Sonraki|Sıradaki)\b))',
+                          r'[ \t]*(?:[-*+] )?' + FIELD_ICON + r'(?:\*\*[^*\n]+\*\*|(?:Status|Durum|Next|Sonraki|Sıradaki)\b))',
                           body, flags=re.I)
         current = {}
         for field in fields:

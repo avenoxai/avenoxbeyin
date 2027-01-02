@@ -37,8 +37,9 @@ _TR_ASCII = str.maketrans({
 })
 
 # Text, compiled on first use: hooks import this module for its file checks only.
+_ICON = r'(?:(?![✅✔☑❌])[\u2190-\u2bff\ufe0f\u200d\U0001F000-\U0001FAFF]+[ \t]*)?'  # as FIELD_ICON in beyin_v3_companion.py
 _NEXT_LINE = (
-    r'(?i)^[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?(?:\*\*)?'
+    r'(?i)^[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?' + _ICON + r'(?:\*\*)?' + _ICON +
     r'(?:next(?:[ \t]+steps?)?|(?:sonraki|s[ıi]radaki)(?:[ \t]+ad[ıi]m(?:lar)?)?)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$'
 )
@@ -260,7 +261,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         return [], True
 
     open_line = (
-        r'(?i)[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
+        r'(?i)[ \t]*(?:[-*+][ \t]+(?:\[ \][ \t]+)?)?' + _ICON + r'(?:\*\*)?' + _ICON + r'(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
         r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.*?)[ \t]*$')
     carried_title = OPEN_HEADING.lstrip('# ')
 

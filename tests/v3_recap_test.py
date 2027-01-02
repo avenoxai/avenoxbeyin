@@ -733,6 +733,16 @@ class DailySummaryTest(InstalledVault):
         for text in ('eski iş', 'iş değil'):
             self.assertNotIn(text, pending)
 
+    def test_step_labels_behind_an_emoji_reach_the_summary(self):
+        pending = self.pending('## Active Threads\n### Balkon\n🟡 **Durum:** usta bekleniyor\n➡️ **Sonraki adım:** ustayı ara\n'
+            '### Vize\n**📌 Durum:** sürüyor\n**👉 Sonraki adım:** fotoğraf çektir\n### Çatı\n- 🎯 Sıradaki adım: kiremit al\n'
+            '### Su\n🔴 **Açık:** pompayı sor\n### Bitmiş\n✅ **Sonraki adım:** eski iş\n### Alıntı\n"Sonraki adım:" satırı yazılmamış\n')
+        for topic, step in (('Balkon', 'ustayı ara'), ('Vize', 'fotoğraf çektir'), ('Çatı', 'kiremit al')):
+            self.assertIn(f'"{topic}" için sıradaki adım: {step}.', pending)
+        self.assertIn('"Su" için açık kalan iş: pompayı sor.', pending)
+        for topic in ('Bitmiş', 'Alıntı'):
+            self.assertNotIn(topic, pending)
+
     def test_top_level_archive_does_not_offer_old_steps(self):
         pending = self.pending('# Threads\n## Active Threads\n### Hazırlık\nNext: Ölçüyü al\n'
                                '# Arşiv\n### Eski\nNext: Eski siparişi ver\n'
