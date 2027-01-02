@@ -64,10 +64,17 @@ _GROUPED = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3})+(?!\w|\.\d)")  # 18.5
 # Lab 4 is not Lab 3, nor 4. hafta 3. hafta. But "4 hafta" is how long, 3.2 a version and 4/12 a date.
 _NUMBERED = re.compile(r"(?<![a-z0-9])([a-z]{2,})[ _#-]{0,2}(?=0?([1-9][0-9]?)(?![a-z0-9]|[.,/:-][0-9]))|"
                        r"(?<![a-z0-9.,/:-])0?([1-9][0-9]?)\. ?([a-z]{2,})(?![a-z0-9])")
+_DIGIT = re.compile("[0-9]")
 
 
 def _folded_identifiers(text):
-    out = {f"{day}.{month[:3]}" for day, month in _DAY.findall(text)}.union(_SYMBOL.findall(text), _GROUPED.findall(text))
+    out = set(_SYMBOL.findall(text)) if "++" in text or "#" in text else set()
+    # All the others hold a digit and none spans two lines. Most lines of a vault have no digit.
+    text = "\n".join(line for line in text.split("\n") if _DIGIT.search(line))
+    if not text:
+        return out
+    out.update(f"{day}.{month[:3]}" for day, month in _DAY.findall(text))
+    out.update(_GROUPED.findall(text))
     out.update(f"{int(day or first)}.{_MONTHS[int(month or second) - 1]}" for month, day, first, second in _DATED.findall(text))
     out.update(f"{_stem(word or after)}:{number or first}" for word, number, first, after in _NUMBERED.findall(text))
     for match in _FILE_NUMBER.finditer(text):
