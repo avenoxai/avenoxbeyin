@@ -228,6 +228,12 @@ def _entry(project, vault_root, rules_file=None, *, parent=None):
     }
 
 
+def _own_rules(vault_root, folders):
+    """A session opens with one Kurallar.md of a workspace: a second one could hide the one a folder already has."""
+    files = (f"{folder}/Kurallar.md" for folder in folders)
+    return next((file for file in files if (Path(vault_root) / file).is_file()), None)
+
+
 def _view(workspace_id, entry, sources, registered):
     view = dict(entry)
     view["id"] = workspace_id
@@ -335,7 +341,7 @@ def create_workspace(vault_root, workspace_id, name=None, kind="general", source
             validated.append(folder)
 
         now = _now()
-        entry = _entry(workspace_id, vault_root, rules_file)
+        entry = _entry(workspace_id, vault_root, rules_file or _own_rules(vault_root, validated))
         entry.update(kind=kind, created_at=now, updated_at=now)
         if isinstance(name, str) and name.strip():
             entry["name"] = name.strip()
@@ -458,7 +464,8 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
                    or [default_project_dir])
     directories = [default_project_dir, default_note_dir] + source_list
 
-    rules_file_path = _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
+    own_rules = None if rules else _own_rules(vault_root, [s for s in source_list if s != default_project_dir])
+    rules_file_path = own_rules or _workspace_path(vault_root, f"{default_project_dir}/Kurallar.md", planned)
     rules_body = rules.strip() if isinstance(rules, str) and rules.strip() else "- Bu çalışma alanına ait kararlar ve tercihler yerinde tutulur.\n- Genel vault kuralları geçerlidir."
 
     rules_content = f"""# {display_name} — Kurallar
@@ -489,7 +496,7 @@ def plan_workspace(vault_root, workspace_id, kind="general", name=None, descript
 """
 
     files_to_create = [
-        {"path": rules_file_path, "content": rules_content, "purpose": "rules"},
+        *([] if own_rules else [{"path": rules_file_path, "content": rules_content, "purpose": "rules"}]),
         {"path": moc_file_path, "content": moc_content, "purpose": "navigation"},
     ]
 

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from v3_workspaces_test import WorkspaceCase, projects, runtime, workspaces
 from v3_package_helpers import snapshot
+from beyin_v3_companion import project_rule_record
 
 
 class WorkspaceBuilderTest(WorkspaceCase):
@@ -110,6 +111,19 @@ class WorkspaceBuilderTest(WorkspaceCase):
         self.assertEqual(json.loads(self.scopes.read_bytes()), {'folders': {}, 'shared_unscoped': True})
         self.assertFalse((self.vault / 'projects/alpha').exists())
         self.assertEqual(self.provision()['status'], 'provisioned')
+
+    def test_the_rules_of_an_existing_source_still_open_its_sessions(self):
+        rule = '# Kurallar\n\n- Bitki siparişini hep Hasan Usta\'ya sor.\n'
+        self.put('Projeler/Bahçe/Kurallar.md', rule)
+        self.put('Projeler/Sera/Kurallar.md', rule)
+        for action, name, source in (('create', 'sera-isleri', 'Projeler/Sera'), ('provision', 'bahce-yenileme', 'Projeler/Bahçe')):
+            self.command('workspace', action, name, '--source', source)
+            found = self.command('workspace', 'inspect', name)
+            self.assertEqual((found['rules_file'], found['rules_exist']), (source + '/Kurallar.md', True))
+        self.assertFalse((self.vault / 'Projeler/bahce-yenileme/Kurallar.md').exists())
+        self.command('sync')
+        opened = project_rule_record(runtime.MemoryStore(self.state, self.vault), 'bahce-yenileme')
+        self.assertEqual((opened['source'], opened['text'].strip()), ('Projeler/Bahçe/Kurallar.md', rule.strip()))
 
     def test_rollback_keeps_edited_template(self):
         def edit(*args):
