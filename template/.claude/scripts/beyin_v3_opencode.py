@@ -110,7 +110,7 @@ function lifecycle(state, infoOf) {
         info = (await infoOf(id)) || {}
       } catch {}
       // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, tries: 0, turn: "" })
+      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, tries: 0, notes: new Map() })
     }
     return sessions.get(id)
   }
@@ -118,7 +118,7 @@ function lifecycle(state, infoOf) {
   return {
     sessions,
     tracked,
-    async message(id, prompt) {
+    async message(id, messageID, prompt) {
       if (typeof id !== "string" || !id) return
       const info = await open(id)
       if (info.child) return
@@ -133,14 +133,14 @@ function lifecycle(state, infoOf) {
         info.start = await send("SessionStart", id)
         if (info.start === null && info.tries >= START_TRIES) info.start = ""
       }
-      info.turn = (await send("UserPromptSubmit", id, prompt())) ?? ""
+      const text = await send("UserPromptSubmit", id, prompt())
+      if (text) info.notes.set(messageID, "\n\n" + text)
       return info
     },
-    // SessionStart context stays for the whole session, the latest prompt context for its turn.
-    context(id) {
-      const info = tracked(id)
-      return info ? [...new Set([info.start, info.turn].filter((text) => text))] : []
-    },
+    // The opening stays in the system prompt. A prompt's notes stay with that message in every later request: a
+    // system prompt that changes with each message would cost the provider's cache of the whole conversation.
+    context: (id) => [tracked(id)?.start].filter((text) => text),
+    notes: (id, message) => message?.role === "user" ? tracked(id)?.notes.get(message.id) : undefined,
     async tool(id, tool) {
       if (tracked(id) && WRITE_TOOLS.has(tool)) await send("PostToolUse", id)
     },
@@ -175,11 +175,17 @@ export const BeyinV3 = async ({ client, directory } = {}) => {
 
   return {
     "chat.message": async (input, output) => {
-      await core.message(input?.sessionID, () => (output?.parts || [])
+      await core.message(input?.sessionID, output?.message?.id, () => (output?.parts || [])
         .filter((part) => part?.type === "text" && !part.synthetic && typeof part.text === "string")
         .map((part) => part.text).join("\n"))
     },
-    // The only request-time injection channel.
+    // The request-time injection channels; neither is stored in the session.
+    "experimental.chat.messages.transform": async (_input, output) => {
+      for (const { info, parts } of output?.messages || []) {
+        const text = core.notes(info?.sessionID, info)
+        if (text) parts.push({ id: `${info.id}-beyin`, sessionID: info.sessionID, messageID: info.id, type: "text", text, synthetic: true })
+      }
+    },
     "experimental.chat.system.transform": async (input, output) => {
       if (Array.isArray(output?.system)) output.system.push(...core.context(input?.sessionID))
     },
@@ -218,12 +224,17 @@ async function setup(ctx) {
   }
 
   await hook(() => ctx.session.hook("prompt", async (event) => {
-    const info = await core.message(event?.sessionID, () => (typeof event?.prompt?.text === "string" ? event.prompt.text : ""))
+    const info = await core.message(event?.sessionID, event?.messageID, () => (typeof event?.prompt?.text === "string" ? event.prompt.text : ""))
     if (info) info.awaitingStop = true
   }))
   await hook(() => ctx.session.hook("context", async (event) => {
     if (Array.isArray(event?.system))
       for (const text of core.context(event?.sessionID)) event.system.push({ type: "text", text })
+    if (Array.isArray(event?.messages))
+      event.messages = event.messages.map((message) => {
+        const text = core.notes(event.sessionID, message)
+        return text ? { ...message, content: [...message.content, { type: "text", text }] } : message
+      })
   }))
   await hook(() => ctx.tool.hook("execute.after", async (event) => {
     if (event?.status !== "error") await core.tool(event?.sessionID, event?.tool)
