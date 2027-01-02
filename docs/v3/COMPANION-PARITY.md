@@ -40,7 +40,7 @@ Açılışın iyi çalışması için:
 - Uzun ayrıntıyı proje notunda tut, konuya kısa bir durum ve o notun bağlantısını yaz:
   `**Durum:** Taslak hazır. [[Projeler/Ev/Durum|durum]]`. Yer daralınca satırın sözcükleri kısalır, bağlantı çoğunlukla bütün kalır.
 - Devir kartını en üste `## YYYY-MM-DD HH:MM · etiket · oturum kimliğinin ilk 8 karakteri` başlığıyla aç. Her oturum yalnız
-  kendi kartını günceller. Kart sonraki `##` başlığında biter; `checkpoint` gövdedeki `#` ve `##` başlıklarını `###` yazar.
+  kendi kartını günceller, `checkpoint` ile güncellenen kart en üste geçer. Kart sonraki `##` başlığında biter; `checkpoint` gövdedeki `#` ve `##` başlıklarını `###` yazar.
   Karta elle bir şey eklediysen o kart silinmez, etiketinde `(önceki)` ile yeni kartın altında kalır.
 
 ## Kurallar kırpılıyorsa

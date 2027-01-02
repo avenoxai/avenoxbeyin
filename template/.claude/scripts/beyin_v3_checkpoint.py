@@ -263,7 +263,7 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
         return None, "replayed", *asked
     if cards and known[1] and card.get("body", "") is None:
         raise ValueError("card body is null; this session's card keeps its text")
-    newline = _newline(content)
+    newline, mode = _newline(content), "beside" if cards else "prepend"
     # Hand-written cards and the hook's now= are local wall time; an aware UTC default would
     # stamp this card hours apart from its siblings. Naive input is already local.
     local_now = now if now.tzinfo is None else now.astimezone()
@@ -272,9 +272,8 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     # A `merge=union` pull writes the lines that two devices' cards end with only once, also the blank line
     # between cards. So below a heading without that blank line this card may hold the end of one above it.
     if ours and not re.search(r"(?m)^(?!\ufeff?#(?:\s|$)).*\S[ \t]*\r?\n## \d{4}-\d{2}-\d{2}", content[:start + 13]):
-        rest = content[stop:]
-        return content[:start] + card_text + (newline + rest if rest else ""), "replace", *asked
-    if cards and owner in saved:
+        content, mode = content[:start] + content[stop:], "replace"  # the card goes back in on top, as the newest
+    elif cards and owner in saved:
         old = content[start:stop].replace(f" · {short}", f" (önceki) · {short}", 1)
         if fence := _left_open(old):  # a code block typed without its end would hide the cards below
             below = re.compile(r"^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · ", re.MULTILINE).search(old, 1)
@@ -284,7 +283,7 @@ def _prepare_card(content, card, session, now, seen=None, saved=None):
     start = next(iter(_line_headings(content, 2)), len(content))
     updated = (content[:start] + _blank_line_after(content[:start], newline) + card_text +
                (newline + content[start:] if start < len(content) else ""))
-    return updated, "beside" if cards else "prepend", *asked
+    return updated, mode, *asked
 
 
 def _shareable(content):
