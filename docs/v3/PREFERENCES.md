@@ -225,7 +225,7 @@ BIP39 İngilizce listesinden art arda en az 12 sözcük şu durumlarda maskeleni
 
 ## Hassas klasörlerin korunması
 
-Adında `Kasa`, `Şifre`, `Parola`, `Kimlik`, `Finans`, `Müşteri`, `Vergi`, `Fatura`, `Maaş`, `Özel`, `Gizli`, `Private`, `Secret`, `Password` ya da `Credential` sözcüğü geçen klasörler, her derinlikte, hafızaya alınmaz. Çoğul ve iyelik ekleri de sayılır (`Şifrem`, `Müşterilerimiz`); emoji, numara ve büyük/küçük harf fark etmez. `Kasım` ve `Yazar Kasa` sayılmaz. Bu kaynaklara bağlı receipt özetleri de otomatik açılışa girmez.
+Adında `Kasa`, `Şifre`, `Parola`, `Kimlik`, `Finans`, `Müşteri`, `Vergi`, `Fatura`, `Maaş`, `Özel`, `Gizli`, `Private`, `Secret`, `Password` ya da `Credential` sözcüğü geçen klasörler, her derinlikte, hafızaya alınmaz. Çoğul ve iyelik ekleri de sayılır (`Şifrem`, `Müşterilerimiz`); emoji, numara ve büyük/küçük harf fark etmez. `Kasım`, `Yazar Kasa` ve alan adı olan `Özel Eğitim`, `Özel Yetenekliler`, `Özel Gereksinim`, `Özel Öğrenme Güçlüğü` sayılmaz; `Özel Eğitim Parolaları` sayılır. Bu kaynaklara bağlı receipt özetleri de otomatik açılışa girmez.
 
 Bir notu saklamanın üç yolu vardır:
 

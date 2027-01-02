@@ -24,7 +24,7 @@ def render(source):
     # This is a whitelist of the read-only notice and its dependencies. New global
     # dependencies need an explicit review before they enter the hook.
     names = """json os Path re sys unicodedata DEFAULT_INBOX STARTER CARDS STATE_FILE
-               INBOX_WORDS SENSITIVE_WORDS ARCHIVE_WORDS _KASA_WORD _TR_FOLD
+               INBOX_WORDS SENSITIVE_WORDS ARCHIVE_WORDS _KASA_WORD _OZEL_FIELD _TR_FOLD
                _name_words _inbox_name chosen_inbox _saved_inbox find_inbox
                _value _parse_card_text CARD_BYTES _card_bytes _card_head _card_head_status session_notice
                _state_path default_state RUNTIME_PIN_BYTES _runtime_pin resolve_state""".split()
