@@ -1371,7 +1371,7 @@ class HivemindPackTest(Hives, unittest.TestCase):
         key = "ghp_" + "a1B2" * 9
         samples = ("anahtarım " + key, "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----",
                    "kart 4242424242424242", "kart 4111 1111 1111 1111", "kart 4111-1111-1111-1111",
-                   "sk_live_" + "a1B2" * 6, "postgres://kullanici:parolam@sunucu/db", "glpat-" + "a1B2" * 5,
+                   "sk_live_" + "a1B2" * 6, "postgres://kullanici:parolam@sunucu/db", "redis://:parolam@sunucu:6379/0", "glpat-" + "a1B2" * 5,
                    "IBAN TR33 0006 1005 1978 6457 8413 26", "API_KEY=abcd1234efgh5678", "parola: Gizli1234Sifre",
                    '{"password": "Tr0ub4dor3xyz"}', "DB_PASSWORD=Tr0ub4dor&3xyz", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
                    "Authorization: Bearer " + "a1b2c3d4" * 4, "kart 3782 822463 10005", "kart 4111.1111.1111.1111",
