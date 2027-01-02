@@ -2020,7 +2020,8 @@ def cmd_teslim(args):
                   'Esnetmem; ortadan kırpmak istiyorsan --kirp ekle')
             failed += 1
             continue
-        dst = folder / 'teslim' / f'{rid}.jpg'
+        # Başka ölçü adında görünür: kare kopya, aynı kapağın YouTube kopyasını ezmesin.
+        dst = folder / 'teslim' / (rid + ('' if (width, height) == (1280, 720) else f'-{width}x{height}') + '.jpg')
         ok, why = jpg_yap(src, dst, width, height, info['alfa'], kirp=args.kirp, zemin=args.zemin,
                           sinir=YUKLEME_SINIRI)
         if not ok:
@@ -2033,7 +2034,7 @@ def cmd_teslim(args):
             failed += 1
             continue
         note = ', alfa düzleştirildi' if info['alfa'] else ''
-        print(f"  {rid}: tamam -> teslim/{rid}.jpg ({width}x{height}, {out['bayt'] // 1024} KB, {why}{note})")
+        print(f"  {rid}: tamam -> teslim/{dst.name} ({width}x{height}, {out['bayt'] // 1024} KB, {why}{note})")
     print('Asıl PNG dosyalarına dokunulmadı.' + (f' {failed} hata.' if failed else ''))
     return 1 if failed else 0
 

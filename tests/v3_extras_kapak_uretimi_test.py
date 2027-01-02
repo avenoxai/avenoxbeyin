@@ -823,6 +823,10 @@ class ImageCheckTest(Base):
         code, out, _ = run_main(["teslim", str(folder), "kare", "--kirp"])
         self.assertEqual(code, 0, out)
         self.assertEqual(uret.gorsel_bilgi(folder / "teslim/kare.jpg")["genislik"], 1280)
+        # The same cover in a second size does not take the place of the 1280x720 copy.
+        self.assertIn("teslim/kare-1080x1080.jpg", run_main(["teslim", str(folder), "kare", "--boyut", "1080x1080"])[1])
+        self.assertEqual([uret.gorsel_bilgi(folder / "teslim" / name)["genislik"]
+                          for name in ("kare.jpg", "kare-1080x1080.jpg")], [1280, 1080])
 
     def test_converters_leave_the_caller_s_stdin_alone(self):
         reader = "import sys; sys.exit(len(sys.stdin.read()))"
