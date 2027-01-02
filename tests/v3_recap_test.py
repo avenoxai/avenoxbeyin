@@ -741,6 +741,12 @@ class DailySummaryTest(InstalledVault):
         self.assertIn('Formu incele', pending)
         self.assertNotIn('Eski siparişi', pending)
 
+    def test_a_topic_that_says_it_is_closed_is_not_pending(self):
+        pending = self.pending('## Active Threads\n### Kombi\n**Durum:** ✅ Kapandı 2026-12-20\n**Sonraki adım:** ustayı ara\n'
+                               '### Balkon\n**Durum:** 🟢 Aktif\n**Sonraki adım:** kapıyı boya\n')
+        self.assertNotIn('Kombi', pending)
+        self.assertIn('"Balkon" için sıradaki adım: kapıyı boya', pending)
+
     def test_a_topic_under_a_decorated_active_heading_reaches_the_summary(self):
         pending = self.pending('# Threads\n## 🟢 Aktif Konular\n### Taşınma\n**Next:** kolileri say\n'
                                 '## 🔒 Kapalı Konular\n### Eski\n**Next:** kapalı konu\n')

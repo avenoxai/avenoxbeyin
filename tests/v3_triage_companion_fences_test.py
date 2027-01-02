@@ -270,6 +270,20 @@ class SectionTest(CompanionCase):
             self.assertEqual(self.topics(f'## {active}\n- Open 2026-09-01\n## Other\n- Not open 2026-10-12\n')
                              ['open_count'], 1)
 
+    def test_a_topic_that_says_it_is_closed_is_not_open(self):
+        for line in ('**Durum:** ✅ Kapandı 2026-12-20', '**Status:** ✅ Closed: 2026-10-14', '**Durum**: Tamamlandı',
+                     '- **Durum:** kapalı (15 Mart 2026)', 'Durum: Bitti.'):
+            for text in (f'## Active Threads\n### Kombi\n{line}\n**Sonraki adım:** faturayı sakla\n### Balkon\nUsta.\n',
+                         f'## Active Threads\n- Kombi\n  {line.removeprefix("- ")}\n- Balkon\n'):
+                with self.subTest(text=text):
+                    self.assertEqual(self.open_counts(text), (1, 1))
+        for line in ('**Durum:** 🟢 Aktif', '**Durum:** Kapalı devre pompa bekleniyor', '**Status:** Closed circuit pump',
+                     '**Durum:** tamam değil', '**Durum:** Bitti\n**Durum:** yeniden açıldı',
+                     '#### Banyo\nDurum: Bitti\n#### Mutfak\nFayans bekliyor.',
+                     '- Banyo\n  - Durum: Bitti\n- Mutfak', '```\nDurum: Kapandı\n```'):
+            with self.subTest(line=line):
+                self.assertEqual(self.open_counts(f'## Active Threads\n### Kombi\n{line}\n'), (1, 1))
+
     def test_closed_section_headings_match_the_opening(self):
         for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı',
                       'Tamamlananlar', '✅ Biten konular', 'BİTTİ', 'Done', 'Completed topics'):
