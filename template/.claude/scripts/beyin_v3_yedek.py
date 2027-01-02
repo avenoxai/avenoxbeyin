@@ -180,12 +180,12 @@ def _run(args, vault, state, home):
 
 def execute(args, vault, state):
     if args.action == 'kapsam':
-        skipped = []
-        selected = files.scan(vault, state, skipped=skipped)
+        skipped, blocking = [], []
+        selected = files.scan(vault, state, skipped=skipped, blocking=blocking)
         result = {'status': 'preview', 'files': len(selected), 'bytes': sum(s[2] for s in selected.values()),
-                  'skipped': len(skipped), 'vault_in_git': _in_git(vault)}
+                  'skipped': len(skipped), 'blocked': len(set(blocking)), 'vault_in_git': _in_git(vault)}
         if args.liste:
-            result.update(included=sorted(selected), excluded=sorted(skipped))
+            result.update(included=sorted(selected), excluded=sorted(skipped), blocking=sorted(set(blocking)))
         return result
     home = state / 'yedek'
     if home.is_symlink() or (home / 'lock').is_symlink() or _in_git(home):
@@ -210,7 +210,9 @@ def _human(result):
                  f"{result['skipped']} dosya veya klasör kapsam dışında."]
         if result['vault_in_git']:
             lines.append('Kasa Git içinde. Mevcut gönderimler açık metin içerebilir.')
-        for field, prefix in [('included', '+'), ('excluded', '-')]:
+        if result['blocked']:
+            lines.append(f"{files.BLOCKED} ({result['blocked']} ad; --liste ünlemle gösterir)")
+        for field, prefix in [('included', '+'), ('excluded', '-'), ('blocking', '!')]:
             lines.extend(prefix + ' ' + json.dumps(name, ensure_ascii=False) for name in result.get(field, []))
         return '\n'.join(lines)
     lines = [result['message']] if 'message' in result else []

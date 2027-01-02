@@ -33,7 +33,8 @@ python3 beyin.py yedek kur --depo https://github.com/KULLANICI/DEPO.git --anahta
 ```
 
 `--liste` özel dosya adlarını da gösterir. Çıktıyı yalnız kendi ekranında incele. Artı işaretli dosyalar dahil,
-eksi işaretli dosya ve klasörler hariçtir. `kur` anahtarı oluşturur ve bir deneme verisini şifreleyip açar.
+eksi işaretli dosya ve klasörler hariçtir. Ünlem işaretlisi (48 MiB'den büyük dosya, `?` gibi her sistemde açılmayan
+ya da bir başkasıyla çakışan ad) varken yedek alınmaz; adını değiştir ya da dosyayı kasadan çıkar. `kur` anahtarı oluşturur ve bir deneme verisini şifreleyip açar.
 Henüz Git'e veri göndermez. Var olan tek bir yerel age anahtarı için `--mevcut` ekle.
 
 **Anahtarı kasa, Git ve yerel durum klasörünün dışında sakla.** Anahtarın ayrı bir güvenli kopyasını al.
