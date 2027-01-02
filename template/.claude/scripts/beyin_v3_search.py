@@ -48,9 +48,9 @@ try:
 except ImportError:  # an older core has no certificate for sync's source map
     _certified_map = lambda db: None
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
-                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
-                              _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
-                              written_names)
+                              _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _matches_keep, _path_key,
+                              _query_dotted_names, _query_terms, _requested_name, note_name, pool, second_stems,
+                              settings, split_blocks, written_names)
 
 # What people say to each other and to an assistant in any conversation, whatever it is about.
 EVERYDAY = frozenset(map(_stem, """
@@ -621,7 +621,8 @@ def _later(store, record, other):
     return days[0] > days[1]
 
 
-def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False, plenty=None):
+def _find(store, db, wordings, project, audience, statuses, automatic, limit, gone, today=None, diary=False, plenty=None,
+          user_exclude=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync, how many were not read), best first: fresh, visible and of the statuses asked for; `limit` of them, or
     None for all. Of all, those that only stand behind `plenty` open notes are not read, unless a project or a status is
@@ -707,6 +708,11 @@ def _find(store, db, wordings, project, audience, statuses, automatic, limit, go
             kept = {r["id"] for r in fresh}
             days.update((r["id"], r) for r in seen if diary and r["id"] not in kept and _path_key(r["source"]).startswith("daily/")
                         and not any(key.startswith(left_out) for key in readings(r["source"])) and _status_allowed(r, allowed))
+        elif user_exclude and left_out:  # before the limit: a big archive must not take the place of the other notes
+            keep = config.get("strict_keep", ())
+            paths = {r["id"]: readings(unicodedata.normalize("NFC", r["source"])) for r in fresh}
+            fresh = [r for r in fresh if not any(key.startswith(left_out) for key in paths[r["id"]])
+                     or any(_matches_keep(key, keep) for key in paths[r["id"]])]
         return {r["id"]: r for r in fresh if _status_allowed(r, allowed)}
     exact = {}  # of two wordings, none may bring a name past the file number that the other asks for
     for wording in wordings if config["floor"] < 1 and not (numbered and len(wordings) > 1) else ():
@@ -847,12 +853,13 @@ def _ask(store, seconds, write, ask):
 
 
 def search(store, query, project=None, audience="internal", statuses=None, limit=5, strict=False, today=None, also=None,
-           write=True, every=False, diary=False):
+           write=True, every=False, diary=False, user_exclude=False):
     """([[score, record, passage number, second one, its wording]], [{word: spellings} of each wording], notes changed
     since the sync, how many more match and were not read, whether notes are missing in the index), best first.
     strict: an automatic turn, which may stay silent. every: for a caller that counts what it leaves out; 2 * limit of
     them are ready to be delivered.
-    diary: a later day of daily/ may stand last, for a prompt; the second passage is then the first one again."""
+    diary: a later day of daily/ may stand last, for a prompt; the second passage is then the first one again.
+    user_exclude: a search that is not strict leaves out the strict_exclude folders of the user too, but not daily/ by itself."""
     if audience not in LEVELS or not isinstance(query, str) or type(limit) is not int or limit < 0:
         raise ValueError("invalid query, audience or limit")
     statuses = [statuses] if isinstance(statuses, str) else statuses
@@ -863,7 +870,7 @@ def search(store, query, project=None, audience="internal", statuses=None, limit
             return [], [], 0, 0, True
         gone = store._superseded_ids() if waiting else ()  # a waiting note may replace one that would still be delivered
         return *_find(store, db, wordings, project, audience, statuses, strict, None if every else limit, gone, today,
-                      diary, 4 * limit if every else None), bool(waiting)
+                      diary, 4 * limit if every else None, user_exclude), bool(waiting)
     # A read-only store protects the notes, not this file: a prompt during a sync still keeps its progress. A search that
     # promised to write nothing (--no-sync, the panel) takes the index as it is.
     chosen, spelled, stale, unread, partial = _ask(store, 1.0 if strict else 20.0, write and (strict or not store.read_only), ask)
@@ -924,7 +931,7 @@ def _hide_halves(store, result, around):
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000,
                 strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False,
-                term_dictionary=False, write=True):
+                term_dictionary=False, write=True, user_exclude=False):
     """The records that answer `query`, packed. near_name, term_dictionary: older callers, the command always does both."""
     if harness not in HARNESSES:
         raise ValueError("unsupported harness")
@@ -933,7 +940,8 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if also is not None and (not explicit or strict or not isinstance(also, str) or not also.strip()):
         raise ValueError("also requires a nonempty alternate for explicit local context")
     chosen, fixes, stale, unread, partial = search(store, query, project, audience, statuses, min(limit, MOST) if strict else limit,
-                                                   strict, today, also, write, every=not strict, diary=strict)
+                                                   strict, today, also, write, every=not strict, diary=strict,
+                                                   user_exclude=user_exclude)
     chosen = chosen if explicit else _originals(chosen)
     if strict:
         return _strict_pack(chosen, limit, budget_chars, stale, project)
