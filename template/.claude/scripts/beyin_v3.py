@@ -2528,10 +2528,26 @@ class MemoryStore:
             except (ValueError, OSError):
                 stale_count += 1
                 continue
+            if self._map_hides(record, allowed):
+                continue
             if verified is not None:
                 verified[source] = raw
             eligible.append(record)
         return eligible, stale_count
+
+    def _map_hides(self, record, allowed):
+        """Whether the list of a `moc` map still repeats the title of a note that is hidden or gone by now."""
+        listed = str(record.get("text")).partition("<!-- beyin-moc:start -->")[2].partition("<!-- beyin-moc:end -->")[0]
+        if not listed:
+            return False
+        with self._connect() as db:
+            for named in re.findall(r"(?m)^- \[\[([^]|]+)\|", listed):
+                held = db.execute("SELECT payload FROM markdown_sources JOIN records USING(id) WHERE source=?", (named,)).fetchone()
+                note = json.loads(held[0]) if held else {}
+                if (effective_visibility(note) not in allowed or _untrusted(note) if note else
+                        not (self.vault_root / named).is_file() or self._hidden_since(named, allowed)):
+                    return True
+        return False
 
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""

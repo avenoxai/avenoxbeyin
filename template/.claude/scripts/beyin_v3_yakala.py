@@ -11641,9 +11641,9 @@ def _agent_read_note(path, own=False, trust=None):
                 raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text, indexed)
-    if not own and '<!-- beyin-field:' in text:
+    if not own and ('<!-- beyin-field:' in text or '<!-- beyin-moc:start -->' in text):
         # Written while the source was open; every other door asks the source again.
-        raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
+        raise ValueError('Receipts, folder maps and workspace homepages repeat other notes, which can be private by now.')
     return text
 
 

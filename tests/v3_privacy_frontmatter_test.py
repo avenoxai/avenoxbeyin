@@ -96,6 +96,26 @@ class PrivacyFrontmatterTest(PrivacyCase):
             self.assertNotIn('Visibility', private_records[rel])
             self.assertNotIn('VISIBILITY', private_records[rel])
 
+    def test_a_map_made_before_a_note_was_hidden_does_not_repeat_its_title(self):
+        note, moved = self.vault / 'notes/dava.md', self.vault / 'notes/Özel/dava.md'
+        self.write_note('notes/kira.md', '# Kira\n')
+        for hide in ('visibility: private', 'visibility: gizli', 'trust: untrusted', None):
+            with self.subTest(hide=hide):
+                self.write_note('notes/dava.md', '# Zirkon davası\n')
+                beyin_v3_lint.generate_moc(self.vault, 'notes')
+                self.engine.sync()
+                self.assertEqual({r['source'] for r in self.records()}, {'notes/dava.md', 'notes/MOC.md'})
+                if hide:
+                    self.write_note('notes/dava.md', f'---\n{hide}\n---\n# Zirkon davası\n')
+                else:
+                    moved.parent.mkdir()
+                    note.rename(moved)
+                self.engine.sync()
+                self.assertEqual(self.records(), [])
+                beyin_v3_lint.generate_moc(self.vault, 'notes')
+                self.engine.sync()
+                self.assertEqual({r['source'] for r in self.records('Kira')}, {'notes/kira.md', 'notes/MOC.md'})
+
     def test_history_of_a_note_whose_unreadable_header_says_private_is_withheld(self):
         for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
                              ('visibility: gizli', False), ('Visibility: "hidden"', False),
@@ -979,6 +999,8 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         create(engine, {'source': 'notes/Sayfam.md', 'expected_sha256': None, 'title': 'Sayfam', 'project': None,
                         'selections': [{'source': 'notes/seans.md', 'fields': [
                             {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
+        self.write('notes/seans.md', '# Zirkon seans\n')
+        beyin_v3_lint.generate_moc(self.vault, 'notes')
         self.write('notes/acik.md', 'Zirkon açık\n')
         self.write('notes/seans (Ali-PC conflicted copy 2026-11-04).md', 'Zirkon\n')  # older than the mark
         for marker in ('"visibility": "private", ', '"etiketler": "#ev #özel", '):
