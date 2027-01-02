@@ -146,6 +146,13 @@ class WorkspaceResumeTest(WorkspaceCase):
         self.assertIn('multiple workspaces', conflict['message'])
         check('garden', None, query, '--project', 'garden')
         check(None, None, 'tomatoes spices')
+        # Nothing in the named workspace is not nothing in the vault.
+        self.put('Garden/kaktus.md', 'Zirkonlu saksıda kaktüs.\n')
+        empty = self.command('context', 'garden zirkonlu kaktüs', '--list')
+        self.assertEqual(empty['records'], [])
+        self.assertIn('yalnız "garden" çalışma alanında', empty['hint'])
+        for args in (('zirkonlu kaktüs',), ('zirkonlu kaktüs', '--project', 'garden'), ('garden plan',)):
+            self.assertNotIn('çalışma alanında', self.command('context', *args).get('hint', ''), args)
         for text in (query, 'Kitchen and Garden plan'):
             check(None, both, text)
         skipped = check(None, both, query, '--no-sync')

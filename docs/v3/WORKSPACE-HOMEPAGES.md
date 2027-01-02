@@ -96,6 +96,7 @@ Aynı not döner; kopyası üretilmez. Bu üyelik yalnız okuma verir: yazma vey
 `--project` vermezsen sorguda geçen etkin Workspace adı veya kimliği kapsamı seçer:
 
 - Büyük ve küçük harf fark etmez (`İZMİR`, `IZMIR`, `izmir`). Küçük `ı` ile `i` ayrıdır: "bu tip hata", adı `Tıp` olan alanı seçmez. Kimliği `tip` ise seçer.
+- Seçilen alanda not bulunamazsa yanıttaki `hint`, kasanın geri kalanına bakılmadığını söyler.
 - Birden çok alan geçerse arama daraltılmaz; sonuçta `project: null` ve `named_workspaces` listesi bulunur.
 - Hiç alan geçmezse genel arama yapılır.
 
