@@ -1948,10 +1948,10 @@ def cmd_denetle(args):
             findings.append(('hata', rid, 'eksik: manifest\'te var, dosya yok'))
     teslim = folder / 'teslim'
     if teslim.is_dir():
-        for path in sorted(teslim.iterdir()):
+        for path in sorted(teslim.rglob('*')):
             if not path.is_file():
                 continue
-            rid = 'teslim/' + path.name
+            rid = path.relative_to(folder).as_posix()
             try:
                 info = gorsel_bilgi(path)
             except (OSError, ValueError) as exc:
@@ -2020,7 +2020,8 @@ def cmd_teslim(args):
                   'Esnetmem; ortadan kırpmak istiyorsan --kirp ekle')
             failed += 1
             continue
-        dst = folder / 'teslim' / f'{rid}.jpg'
+        # Başka ölçü kendi klasöründe: kare kopya ne bu kapağın ne başka kapağın YouTube kopyasını ezer.
+        dst = folder / 'teslim' / ('' if (width, height) == (1280, 720) else f'{width}x{height}') / f'{rid}.jpg'
         ok, why = jpg_yap(src, dst, width, height, info['alfa'], kirp=args.kirp, zemin=args.zemin,
                           sinir=YUKLEME_SINIRI)
         if not ok:
@@ -2033,7 +2034,7 @@ def cmd_teslim(args):
             failed += 1
             continue
         note = ', alfa düzleştirildi' if info['alfa'] else ''
-        print(f"  {rid}: tamam -> teslim/{rid}.jpg ({width}x{height}, {out['bayt'] // 1024} KB, {why}{note})")
+        print(f"  {rid}: tamam -> {dst.relative_to(folder).as_posix()} ({width}x{height}, {out['bayt'] // 1024} KB, {why}{note})")
     print('Asıl PNG dosyalarına dokunulmadı.' + (f' {failed} hata.' if failed else ''))
     return 1 if failed else 0
 
