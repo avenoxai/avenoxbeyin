@@ -765,7 +765,7 @@ _INDEX = """<!DOCTYPE html>
         <label>Sorumlu<input name="sorumlu" required maxlength="80" placeholder="ör. ben"></label>
         <label>Proje<input name="proje" maxlength="80" list="proje-onerileri"></label>
         <label>Durum<select name="durum" id="yeni-durum"></select></label>
-        <label class="genis">Açıklama<textarea name="aciklama" rows="2" maxlength="4000"></textarea></label>
+        <label class="genis">Açıklama<textarea name="aciklama" rows="2"></textarea></label>
         <div><button type="submit">Görev oluştur</button></div>
       </form>
       <datalist id="proje-onerileri"></datalist>

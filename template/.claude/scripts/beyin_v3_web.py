@@ -423,7 +423,7 @@ class Core:
         body = data.get('aciklama')
         if body is not None and not isinstance(body, str):
             raise WebError(400, 'Açıklama metin olmalı')
-        body = unicodedata.normalize('NFC', (body or '').strip())[:4000] or title
+        body = unicodedata.normalize('NFC', (body or '').strip()) or title
         status = data.get('durum') or 'inbox'
         if not title or not owner:
             raise WebError(400, 'Başlık ve sorumlu gerekli')
