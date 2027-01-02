@@ -47,6 +47,10 @@ try:
     from beyin_v3 import _certified_map
 except ImportError:  # an older core has no certificate for sync's source map
     _certified_map = lambda db: None
+try:
+    from beyin_v3 import table_head
+except ImportError:  # an older core cuts a table without its column names
+    table_head = lambda text, start: ""
 from beyin_v3_passage import (ACK_WORDS, FLOOR, LONG_CHARS, LONG_TERMS, META_CHARS, _CASE_SUFFIX, _CODE, _DATED,
                               _compile_dotted_patterns, _dotted_match_score, _folded_identifiers, _path_key, _query_dotted_names,
                               _query_terms, _requested_name, note_name, pool, second_stems, settings, split_blocks,
@@ -1011,7 +1015,8 @@ def _strict_pack(chosen, limit, budget_chars, stale, project=None):
             for start, end in (spans[min(number, len(spans) - 1)] for number in sorted(set(numbers))):
                 heading = next((head for head, _, stop in blocks if stop > start), "")
                 shown = heading.split(" > ")[-1] in text[start:end]
-                places.append(("" if shown else heading, start, end))
+                heads = "" if shown else heading, table_head(text, start).strip()
+                places.append(("\n\n".join(filter(None, heads)), start, end))
             proof = reference(record, places, "strict")
             # The passages that match stay last: they are the advisor's card, not what stands around them.
             evidence.setdefault(record["id"], dict(proof, variants=[]))["variants"] += proof["variants"]

@@ -2729,9 +2729,19 @@ def _heading_of(text, start):
     return next((head for head, _, stop in _blocks(text) if stop > start), "")
 
 
+def table_head(text, start):
+    """The column names of the table in whose rows `start` stands, with the dashes below them."""
+    row = text.rfind("\n", 0, start) + 1
+    if not text.startswith("|", row):
+        return ""
+    above = text[:row].replace("\r\n", "\n")
+    names, dashes, *_ = [*above[above.rfind("\n\n") + 1:].lstrip("\n").splitlines(keepends=True), "", ""]
+    return names + dashes if "|" in names and re.fullmatch(r"[\s|:-]*-[\s|:-]*", dashes) else ""
+
+
 def _under_heading(text, start, end):
-    """text[start:end], below its headings unless the last one is in it."""
-    heading, shown = _heading_of(text, start), text[start:end]
+    """text[start:end], below its headings unless the last one is in it, and below the names of its columns."""
+    heading, shown = _heading_of(text, start), table_head(text, start) + text[start:end]
     return shown if heading.split(" > ")[-1] in shown else heading + "\n\n" + shown
 
 
