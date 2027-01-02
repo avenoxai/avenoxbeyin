@@ -132,6 +132,18 @@ class ContextRefreshTest(unittest.TestCase):
         nothing = self.ok('context', 'zeppelin', '--compact-json')
         self.assertEqual((nothing['records'], nothing['abstained'], nothing['omitted_count']), ([], True, 0))
 
+    def test_compact_json_spends_the_budget_on_the_notes_it_prints(self):
+        for i in range(12):
+            self.note(f'notes/toner{i}.md', dict(id=f'toner{i}', visibility='internal'),
+                      f'Toner {i} is ordered. ' + 'The printer stands in the hall. ' * 60)
+        for budget, least in ((2000, 1700), (8000, 7600)):
+            with self.subTest(budget=budget):
+                answer = self.ok('context', 'toner', '--compact-json', '--budget-chars', str(budget))
+                size = len(json.dumps(answer['records'], ensure_ascii=False, separators=(',', ':')))
+                self.assertTrue(least < size <= budget + 2 + len(answer['records']), size)
+        self.assertEqual(len(answer['records']), 10)
+        self.assertEqual(len(self.ok('context', 'toner')['records']), 5)
+
     def test_context_task_field_search_respects_visibility_and_secret_screening(self):
         self.ok('preferences', '--secret-filter', 'on')
         token_suffix = 'syntheticonly' * 3

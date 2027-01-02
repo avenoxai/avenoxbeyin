@@ -4057,7 +4057,7 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             fields = ("query", "project", "audience", "statuses", "limit", "budget_chars")
             params = {key: getattr(args, key) for key in fields}
             if args.limit is None:
-                params["limit"] = 20 if args.list_mode else 5
+                params["limit"] = 20 if args.list_mode else 10 if args.compact_json and not args.jev else 5
             if args.near_name and args.jev:
                 raise ValueError("--near-name requires local context")
             share = args.share
@@ -4120,7 +4120,8 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 from beyin_v3_jev import advise_context
                 result = advise_context(sync.store, **params)
             else:
-                result = store.context_for(args.harness, explicit=True, share=share or "top", term_dictionary=True, **params)
+                result = store.context_for(args.harness, explicit=True, share=share or "top", term_dictionary=True,
+                                           brief=args.compact_json, **params)
             if read_only_context or context_refusal is not None:
                 result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync' if read_only_context
                                          else 'state_not_writable'}
