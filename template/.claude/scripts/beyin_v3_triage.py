@@ -217,6 +217,9 @@ def _notes_below(vault, state, onerror, *, tasks):
     from beyin_v3_index import dir_key
     from beyin_v3_projections import is_distillation_path_excluded
     from beyin_v3_source_paths import stamped_copy
+    import beyin_v3_sync
+    # An older one beside this file (interrupted update, rollback) does not have it.
+    private_copy = getattr(beyin_v3_sync, '_copies_private', lambda path: False)
     excluded, root_excluded = _scan_exclusion_keys(vault, state)
     words = ('task', 'gorev') if tasks else ('knowledge', 'bilgi', 'decision', 'karar')
     try:
@@ -262,7 +265,7 @@ def _notes_below(vault, state, onerror, *, tasks):
             for name in files:
                 path = Path(root) / name
                 relative = path.relative_to(vault).as_posix()
-                if (path.suffix.lower() != '.md' or stamped_copy(name)
+                if (path.suffix.lower() != '.md' or stamped_copy(name) or private_copy(path)
                         or (not tasks and is_distillation_path_excluded(relative))
                         or not _scan_allowed(path, vault, excluded, onerror=onerror, root_excluded=root_excluded)):
                     continue

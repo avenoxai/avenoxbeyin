@@ -451,6 +451,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     import beyin_v3_sync
     # An older one beside this file (interrupted update, rollback) does not have it.
     captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)
+    private_copy = getattr(beyin_v3_sync, '_copies_private', lambda path: False)
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
@@ -481,7 +482,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                 continue
             checked += 1
             words = _words(text)
-            if words > cap and private_note(text):
+            if words > cap and (private_note(text) or private_copy(path)):
                 private += 1
             elif words > cap:
                 over.append({'file': relative, 'words': words})
@@ -727,12 +728,13 @@ def _markdown_files(folder, onerror=None):
     of Yakala entered."""
     import beyin_v3_sync
     captured = getattr(beyin_v3_sync, '_captured_files', lambda directory: False)  # as in cap_scan
+    private_copy = getattr(beyin_v3_sync, '_copies_private', lambda path: False)
     for directory, folders, files in os.walk(folder, onerror=onerror):
         folders[:] = sorted(name for name in folders if not name.startswith('.') and not sensitive_excluded(name)
                             and not _archive(name) and not captured(os.path.join(directory, name)))
         for name in sorted(files):
             path = Path(directory) / name
-            if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink():
+            if name.lower().endswith('.md') and not name.startswith('.') and not path.is_symlink() and not private_copy(path):
                 yield path
 
 
