@@ -291,7 +291,9 @@ class CrossPlatformPinTest(InstalledCase):
         self.assertIn('--state', doctor.stderr.decode())
         entry = load_entry()
         self.assertIn(advice, entry.update_conflict_text('Unmanaged file conflict .beyin-runtime.json'))
-        self.assertNotIn(advice, entry.update_conflict_text('Unmanaged file conflict .claude/scripts/notlarim.py'))
+        other_computer = entry.update_conflict_text('Unmanaged file conflict .claude/scripts/beyin_v3.py')
+        self.assertNotIn(advice, other_computer)
+        self.assertIn('update --restore-changed', other_computer)
 
     @unittest.skipIf(sys.platform == 'win32', 'a colon is not a valid Windows path character')
     def test_absolute_posix_pin_with_colon_and_backslash_is_used_as_is(self):

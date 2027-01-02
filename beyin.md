@@ -107,7 +107,7 @@ dokunulmaz.
 
 - `Customized legacy runner requires review` icin dosyanin isini ozetle. Yalniz kullanici o dosyanin devreden cikmasini onaylarsa `--accept-customized-legacy <vault-goreli-yol>` ekle.
 - `State is bound to another vault path` durumunda eski ada donmeyi oner. Kullanici ayni kasanin tasindigini dogrularsa yeni ad icin plan ve kurulumda `--state <o-klasor> --rebind-state` kullan.
-- `Unmanaged file conflict` durumunda dur. Dosyalari silme, ezme, kasadaki kodu deneme. Baska makineden geldiyse `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md` sayfasina bak.
+- `Unmanaged file conflict` durumunda dur. Dosyalari silme, ezme, kasadaki kodu deneme. Kullanici bunlarin baska bilgisayarindaki Beyin'den geldigini dogrularsa `--restore-changed` ekle: kopyalari state klasorune alinir. Ayrintisi: `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md`
 - `Reinstall conflict` durumunda cakismayi bildir. Kullanici kurulu metne donmek isterse `--restore-changed` ekle. Degisikliklerin kopyasi state klasorunde kalir.
 - `install_resumed: true` ise yarim islem tamamlandi. Kurulum komutunu tekrar calistir.
 

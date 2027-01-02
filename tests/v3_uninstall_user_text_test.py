@@ -633,6 +633,17 @@ class UnrecordedVaultTest(InstallerCase):
         self.assertEqual(snapshot(self.vault), before)
         listed = re.findall(r'Unmanaged file conflict (.+?)(?:; |$)', plan['message'])
         self.assertLessEqual({'.beyin-runtime.json', '.omp/hooks/pre/beyin-v3.ts', SKILL, OLD_ENGINE}, set(listed))
+        self.assertIn('--restore-changed', plan['hint'])
+        taken = self.base / 'taken/vault'
+        shutil.copytree(self.vault, taken, symlinks=True)
+        kept = install(taken, 'state taken', '--restore-changed')['restored_changed']
+        self.assertEqual(kept['files'], sorted(listed))
+        self.assertEqual((Path(kept['folder']) / SKILL).read_bytes(), edited)
+        self.assertEqual((taken / 'Müşteri.md').read_text(encoding='utf-8'), 'Sentetik not.\n')
+        for name in listed:
+            self.assertNotIn('other machine', (taken / name).read_text(encoding='utf-8'), name)
+        install(taken, 'state taken', '--uninstall')
+        self.assertFalse((taken / OLD_ENGINE).exists())  # the other machine's old module does not come back
         aside = self.base / 'aside'
         for name in listed:
             (aside / name).parent.mkdir(parents=True, exist_ok=True)

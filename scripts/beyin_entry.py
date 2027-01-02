@@ -200,14 +200,15 @@ def update_conflict_text(message):
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
-    if cases != {unmanaged}:
+    two_systems = any('.beyin-runtime.json' in row for row in rows)
+    if cases != {unmanaged} or not two_systems:
         lines += ["Ya da Beyin'in metnini tek komutla geri koyun: " + python_command() + ' beyin.py update --restore-changed',
                   'Değiştirdiğiniz hal silinmez, bir kopyası kayıt klasöründe kalır.']
     if 'silinmiş' in cases:
         lines.append('Silinmiş dosyalar da aynı komutla geri gelir; notlarınıza dokunmaz.')
     if unmanaged in cases:
-        lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
-        if any('.beyin-runtime.json' in row for row in rows):
+        lines.append('Kurulum kaydında olmayan dosya sizinse kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
+        if two_systems:
             lines.append('Aynı kasa klasörünü iki işletim sistemi kullanıyorsa dosyaları taşımayın; güncellemeyi '
                          'kurulumu yapan işletim sisteminde çalıştırın: ' + DOCS_URL + 'MULTI-MACHINE.md')
     return '\n'.join(lines)
