@@ -26,6 +26,8 @@ _SKIP_FILES = EXCLUDED_FILES | {'hermes.md', 'copilot-instructions.md', 'agents.
 _CREDENTIAL = re.compile(r'credentials?|secrets?|auth|tokens?|passwords?|passphrases?|api[-_ ]?keys?|'
                          r'private[-_ ]?keys?|id_rsa|id_ed25519|parola(?:lar)?|şifre(?:ler)?|sifre(?:ler)?')
 _INVALID = 'Yedek için geçersiz veya taşınamayan dosya yolu.'
+BLOCKED = ("Yedeği durduran dosya var: adı her sistemde açılamaz ya da bir başkasıyla çakışır, veya 48 MiB'den büyük. "
+           'Adını değiştir ya da onu kasadan çıkar.')
 _CHANGED = 'Yedek alınırken dosya okunamadı veya değişti. Yazma bitince tekrar dene.'
 
 
@@ -85,9 +87,11 @@ def _fingerprint(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def scan(vault: Path, state: Path, *, skipped=None) -> dict[str, tuple]:
-    """Return eligible files only. Missing permissions are errors, never an empty subtree."""
-    files = {}
+def scan(vault: Path, state: Path, *, skipped=None, blocking=None) -> dict[str, tuple]:
+    """Return eligible files only. Missing permissions are errors, never an empty subtree.
+
+    A file that no backup can hold stops it; only the local preview asks for the names, in `blocking`."""
+    files, stops, seen = {}, [] if blocking is None else blocking, {}
 
     def skip(path):
         name = path.relative_to(root).as_posix()
@@ -123,12 +127,21 @@ def scan(vault: Path, state: Path, *, skipped=None) -> dict[str, tuple]:
                 if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                     name = path.relative_to(root).as_posix()
                     if _data(name, path.name):
-                        files[name] = _fingerprint(info)
+                        try:
+                            validate(name)
+                            files[name] = _fingerprint(info)
+                        except ValueError:
+                            stops.append(name)
                         continue
                 skip(path)
     except (OSError, RuntimeError):
         raise ValueError(_CHANGED) from None
-    validate_names(list(files))
+    for path in {'/'.join(parts[:count]) for parts in (name.split('/') for name in files)
+                 for count in range(1, len(parts) + 1)}:
+        if (other := seen.setdefault(_key(path), path)) != path:  # as validate_names refuses on the other side
+            stops += [other, path]
+    if stops and blocking is None:
+        raise ValueError(BLOCKED + ' Adları yerelde yedek kapsam --liste gösterir.')
     return files
 
 

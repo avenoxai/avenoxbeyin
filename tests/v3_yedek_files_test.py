@@ -82,6 +82,29 @@ class BackupFilesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             files.read(self.vault, 'example.md', old)
 
+    @unittest.skipIf(os.name == 'nt', 'Windows cannot hold these names')
+    def test_preview_finds_what_stops_the_backup(self):
+        blocked = ['Bütçe ~2500 TL.md', 'Evi alalım mı?.md', 'büyük.mp4']
+        for name in (*blocked, 'not.md', 'Özet/a.md'):
+            self.put(name)
+        self.put('büyük.mp4', b'x' * 9)
+        with patch.object(files, 'MAX_BYTES', 8):
+            with self.assertRaisesRegex(ValueError, 'kapsam --liste') as failed:
+                self.scan()
+            self.assertFalse(any(name in str(failed.exception) for name in blocked))
+            found = []
+            selected = files.scan(self.vault, self.state, blocking=found)
+        self.assertEqual((sorted(found), set(selected)), (sorted(blocked), {'not.md', 'Özet/a.md'}))
+        for name in blocked:
+            (self.vault / name).unlink()
+        self.put('Sınır/b.md')
+        self.put('Sinir/c.md')
+        with self.assertRaisesRegex(ValueError, 'kapsam --liste'):
+            self.scan()
+        found = []
+        files.scan(self.vault, self.state, blocking=found)
+        self.assertEqual(set(found), {'Sınır', 'Sinir'})
+
     def test_windows_open_and_path_have_distinct_clocks_but_detect_changes_within_each(self):
         name = 'örnek.md'
         self.put(name)
