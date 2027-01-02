@@ -120,6 +120,10 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     if url and str(url) not in text:
         lines.append(f"Kaynak: {url}\n")
     lines.extend((text, ""))
+    # A shortcut that names its field `not` or `metin` is answered 201: what it sent must be in the note.
+    lines.extend(f"{key}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}\n"
+                 for key, value in data.items()
+                 if key not in ("text", "title", "url", "tags", "source") and str("" if value is None else value).strip())
     content = "\n".join(lines).encode("utf-8")
     # Exclusive creation preserves existing captures, including dangling symlinks.
     counter = 0
