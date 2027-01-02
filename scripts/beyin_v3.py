@@ -4161,6 +4161,9 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
                 if language:
                     hints.append(f'The configured note language is {language}. If your query uses another '
                                  'language, retry with --also and subject words in the note language. Keep names as given.')
+            if len(named_workspaces) == 1 and not result.get('records'):
+                hints.append(f'Arama yalnız "{named_workspaces[0]}" çalışma alanında yapıldı, çünkü sorunuz bu alanın adını '
+                             'içeriyor; kasanın geri kalanına bakılmadı.')
             missing = [unmatched(wording) for wording in (params['query'], also) if wording is not None]
             # Nothing found, or words of every wording missing from what was, and part of the vault was never
             # looked at: say so (never to a public reader).
