@@ -185,6 +185,10 @@ class TrackedMachineFilesTest(unittest.TestCase):
         self.assertEqual(unexpected, [], f'Unexpected untracked install files: {unexpected}')
         for skill_root in ('.agents', '.claude', '.kiro'):
             self.assertTrue(self.ignored(f'{skill_root}/skills/beyin-yakala/SKILL.md'), skill_root)
+        # Obsidian rewrites its open tabs all day, so two machines would conflict on every sync.
+        for name in ('.obsidian/workspace.json', '.obsidian/workspace-mobile.json', 'Projeler/.DS_Store'):
+            self.assertTrue(self.ignored(name), name)
+        self.assertFalse(self.ignored('.obsidian/app.json'))
 
 
 class TrackedMachineFailureTest(unittest.TestCase):
