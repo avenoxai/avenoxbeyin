@@ -26,7 +26,7 @@ from delivery import _ruya3_headings, _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 15
+INDEX_POLICY = 16
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 FILE_SUFFIX = re.compile(r"\.(?:[a-z][a-z0-9]{1,3}|markdown|canvas)")  # ".pdf", but not the ".12 toplantısı" of a date
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
@@ -55,6 +55,7 @@ ACCESS_RISK = re.compile(
     r"parola|şifre|sifre|giriş kod|erişim kod|doğrulama kod|pin kod|otp|password|"
     r"passphrase|recovery code|session cookie|access[_ -]?token|access[_ -]?key|secret|bearer|authorization|salary|balance|bank account)\w*"
     r"|(?<!\w)(?:TRY|USD|EUR|TL|[₺$€])\s*\d|\d\s*(?:TRY|USD|EUR|TL|lira|[₺$€])"
+    r"|(?<![\w-])(?:[1-9]\d{10}|[3-69]\d{3}(?:[ -]?\d{4}){3}|5\d\d[ -]?\d{3}(?:[ -]?\d\d){2})(?![\w-])"  # TC, card, mobile
 )
 TAG_KEYS = {"tag", "tags", "etiket", "etiketler"}
 # What the owner of a note keeps private. The note itself and any copy of its sentences stay local.
