@@ -237,7 +237,9 @@ class Core:
     def store(self):
         try:
             return self.engine.MemoryStore(self.state, self.vault, read_only=True)
-        except ValueError:
+        except ValueError as exc:
+            if str(exc) == 'runtime belongs to another vault':  # moved or renamed: a sync cannot help
+                raise WebError(409, self.cli.moved_vault_hint(self.state, self.vault))
             raise WebError(503, 'Dizin henüz hazır değil; önce Eşitle düğmesini kullan ya da beyin.py sync çalıştır.')
 
     @staticmethod
@@ -1039,6 +1041,11 @@ def main(argv=None, vault=None, state=None, cli=None):
         if state == vault or vault in state.parents:
             raise WebError(400, 'state klasörü vault dışında olmalı')
         core = Core(vault, state, cli)
+        try:
+            core.store()
+        except WebError as exc:
+            if exc.status != 503:  # without an index the page still opens: its Eşitle button builds one
+                raise
         return serve(core, port=port, read_only=getattr(args, 'read_only', False),
                      open_browser=not getattr(args, 'no_browser', False), as_json=args.json)
     except WebError as exc:

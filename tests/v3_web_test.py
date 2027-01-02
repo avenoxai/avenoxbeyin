@@ -992,6 +992,16 @@ class WebLifecycleTest(WebCase):
         self.assertEqual((code, json.loads(output.getvalue())['durum']), (1, 'hata'))
         self.assertFalse((self.vault / 'state').exists())
 
+    def test_a_renamed_vault_is_told_how_to_go_on_instead_of_a_page_that_cannot_sync(self):
+        CLI.main(['--vault', str(self.vault), '--state', str(self.state), 'sync'], return_result=True)
+        old, self.vault = self.vault, self.vault.rename(self.root / 'Yeni ad')
+        with patch.object(web, 'serve', return_value=0) as served:
+            code, lines = self.call('ac', '--no-browser')
+        served.assert_not_called()
+        self.assertEqual((code, lines[0]['durum']), (1, 'hata'))
+        for part in (str(old), str(self.vault), 'update --rebind-state'):
+            self.assertIn(part, lines[0]['mesaj'])
+
     def test_state_flag_expands_tilde(self):
         fake_home = self.root / 'home'
         expected_state = fake_home / 'web-state'
