@@ -1694,6 +1694,25 @@ class CheckpointTest(CheckpointFixture):
                 self.assertEqual(result['steps']['receipt'], 'succeeded')
                 self.assertEqual(('SÖZ ' + name) in self.last.read_text(encoding='utf-8'), open_, result)
 
+    def test_text_that_links_a_private_note_is_not_written_in_the_open(self):
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        (self.vault / 'notes/Terapi.md').write_text('---\nvisibility: private\n---\nGizli.\n', encoding='utf-8')
+        (self.vault / 'notes/açık.md').write_text('# Açık\n', encoding='utf-8')
+        receipt = {'summary': 'Bitti.', 'refs': ['notes/açık.md']}  # sent again without the ref that was refused
+        for number, step in enumerate(({'card': {'body': 'SÖZ seans günü değişti; [[notes/Terapi]]'}},
+                                       {'threads': [{'heading': 'Seans', 'next_step': 'SÖZ [[Terapi|randevu]] al'}]},
+                                       {'chat_trace': 'SÖZ seans günü değişti [[terapi#Saat]]'})):
+            with self.subTest(step=step):
+                result = self.save({**step, 'receipt': {'event_id': f'seans-{number}', **receipt}}, 'claude', 's')
+                self.assertIn('needs_attention', json.dumps(result['steps'][next(iter(step))]))
+                self.assertEqual(result['steps']['receipt'], 'succeeded')
+                for path in (self.last, self.threads):
+                    self.assertNotIn('SÖZ', path.read_text(encoding='utf-8'))
+        self.threads.write_text('# Threads\n\n## Aktif\n\n- Salı ara [[Terapi]]\n', encoding='utf-8')  # the person's own link
+        edit = {'old': '- Salı ara [[Terapi]]', 'new': '- Cuma ara [[Terapi]]'}
+        result = self.save({'card': {'body': 'Gün değişti [[notes/açık]]'}, 'threads': [edit]}, 'claude', 's')
+        self.assertEqual((result['steps']['card'], result['steps']['threads']), ('written', 'written'))
+
     def test_private_and_excluded_refs_with_turkish_dotted_i_withhold_checkpoint_text(self):
         (self.vault / 'notes').mkdir(exist_ok=True)
         (self.vault / 'notes' / 'İlaçlar.md').write_text('---\nvisibility: private\n---\n# İlaçlar\nGizli.\n', encoding='utf-8')
