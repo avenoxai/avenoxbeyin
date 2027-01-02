@@ -1092,6 +1092,25 @@ def numbered_copy_of(name, siblings):
     return _original_of(match[1], siblings) if match else None
 
 
+def _copies_private(path, siblings=None):
+    """Whether `Terapi 2.md` is a copy of the private `Terapi.md` from before its mark. As in search, two thirds
+    of its lines tell it from a second note of that name."""
+    try:
+        if not _NUMBERED_COPY.fullmatch(path.name):
+            return False
+        siblings = siblings or {key(name): name for key in (dir_key, str.casefold) for name in os.listdir(path.parent)}
+        original = numbered_copy_of(path.name, siblings)
+        if original is None or not all(_is_regular_local_file(each, SOURCE_MAX_BYTES) for each in (path, path.with_name(original))):
+            return False
+        note = path.with_name(original).read_bytes()
+        if not raw_header_hides(note) or raw_header_hides(copy := path.read_bytes()):
+            return False
+        held, lines = (set(filter(str.strip, note_text(raw).splitlines())) for raw in (note, copy))
+        return 3 * len(lines & held) >= 2 * len(lines)
+    except (OSError, ValueError):
+        return False
+
+
 # Two reads a tick apart protect against same-size edits on coarse or remote clocks.
 RACY_WINDOW_NS = 2_000_000_000
 
@@ -1686,14 +1705,17 @@ class SyncEngine:
                 if relative_directory is None:
                     relative_directory = Path(directory).relative_to(self.root)
                     prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
-                if stamped_copy(name):
+                private_copy = _copies_private(Path(directory) / name, siblings)
+                if private_copy or stamped_copy(name):
                     warning = _source_warning(_printable_source(relative_directory, name),
                                               'file sync conflict copy; merge both versions into the original, '
                                               'then move the copy out of the vault', Path(directory) / name)
                     # The copy can be older than the private mark: also ask the note whose name it carries.
                     stems = [name[:mark.start()] for mark in re.finditer(r' ?\(|\.sync-|_conflict-', name, re.IGNORECASE)]
-                    if any((note := _original_of(stem, siblings)) and self._name_hidden(Path(directory), note) for stem in stems):
+                    if private_copy or any((note := _original_of(stem, siblings)) and self._name_hidden(Path(directory), note) for stem in stems):
                         warning['hidden'] = True
+                    if private_copy:
+                        unreadable.add(prefix + name)  # a receipt that cites it stays withheld
                     warnings.append(warning)
                     continue
                 if not _utf8_name(name):

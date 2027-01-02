@@ -1773,7 +1773,9 @@ def knowledge_freshness(vault, db, now=None):
             # Not the header cut above: one that never closes is private too.
             hidden = private_note(note_text(handle.read(1024 * 1024)))
         # doctor says these folders are skipped, so it dates such a note without naming it.
-        if hidden or sensitive_source(latest_source):
+        import beyin_v3_sync
+        private_copy = getattr(beyin_v3_sync, '_copies_private', lambda path: False)  # none in an older one beside this file
+        if hidden or sensitive_source(latest_source) or private_copy(vault / latest_source):
             latest_source = None
     total = since = 0
     # A store error propagates: doctor reports "unavailable" instead of a silent zero.

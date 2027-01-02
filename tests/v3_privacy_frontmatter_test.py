@@ -981,6 +981,7 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                             {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
         self.write('notes/acik.md', 'Zirkon açık\n')
         self.write('notes/seans (Ali-PC conflicted copy 2026-11-04).md', 'Zirkon\n')  # older than the mark
+        self.write('notes/seans 2.md', 'Zirkon\n')
         for marker in ('"visibility": "private", ', '"etiketler": "#ev #özel", '):
             self.write('notes/seans.md', '---\n' + front % marker + '\n---\nZirkon\n')
             found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
@@ -1224,6 +1225,32 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
         self.assertEqual({w['source'] for w in shown['warnings'] if 'source' in w}, {*copies[3:]})
         self.assertNotIn('Doktor Randevusu', (self.vault / 'notes/MOC.md').read_text(encoding='utf-8'))
+
+    def test_a_numbered_copy_older_than_the_private_mark_is_as_private_as_its_note(self):
+        text = '# Doktor Randevusu\n\nZirkon seans.\n- perşembe avukat\n- velayet takvimi\n- {}\n'
+        write = lambda name, body: (self.vault / f'notes/{name}.md').write_text(body, encoding='utf-8', newline='\n')
+        for name, last in (('Randevu 2', 'eski saat'), ('Randevu (1)', 'yeni saat'), ('Randevu-DESKTOP-4F7K2QX', 'yeni saat')):
+            write(name, text.format(last))
+        write('randevu', text.format('yeni saat'))
+        self.cli('sync')
+        self.cli('receipt', '--harness', 'claude', '--event-id', 'r1', '--ref', 'notes/Randevu 2.md',
+                 '--summary', 'Doktor Randevusu saati yazıldı')
+        write('randevu', '---\nvisibility: private\n---\n' + text.format('yeni saat'))
+        (self.vault / 'knowledge').mkdir(exist_ok=True)
+        for name in ('randevu', 'Randevu 2'):
+            (self.vault / f'knowledge/{name}.md').write_bytes((self.vault / f'notes/{name}.md').read_bytes())
+        self.cli('preferences', '--word-cap-warning', 'on', '--max-words', '10')
+        write('Gider', '---\nvisibility: private\n---\n- kira\n- su\n')
+        write('Gider 2', 'Zirkon fiyat listesi, başka bir not.\n')
+        named = {w['source'] for w in json.loads(self.cli('sync').stdout)['warnings']}
+        self.assertEqual(len([name for name in named if 'Randevu' in name]), 4)
+        self.cli('moc', '--folder', 'notes')
+        for args in (('context', 'Zirkon'), ('recap',), ('triage',), ('doctor',), ('lint',), ('audit', '--threshold', '0.1')):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertNotIn('Randevu', proc.stdout + proc.stderr)
+        self.assertIn('notes/Gider 2.md', self.cli('context', 'Zirkon').stdout)  # a second note of that name
+        self.assertNotIn('Randevu', (self.vault / 'notes/MOC.md').read_text(encoding='utf-8'))
 
     def test_uppercase_conflict_stamp_on_older_copy_of_private_note_is_also_hidden(self):
         private_copies = (

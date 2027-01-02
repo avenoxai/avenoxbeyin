@@ -45,6 +45,10 @@ try:
     from beyin_v3_sync import _captured_files
 except ImportError:  # an older one beside this file (interrupted update, rollback)
     def _captured_files(directory): return False
+try:
+    from beyin_v3_sync import _copies_private
+except ImportError:
+    def _copies_private(path): return False
 
 
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
@@ -114,7 +118,7 @@ def _auditable(path: Path, rel_path: str) -> tuple[dict, str] | None:
     file (it is as private as its card), frontmatter the engine can parse, visibility public
     or internal (missing means internal) and a trusted record.
     """
-    if (path.is_symlink() or sensitive_source(rel_path)
+    if (path.is_symlink() or sensitive_source(rel_path) or _copies_private(path)
             or any(map(_captured_files, path.parents[:rel_path.count('/')]))):
         return None
     try:
