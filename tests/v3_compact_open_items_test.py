@@ -202,6 +202,15 @@ class OpenItemCarryTest(CarryBase):
         self.assertIn(closed_topic, closed)
         self.assertEqual(CARRIED.findall(closed), ['DONE item.'])
 
+    def test_carried_work_stands_in_the_active_section_whatever_follows_it(self):
+        from beyin_v3_triage import _thread_topics
+        for after in ('## Fikirler\n- Sarmaşık dik\n', '## Bekleyen işler\n### Vize\nbekliyor\n\n## Closed Threads\n'):
+            with self.subTest(after=after):
+                self.assertEqual(self.carry('**Açık:** yeni iş', threads='# Threads\n\n## Active Threads\n### Balkon\n- ara\n\n' + after), ['yeni iş'])
+                text = self.read(self.threads)
+                self.assertTrue(text.endswith('\n\n' + after))
+                self.assertIn(HEADING[4:], [title for title, _ in _thread_topics(text)])
+
     def test_missing_threads_file_starts_from_the_starter_without_its_placeholder(self):
         self.write(self.last, self.cards())
         self.assertEqual(self.compact()['open_items_carried'], 3)

@@ -1038,7 +1038,9 @@ def _carry_open_items(target, vault, found, archive_relative):
                     for label, (_, item) in zip(labels, fresh))
     starts = _line_starts(content, headings(content, 3))
     active, closed = thread_section(content)
-    # Only the topic in the section the opening shows: one moved to the closed section stays closed.
+    if active is not None:  # recap and triage read only that section, whatever section follows it
+        closed = next((pos for pos in _line_starts(content, headings(content, '1,2')) if pos > active), None)
+    # Only the topic in the active section: one moved to the closed section stays closed.
     end_active = len(content) if closed is None else closed
     own = [start for start in starts if (active or 0) <= start < end_active
            and unicodedata.normalize('NFC', content[start:].split('\n', 1)[0].rstrip('\r \t')) == OPEN_HEADING]

@@ -463,6 +463,8 @@ def _prepare_threads(content, threads, session, saved=None):
                 block = f"### {heading}" + newline + line + newline
                 body_start = len(content) - len(body)
                 opening, closed = thread_section(body)
+                if opening is not None:  # recap and triage read only that section, whatever section follows it
+                    closed = next((pos for pos in _line_headings(body, "1,2") if pos > opening), None)
                 active, rest = (body, "") if closed is None else (body[:closed], body[closed:])
                 _refuse_open_fence(active, heading)
                 if opening is not None:
