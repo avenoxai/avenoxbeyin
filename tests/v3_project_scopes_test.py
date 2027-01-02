@@ -87,6 +87,16 @@ class ProjectScopesTest(ScopeFixture):
         self.scopes({GAME: 'oyun'}, shared=True)
         self.assertSees(oyun=[], arsiv=['moved'])
 
+    def test_a_mapped_project_written_in_another_letter_case_is_the_same_project(self):
+        self.note('typed', GAME + '/Plan.md', project='Oyun')
+        self.note('inbox', 'Inbox/Etiketli.md', project='OYUN')
+        self.note('other', GAME + '/Başka.md', project='Oyun 2')
+        self.scopes({GAME: 'oyun'})
+        self.assertSees(oyun=['inbox', 'typed'], Oyun=[], **{'Oyun 2': ['other']})
+        self.note('twin', 'Inbox/İkiz.md', project='OYUN')
+        self.scopes({GAME: 'oyun', ARCHIVE: 'OYUN'})  # two projects of their own, as the file says
+        self.assertSees(OYUN=['inbox', 'twin'])
+
     def test_nested_folder_prefers_the_longest_mapping(self):
         self.note('outer', 'Projeler/Plan.md')
         self.note('inner', GAME + '/Plan.md')
