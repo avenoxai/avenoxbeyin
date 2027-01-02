@@ -163,6 +163,12 @@ class RehberTest(unittest.TestCase):
         self.assertNotIn('hint', json.loads(done.stdout).get('learning') or {})  # its learning line is recognised
         written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
         self.assertRegex(written, r'(?m)^\W*Öğrenilen: ')
+        # The receipt closes the lessons its session staged before it from the same source, so the guide stages one after it.
+        later = re.search(r'receipt\'ten sonra `python3 beyin\.py (learn [^`]+)`', self.guide.SECTIONS['kapanis'][2])
+        self.assertTrue(later, 'the guide stages a lesson before the receipt that closes it')
+        beyin_here(self.vault, self.env, *shlex.split(later[1]))
+        listed = beyin_here(self.vault, self.env, 'learn', '--list', '--all')
+        self.assertEqual([row['candidate'] for row in json.loads(listed.stdout)['candidates']], ['Öğrenim'])
 
     def test_the_closing_request_writes_card_topic_and_receipt_beside_other_sessions(self):
         self.install()

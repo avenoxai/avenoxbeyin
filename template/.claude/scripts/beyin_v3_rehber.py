@@ -58,7 +58,7 @@ python3 beyin.py receipt --harness claude --session SESSION --event-id bu-sonuca
 
 - `--harness` ve `--session` hook başlığında yazar (`Receipt session=...`); `--session` verilmediyse yazma, uydurma.
 - Kaynaklar (`refs`, `--ref`) var olan kasa dosyalarıdır. Sonuç kasa dışındaysa (açılan PR, yayınlanan sayfa) `links` ya da `--link https://...` ekle.
-- Özet `Öğrenilen:` ile biter. Kalıcı öğrenim varsa önce `rehber bilgi` ile notunu yaz, kaynaklara ekle ve tek cümleyle söyle. Henüz olgunlaşmadıysa `python3 beyin.py learn --session SESSION --candidate "Öğrenim" --source notes/kaynak.md --scope PROJE`. Yoksa nedenini yaz: `Öğrenilen: yok (rutin kontrol)`; nedensiz `yok` bir kez sorgulanır.
+- Özet `Öğrenilen:` ile biter. Kalıcı öğrenim varsa önce `rehber bilgi` ile notunu yaz, kaynaklara ekle ve tek cümleyle söyle. Henüz olgunlaşmadıysa receipt'ten sonra `python3 beyin.py learn --session SESSION --candidate "Öğrenim" --source notes/kaynak.md --scope PROJE` çalıştır; önce eklenen adayı aynı kaynağı gösteren receipt kapatır. Yoksa nedenini yaz: `Öğrenilen: yok (rutin kontrol)`; nedensiz `yok` bir kez sorgulanır.
 - Farklı sonuç yeni `event_id` ister, aynı gönderimi yinelerken aynısını kullan. Çift tırnak içeren ya da `\` ile biten özeti Windows PowerShell 5.1 bozabilir: `--summary-file PATH` ya da `--file` kullan.
 - `failed`, `pending`, `conflict` başarı değildir.
 
