@@ -2328,7 +2328,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         topic = ' '.join(word for word in recall_topic(query).split() if _tokens(word) - idle)
         try:
             if not topicless(topic, project):
-                ranked = store.context_for(harness, topic, project=project, budget_chars=max(0, left - 100), deadline=deadline)
+                ranked = store.context_for(harness, topic, project=project, budget_chars=max(0, left - 100), deadline=deadline,
+                                           user_exclude=True)
         except ContextDeadlineExceeded:
             if left - 100 > len(RELATED_LATE):
                 extra += RELATED_LATE
