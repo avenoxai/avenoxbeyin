@@ -555,7 +555,7 @@ def _topic_fields(lines, start):
         elif field := THREAD_FIELD.match(bare):
             label = fold(field[1])
             kind = 'status' if label in ('status', 'durum') else 'short' if label.endswith('ki') else 'next'
-            own = boundary and (bare.startswith('**') or bare[0].isalpha())
+            own = boundary and not re.match(r'[ \t]|[-*+] ', bare)
             # Counted apart, `**Durum**:` or `Sonraki:` in an update never takes the topic's own field to the archive.
             other = bool(re.search(r'(?i)\*[ \t]*:|steps|ad[ıi]mlar', field[0]))
             found.setdefault((topic, kind, other), []).append(index if own else None)

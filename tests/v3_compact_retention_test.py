@@ -578,7 +578,7 @@ class TopicFieldTest(unittest.TestCase):
 
     def test_the_opening_shows_the_same_next_step_after_compaction(self):
         for label in ('**Sonraki adım:**', '**Sonraki adım**:', '**Sonraki adımlar:**', '**Next steps**:',
-                      '**Sonraki:**', 'Sıradaki:'):
+                      '**Sonraki:**', 'Sıradaki:', '➡️ **Sonraki adım:**', '**👉 Sonraki adım:**', '🎯 Sıradaki adım:'):
             text = topic(NEWEST_FIRST, label + ' KDV testi yazılacak.\n')
             for state in (text, moved(text)['live']):
                 self.assertIn('KDV testi', companion.thread_cards(state)[1][0][1])
