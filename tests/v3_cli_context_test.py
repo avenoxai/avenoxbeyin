@@ -302,6 +302,15 @@ class ContextRefreshTest(unittest.TestCase):
                 self.assertEqual([r['source'] for r in output['records']], ['notes/Kombi bakımı.md'])
                 self.assertEqual(output['unmatched_terms'], missing)
 
+    def test_a_query_typed_without_quotes_is_one_query(self):
+        asked = self.ok('context', 'synthetic calibration value', '--limit', '3')
+        self.assertEqual([r['id'] for r in asked['records']], ['calibration'])
+        for typed in (['synthetic', 'calibration', 'value', '--limit', '3'],
+                      ['--limit', '3', 'synthetic', 'calibration value']):
+            self.assertEqual(self.ok('context', *typed)['records'], asked['records'], typed)
+        for empty in ([], ['', ' ']):
+            self.assertIn('beyin.py ara', self.run_cli('context', *empty).stderr)
+
     def test_external_edit_refreshes_without_hook(self):
         self.ok('sync')
         self.write('Current synthetic calibration value CHANGED.')
