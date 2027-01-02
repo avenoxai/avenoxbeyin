@@ -342,6 +342,35 @@ class MediaInputFfmpegTest(Base):
         plan = kg.hazirla(heard, self.root / "is2", "video", sessiz=True)
         self.assertNotIn(sound, kg.istem_kur("Watch.", "dilim-01.mp4", plan, plan["dilimler"][0]))
 
+    def test_slices_after_the_sound_ends_get_a_blank_track_and_the_model_is_told(self):
+        video = self.root / "kisa muzik.mp4"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=50", "-f", "lavfi", "-i", "sine=d=12",
+                    "-c:v", "mpeg4", "-c:a", "aac", video)
+        plan = kg.hazirla(video, self.root / "is", "video", self.TWO_SLICES, sessiz=True)
+        told = []
+        for part in plan["dilimler"]:
+            info = kg.kaynak_bilgisi(Path(plan["klasor"]) / part["dosya"])
+            self.assertTrue(info["video"] and info["ses"], part)
+            told.append("This video has no sound" in kg.istem_kur("Watch.", part["dosya"], plan, part))
+        self.assertEqual(told, [False, True])
+
+    def test_sor_gives_a_video_without_sound_a_blank_track_too(self):
+        silent, heard = self.root / "ekran kaydı.mp4", self.picture_and_sound("sesli.mp4", 5, 4)
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=3", "-c:v", "mpeg4", silent)
+        given = []
+
+        def agy(komut, cwd, log, err, zaman_asimi):
+            target = Path(cwd) / "girdi.mp4"
+            given.append((kg.kaynak_bilgisi(target)["ses"], "This video has no sound" in komut[-1],
+                          target.read_bytes() == heard.read_bytes()))
+            Path(log).write_text("\n".join([tool_line("read_file", target), result_line("tamam")]), encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
+            return 0
+        with patch.multiple(kg, motor_gerekli=lambda motor: "/fake/agy", agy_cagir=agy):
+            for video in (silent, heard):
+                self.assertEqual(self.run_main("sor", video, "Hangi hata yazıyor?")[0], 0)
+        self.assertEqual(given, [(True, True, False), (True, False, True)])
+
     def picture_and_sound(self, name, fps, sound):
         video = self.root / name
         self.ffmpeg("-f", "lavfi", "-i", f"testsrc=s=96x64:r={fps}:d=4", "-f", "lavfi", "-i", f"sine=d={sound}",
