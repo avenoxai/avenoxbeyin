@@ -383,8 +383,9 @@ class TestCorpus(VaultFixture):
             self.assertFalse(self.corpus.search("45200",remote=True))
             self.assertTrue(self.corpus.search("komşu",remote=True))
             tools = ToolsRead(self.corpus)
-            output = str((tools.call("read",dict(doc_id=local.doc_id)),
-                          tools.packet(self.corpus.candidate_ids())))
+            # The ids are random letters and digits: one can hold any of the numbers below.
+            output = corpus.re.sub("[a-z]_[0-9a-f]{32}","",str((tools.call("read",dict(doc_id=local.doc_id)),
+                          tools.packet(self.corpus.candidate_ids()))))
             for value in ("45200","594823","gizliyumurta","30241"):
                 self.assertNotIn(value,output)
 
