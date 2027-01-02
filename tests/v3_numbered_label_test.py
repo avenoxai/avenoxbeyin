@@ -1,5 +1,6 @@
 """Notes of one series differ only by a small number: Lab 3 and Lab 4, 3. hafta and 4. hafta."""
 import unittest
+from unittest import mock
 
 from v3_strict_context_test import SearchCase
 
@@ -100,6 +101,17 @@ class NumberedLabelTest(SearchCase):
             with self.subTest(text=text):
                 found = {(word[:3], number) for word, number in (label.split(':') for label in _folded_identifiers(text) if ':' in label)}
                 self.assertEqual(found, {(word[:3], number) for word, number in (label.split(':') for label in labels)})
+
+    def test_only_the_lines_that_hold_a_digit_are_searched_for_numbers(self):
+        import beyin_v3_passage as passage
+        lines = ['c++ ile yazilan sera', 'lab 4 teslim 3 ocakta, butce 18.500', 'uzun bir duz yazi satiri', 'D-68 ve 2026/481'.lower(),
+                 'yine rakamsiz satir', 'plan-2026-12-03']
+        with mock.patch.object(passage, '_NUMBERED', wraps=passage._NUMBERED) as numbered:
+            found = passage._folded_identifiers('\n'.join(lines))
+            passage._folded_identifiers('sayisiz not\nc# ornegi')
+        self.assertEqual([call.args[0].split('\n') for call in numbered.findall.call_args_list], [[lines[1], lines[3], lines[5]]])
+        self.assertEqual(found, {'c++', 'd68', '18.500', '2026/481', '3.oca', '3.ara', 'plan20261203'} | {label for label in found if ':' in label})
+        self.assertEqual(found, set().union(*map(passage._folded_identifiers, lines)))
 
 
 if __name__ == '__main__':
