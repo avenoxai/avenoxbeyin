@@ -272,7 +272,7 @@
       });
       if (suz[sut.tur] === sut.anahtar) { s.append(svg('rect', { x: x - 1, y: 0, width: bw + 2, height: H, fill: 'none', stroke: 'var(--limon)', 'stroke-width': 1.5 })); }
       s.append(alan);
-      if (seri.length <= 31 || i % Math.ceil(seri.length / 20) === 0) {
+      if (i % Math.ceil(seri.length / 24) === 0) {
         const tx = svg('text', { x: x + bw / 2, y: H + 14, 'text-anchor': 'middle' }); tx.textContent = sut.etiket; s.append(tx);
       }
     });

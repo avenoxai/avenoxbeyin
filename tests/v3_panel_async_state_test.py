@@ -99,13 +99,18 @@ async function main() {
   await race(usage, refresh(usage, 'api/usage?'), refresh(usage, 'api/usage?'), totals, 222, 999);
 
   // A year of days must fit the drawing: what lies past the viewBox, the newest days first, is not shown.
-  const gunluk = Array.from({length: 365}, (_, i) => ({...data.usage.gunluk[0], day: 'gun-' + i}));
-  await respond(refresh(usage, 'api/usage?'), {...data.usage, gunluk});
-  const chart = usage.all().find(n => n.attrs['aria-label'] === 'Günlük token');
-  const days = chart.children.filter(n => n.attrs.class === 'alan');
-  const width = Number(chart.attrs.viewBox.split(' ')[2]);
-  assert.equal(days.length, 365);
-  assert.ok(days.every(n => Number(n.attrs.x) + Number(n.attrs.width) <= width), 'The last days lie outside the chart');
+  // A date such as 12-04 is 33 units wide; the month that opens first must not write one over the next.
+  for (const count of [30, 365]) {
+    const gunluk = Array.from({length: count}, (_, i) => ({...data.usage.gunluk[0], day: 'gun-' + i}));
+    await respond(refresh(usage, 'api/usage?'), {...data.usage, gunluk});
+    const chart = usage.all().find(n => n.attrs['aria-label'] === 'Günlük token');
+    const days = chart.children.filter(n => n.attrs.class === 'alan');
+    const width = Number(chart.attrs.viewBox.split(' ')[2]);
+    assert.equal(days.length, count);
+    assert.ok(days.every(n => Number(n.attrs.x) + Number(n.attrs.width) <= width), 'The last days lie outside the chart');
+    const dates = chart.children.filter(n => n.attrs['text-anchor']).map(n => Number(n.attrs.x));
+    assert.ok(dates.slice(1).every((x, i) => x - dates[i] > 34), 'The dates run into each other');
+  }
 
   const rows = usage.all().filter(n => n.tag === 'tr' && n.className === 'tik');
   assert.ok(rows.length >= 2);
