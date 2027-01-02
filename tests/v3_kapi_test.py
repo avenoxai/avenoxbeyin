@@ -1426,7 +1426,8 @@ class BridgeKapiTest(InstalledBase):
         text = self.cli('durum').stdout
         self.assertIn('Köprü komutundaki Python artık yok: Claude Code, OpenCode.', text)
         self.assertNotIn('Köprü kurulu istemciler: Claude Code', text)
-        self.kur('claude', 'opencode')  # the repair the text names
+        repaired = self.kur_json('claude', 'opencode')['clients'][0]  # the repair the text names
+        self.assertEqual(repaired['hooks'], 'installed')  # not "already there": Codex has to approve such a change again
         shown = json.loads(self.cli('durum', '--json').stdout)['clients']
         self.assertEqual((shown['claude'], shown['opencode']), ('mine', 'mine'))
         # kur does not rewrite a bridge with project roots of its own, so it must not call it kept.

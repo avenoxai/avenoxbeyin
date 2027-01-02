@@ -190,6 +190,7 @@ class HookReconcileTest(unittest.TestCase):
         self.assertIn('Hook mutabakatı tamamlandı', text)
         self.assertIn(CLAUDE, text)
         self.assertIn('.bak', text)
+        self.assertNotIn('Codex', text)  # only Claude Code's file changed
         self.assertEqual(path.with_suffix('.json.bak').read_bytes(), original)
         start = json.loads(path.read_bytes())['hooks']['SessionStart']
         self.assertNotIn(stale, [h['command'] for group in start for h in group['hooks']])
@@ -306,7 +307,8 @@ class HookReconcileTest(unittest.TestCase):
         other = self.copied_state()
         copy = self.root / 'Copied Beyin Space'
         shutil.copytree(self.vault, copy)
-        self.success(beyin_here(copy, self.env, '--state', other, 'hook-reconcile'))
+        done = beyin_here(copy, self.env, '--state', other, 'hook-reconcile', '--human')
+        self.assertIn('Codex değişen kancaları siz onaylayana kadar çalıştırmaz', done.stdout.decode('utf-8'), done.stderr)
         states = self.hook_states(copy)
         self.assertEqual(set(states), {CLAUDE, '.codex/hooks.json', '.agents/hooks.json',
                                        '.kiro/hooks/beyin-v3.json'})

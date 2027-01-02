@@ -954,6 +954,7 @@ def install(vault, state, harnesses=None):
             if owner == 'absent' and harness not in record['hooks']:
                 record['hooks'][harness] = here
                 _write_record(state, record)
+            before = Path(here).read_bytes() if owner == 'mine' and Path(here).is_file() else None
             if harness in record['hooks'] and (owner == 'absent' or not info['roots']):
                 try:  # new, or its own Kapı hooks again: a moved vault or another Python
                     bridge.install_bridge(vault, state, harness, [], kapi=True)
@@ -965,7 +966,8 @@ def install(vault, state, harnesses=None):
             elif problem := _bridge_problem(info, vault):
                 row['hooks'] = problem
                 continue
-            row['hooks'] = 'installed' if owner == 'absent' else 'kept'
+            # Renewed for a moved vault or another Python: Codex asks for approval as after a first install.
+            row['hooks'] = 'kept' if before is not None and Path(here).read_bytes() == before else 'installed'
             record['profiles'][harness] = here
             path = skill_path(harness)
             text = skill_text(vault).encode('utf-8')
