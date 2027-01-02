@@ -169,10 +169,21 @@ def _is_open_task(record):
                 and closed_by_body(str(record.get('text') or '').splitlines(), closed))
 
 
-def task_view(record):
-    from beyin_v3 import _status_value, _status_word
-    from beyin_v3_sync import TASK_STATUSES
+_COLUMNS = {'aktif': 'active', 'acik': 'active', 'bekliyor': 'waiting', 'beklemede': 'waiting', 'engelli': 'blocked',
+            'engellendi': 'blocked', 'iptal': 'cancelled', 'canceled': 'cancelled', 'cancelled': 'cancelled'}
+
+
+def _column(record):
+    """The status of a task, a hand-written Turkish one under the column of that name. A word without one stays."""
+    from beyin_v3 import CLOSED_TASK_STATUSES, _status_word
     word = _status_word(record)
+    return _COLUMNS.get(word) or ('done' if word in CLOSED_TASK_STATUSES else word)
+
+
+def task_view(record):
+    from beyin_v3 import _status_value
+    from beyin_v3_sync import TASK_STATUSES
+    word = _column(record)
     priority = record.get('priority')
     return {
         'id': record['id'], 'baslik': _title(record),
@@ -271,14 +282,13 @@ class Core:
         tasks = [record for record in records if record.get('kind') == 'task' and record['id'] not in superseded
                  and not is_form(record)]
         eligible, stale = self._eligible(store, tasks)
-        from beyin_v3 import _status_word
         from beyin_v3_index import turkish_order
         order = {status: index for index, status in enumerate(self.statuses)}
         # Cut closed tasks before open ones, including open tasks with a custom status, and among the
         # open ones those without a near date: the home page takes its next tasks from this list.
         eligible.sort(key=lambda r: (not _is_open_task(r), _due(r) or '9999',
-                                     order.get(_status_word(r), len(order)), turkish_order(_title(r))))
-        open_counts = Counter(_status_word(r) for r in eligible if _is_open_task(r))
+                                     order.get(_column(r), len(order)), turkish_order(_title(r))))
+        open_counts = Counter(_column(r) for r in eligible if _is_open_task(r))
         return {'gorevler': [task_view(r) for r in self.shown(eligible[:MAX_TASKS])], 'toplam': len(eligible),
                 'acik_sayilari': {'toplam': open_counts.total(), 'aktif': open_counts['active'],
                                  'engellenmis': open_counts['blocked']},
