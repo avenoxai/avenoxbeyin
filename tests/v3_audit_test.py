@@ -139,7 +139,8 @@ class MemoryAuditorTest(unittest.TestCase):
         self._note(detail, 'Plan Detay', 'Komut ornekleri eklendi.')
         for link in ('[x](<../plan/Şube Özeti (v2).md>)', '[[Şube Özeti (v2)]]', '[[plan/Şube Özeti (v2)]]',
                      '[detay](../plan/Şube%20Özeti%20(v2).md)', '[[knowledge/plan/Şube Özeti (v2)|özet]]',
-                     '[detay](../plan/Şube%20Özeti%20(v2).md#bolum "Baslik")'):
+                     '[detay](../plan/Şube%20Özeti%20(v2).md#bolum "Baslik")',
+                     '[detay](Şube%20Özeti%20(v2).md)', '[detay](knowledge/plan/Şube%20Özeti%20(v2).md)'):
             self._note('knowledge/concepts/summary.md', 'Plan Özeti', link)
             for target in (None, detail):
                 with self.subTest(target=target, link=link):
@@ -148,7 +149,7 @@ class MemoryAuditorTest(unittest.TestCase):
                     self.assertIn('1 cift', audit_module.format_audit_human(report))
 
     def test_ambiguous_wikilink_name_does_not_silence_either_same_named_note(self):
-        self._note('knowledge/ornek-plan.md', 'Ornek Plan Ozeti', 'Tam dokum: [[detay]].')
+        self._note('knowledge/ornek-plan.md', 'Ornek Plan Ozeti', 'Tam dokum: [[detay]] [detay](detay.md) [e](../detay.md).')
         self._note('projects/alfa/detay.md', 'Alfa Detay', 'Komut ornekleri eklendi.')
         self._note('projects/beta/detay.md', 'Beta Detay', 'Komut ornekleri eklendi.')
         report = self.audit()

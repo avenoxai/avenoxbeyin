@@ -33,7 +33,7 @@ Alan ana sayfaları: [WORKSPACE-HOMEPAGES.md](WORKSPACE-HOMEPAGES.md).
 
 `lint [--folder <klasör>]` kırık wikilink'i, eksik başlık veya eki, yetim notu ve gelen bağlantısı olmayan notu raporlar. Hiçbir dosyayı değiştirmez.
 
-- Kısmi yol (`[[klasör/not]]`) ve ekler Obsidian'daki gibi ad ve yol sonuyla çözülür. Kod blokları, satır içi kod ve `%% yorum %%` sayılmaz. `[etiket] (açıklama)` bağlantı değildir; `]` ile `(` bitişik olmalıdır.
+- Kısmi yol (`[[klasör/not]]`) ve ekler Obsidian'daki gibi ad ve yol sonuyla çözülür. `[Not](Not.md)` ve `![](resim.png)` de notun yanında yoksa kasada adıyla aranır; `./`, `../` ya da `/` ile başlayan yol yalnız yazdığı yerdedir. Kod blokları, satır içi kod ve `%% yorum %%` sayılmaz. `[etiket] (açıklama)` bağlantı değildir; `]` ile `(` bitişik olmalıdır.
 - `[Kılavuz](not.md#kurulum-kılavuzu)` biçimi başlıktan üretilen kısa adresle eşleşir: aynı adresi üreten başlıklar `-1`, `-2` alır, satır içi kodun metni adrese katılır, `İ` için `i̇` ve `i` kabul edilir. Wikilink başlık metniyle, `[[not#^kimlik]]` hedefteki satır sonu `^kimlik` işaretiyle eşleşir.
 - Hassas ve arşiv klasörleri, kurulum klasörleri, `visibility: private` notlar, ön bilgisi okunamayan veya UTF-8 olmayan notlar ve `AGENTS.md`, `Setup.md` gibi hiç indekslenmeyen adlar taranmaz. Diskte duran böyle bir nota ya da hassas veya arşiv klasöründeki bir eke giden bağlantı `broken_links` yerine `withheld_targets_count` içinde sayılır. UTF-8 olmayan notları `sync` uyarısı ve doctor adıyla gösterir.
 - Kökteki `receipts/` klasörünün düz `.md` dosyalarına tam kasa yoluyla verilen bağlantı çözülür; gövde ve `#başlık` denetlenmez. Yalın ad veya olmayan receipt kırık sayılır.
