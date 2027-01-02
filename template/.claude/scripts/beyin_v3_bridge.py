@@ -10,6 +10,12 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
             exec(compile(source.read(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
         if guard.protect(folder) is not True:
             return False
+        try:  # the same module cache as beyin_v3_hook.py: a global hook runs on every edit of every project
+            path = __import__('os').path
+            options = {name: sys.argv[sys.argv.index(name) + 1] for name in ('--state', '--vault')}
+            guard.cache_in(options['--state'], options['--vault'], path.dirname(path.dirname(folder)))
+        except Exception:
+            pass  # without the cache every event compiles its modules, as before
         sys.modules['beyin_v3_import_guard'] = guard
         return True
     _folder = sys.path.pop(0)
