@@ -533,6 +533,17 @@ class UpcomingDatesTest(Base):
         report, _ = self.compact_topic(self.UPCOMING, 8000)
         self.assertEqual((report['status'], report['backup']), ('needs_rewrite', 'written'))
 
+    def test_a_fact_that_mentions_a_date_is_no_old_update(self):
+        kept = ('Sözleşme 2025-09-01 tarihinde başladı, DEPOZITO 37.000 TL.\n', "- GARANTI 5 Mayıs 2024'te bitti\n")
+        old = [f'- 2026-12-{day:02}: ESKI_{day:02}. {DETAIL}\n' for day in range(1, 13)]
+        gone = ['Durum 2026-11-02, ESKI_A\n', '- [x] 2026-11-03 ESKI_B\n', 'Güncelleme 2026-11-04: ESKI_C\n']
+        result = moved(topic([line + '\n' for line in (kept[0], gone[0], kept[1], *gone[1:], *old)], ''), 1200)
+        for line in kept:
+            self.assertIn(line, result['live'])
+        self.assertEqual([line for line in gone if line not in result['archive']], [])
+        self.assertNotIn('ESKI_01', result['live'])
+        self.assertIn('ESKI_12', result['live'])
+
 NEWEST_FIRST = [f'- 2026-12-{day:02}: Güncelleme {day}. {DETAIL}\n' for day in range(20, 0, -1)]
 
 def topic(updates, below, above='**Durum:** sürüyor\n\n'):
