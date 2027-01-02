@@ -76,3 +76,25 @@ Linux Python 3.12.16, Git 2.56.1; ayrı geçici HOME, sentetik veri.
 ### Katkıcıya önerilen yanıt (gönderilmedi)
 
 - #4330: Taşınan eklerin kullanıcıyı sürekli durdurduğunu bildirmen ve Windows deneyini belgelemene teşekkürler. Koruyucu kancaların davranışını değiştirdiği için bu düzeltmeyi ayrı güvenlik incelemesine bırakıyorum.
+
+## 2 Ocak 2027, 11:00 UTC turu
+
+- #4408 AL | katkıcı `7a38b008d6e4562c88f4349a35acd41183402e15` | merge `f36182eca1ac30ddfeffa163d164fa7beeb07fc7` | 30 günlük panelde tarih etiketleri çakışıyor; 24 üst sınırı ve mevcut sütun/ipuçları korunarak seyreltiliyor. Saf görünüm düzeltmesi.
+- #4402 SADELEŞTİRİP AL | katkıcı `a426352542db797025b65c7aa92a4bbd6f4dda31` | merge `2d252c745966c4425e59a5d2ec43995ef8dc6134`, ek `5c8d867332ef3d4cf76b3f481254b6db2c72587b` | sessiz MP4 sor ve ses bittikten sonraki video diliminde boş ses izi yoktu. Görüntü kopyalanarak iz ekleniyor; ek commit boyut sınırını ve başarısız/araç yok fallback'ini koruyor, geçici remux kalıntısını temizliyor. Daha önce hazırlanmış planlar olduğu gibi kalıyor.
+- #4404 BIRAK | `e0cd1cf32d9d0bf832f315bf93a3774c97546091` | gerçek ikinci boyut ezme hatası main'de yeniden üretildi ancak önerilen düz adlandırma başka kapağın çıktısını ezebiliyor: sentetik `kare-1080x1080.png` varsayılan 1280x720 tesliminden sonra `kare.png` 1080x1080 teslimi aynı yolu yazıyor; ikisi de başarılı yazmasına rağmen ilk çıktı kayıp. Boyut ile kaynak kimliği çakışmayacak bir yerleşim tasarımı gerekli. Bu dalda kod yok.
+- #4405 BIRAK | `59dab092632ada27516c817833acf2f1ba111e26` | geçici dizin kullanımında koruyucu silme kapısının karar ve izin sınırını değiştiriyor; ortam değişkeninin çalışma anındaki değerine dair belirsizlik PR'da da belirtilmiş. Ayrı güvenlik incelemesi, yalnız metadata; test ve kod yok.
+- #4409 BIRAK | `4d2786e8b859ef47e37739563ab92ba4a86feb23` | düzeltme kalıbı model çağrısı kapsamını genişletiyor, katkıcı arızasız cümlede de fazla çağrı örneğini belgelemiş. Kota/gizlilik ve karar kapsamı ayrı değerlendirilmelidir; yalnız metadata, test ve kod yok.
+
+### Testler
+
+- Exact main `3322db79b563893efa10eba190a45747e1d59b11` üstünde üç PR'ın yalnız test yamaları: 4/4 beklenen RED (panel etiket aralığı, kapak dosya adı, sessiz sor kopyası, sesi biten dilim). #4404 aday ağacında ek yukarıdaki iki-kapak karşı örneği gerçek ffmpeg ile doğrulandı.
+- #4408 birleşik panel modülleri 22/22 GREEN. #4402 birleşik iki Kulak-Göz modülü 54/54; ek sınır testi katkıcı ağacında RED (remux sonucu mevcut boyut sınırını aştı), araç yok ve asıl dosya korunması ile iki katkıcı testi ek committe 4/4 GREEN. Testler sentetik video ve taklit agy ile, gerçek sağlayıcı çağrısı yok.
+- Son birleşik kod ağacı `3ceb2c2054b0a9459f3e2259637af395c8e5b142`: `v3_extras_kulak_goz_input_test v3_extras_kulak_goz_test v3_panel_async_state_test v3_extras_kullanim_paneli_test test_delivery test_weekly test_strategy test_runner.Flow.test_local_read_failures_leave_the_period_available test_runner.Flow.test_a_period_can_recover_after_two_empty_scans v3_extras_ruya_test v3_extras_threejs_motoru_test v3_ruya_package_test.RuyaPackage.test_every_published_package_is_known_before_the_package_changes v3_ruya_package_test.RuyaPackage.test_roundtrip`: 249 test, 248 geçti, 1 mevcut Windows NTFS skip. Linux Python 3.12.16, Node 24.24.0, ffmpeg 7.1.6. Tam repo CI, gerçek agy/Codex ve macOS/Windows doğrulanmadı; önceki Rüya tam harness engelleri bu turda tekrar sınanmadı.
+
+### Katkıcıya önerilen yanıtlar (gönderilmedi)
+
+- #4408: Tarih etiketlerinin varsayılan görünümde çakıştığını yeniden gördüm. İki panel modülünün de geçtiğini doğruladım, teşekkürler.
+- #4402: Sessiz ekran kaydı ve erken biten ses iki gerçek kullanım örneği. İkisini de sentetik videolarla doğruladım; büyük remux ve araç yok durumunu da kontrol ettim. Eline sağlık.
+- #4404: İki farklı boyutun birbirini ezmesini yakalaman çok değerli. Başka bir kapağın adı boyut ekiyle aynı olunca yeni düzende de kayıp oluşuyor. Kaynak kimliklerini ayrı tutan bir çıktı yolu üzerinde anlaşmak daha güvenli, teşekkürler.
+- #4405: Geçici dizinlerde gereksiz soruları azaltma ihtiyacını anlıyorum. Silme iznini etkilediği için bunu ayrı güvenlik incelemesine bıraktım, emeğine teşekkürler.
+- #4409: Arıza ifadelerinin kaçması gerçek bir sorun. Fazladan model çağrılarını ve hangi cevabın arıza sayıldığını ayrıca tartmak gerekiyor. Örnekleri ve ölçümü paylaştığın için teşekkürler.
