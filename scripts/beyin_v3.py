@@ -3118,9 +3118,10 @@ def main(argv=None, return_result=False, outside_check=True, rebuilt=None):
             if args.companion_context_chars is None:
                 if companion.default_opening(state, vault):
                     result['companion_context_default'] = companion.DEFAULT_OPENING
-                elif opening_was_default and args.context_chars is None and settings['context_mode'] != 'off':  # never shrink it silently
+                elif ((opening_was_default or args.profile == 'normal' and not result['companion_context']['context_chars'])
+                      and args.context_chars is None and settings['context_mode'] != 'off'):  # never shrink it silently
                     result['companion_context_notice'] = (
-                        f"Tercih dosyası oluştu: Claude Code ve Codex'te oturum başı bağlamı artık {settings['context_chars']} karakter. "
+                        f"Kayıtlı tercih varken Claude Code ve Codex'te oturum başı bağlamı {settings['context_chars']} karakter. "
                         f'{companion.DEFAULT_OPENING} için: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
             effective = companion.client_budget('claude', widest)  # #175: say so instead of silently using less
