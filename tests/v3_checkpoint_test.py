@@ -18,7 +18,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "template" / ".claude" / "scripts"))
 
 from beyin_v3_checkpoint import run_checkpoint
-from beyin_v3_companion import STARTERS, excerpt
+from beyin_v3_companion import STARTERS, excerpt, handoff_card
 from beyin_v3_learning import list_candidates, open_candidates_summary, stage_candidate
 from beyin_v3_parallel import receipt_session
 from beyin_v3_secrets import health
@@ -583,7 +583,7 @@ class CheckpointTest(CheckpointFixture):
                 self.write_card("older", "İş sürüyor.", "2026-11-22T10:00:00")
                 self.write_card("newer", body, "2026-11-22T10:10:00")
                 saved = self.write_card("older", "İş bitti.", "2026-11-22T10:20:00")
-                expected = f"\n{body}{ending}\n\n## "
+                expected = f"\n{body}{ending}\n"
                 self.assertIn(expected.replace("\n", newline).encode(), self.last.read_bytes())
                 self.assertNotIn("İş sürüyor.", saved)
                 self.assertEqual(saved.count("· older ·"), 1)
@@ -739,6 +739,20 @@ class CheckpointTest(CheckpointFixture):
         result = self.save(dict(request, now="2026-11-23T10:12:00"), session=session)
         self.assertEqual(result["steps"]["card"], "unchanged")
         self.assertEqual(self.card_text(), content)
+
+    def test_the_card_saved_last_is_the_top_one_also_when_its_session_is_older(self):
+        self.last.write_bytes("# Son oturum\r\n\r\nÜst not.\r\n\r\n## 2026-12-31 09:00 - elle\r\nElle yazılan kart.\r\n".encode())
+        for session, body, now in (("sabah", "Taslak başladı.", "2027-01-01T09:30:00"), ("ogle", "Randevu alındı.", "2027-01-01T10:30:00"),
+                                   ("sabah", "Yayınlandı.", "2027-01-01T18:45:00"), ("ogle", "Fatura geldi.", "2027-01-01T19:00:00"),
+                                   ("sabah", "Arşivlendi.", "2027-01-01T20:00:00")):
+            self.write_card(session, body, now)
+            self.assertIn(body, handoff_card(excerpt("Last-Session.md", self.card_text())))
+        raw = self.last.read_bytes().decode()
+        self.assertEqual(re.findall(r"(?m)^(?:# |## |[^\r\n#]+\.)[^\r\n]*", re.sub(r" · [0-9a-f]{8}\r", "\r", raw)), [
+            "# Son oturum", "Üst not.", "## 2027-01-01 20:00 · sabah", "Arşivlendi.", "## 2027-01-01 19:00 · ogle", "Fatura geldi.",
+            "## 2026-12-31 09:00 - elle", "Elle yazılan kart."])
+        self.assertNotIn("\n", raw.replace("\r\n", ""))
+        self.assertNotIn("\r\n\r\n\r\n", raw)
 
     def test_without_one_companion_folder_the_reason_is_named_and_the_receipt_is_kept(self):
         request = {"card": {"body": "Kart"}, "threads": [{"heading": "Pompa", "next_step": "Ölç"}],
