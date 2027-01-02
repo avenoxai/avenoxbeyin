@@ -438,6 +438,8 @@ class Weekly(Project):
         self.assertEqual(w.ozet.gizle(spaced_iban), "IBAN olmadan [gizlendi] yazıldı")
         self.assertEqual(w.ozet.gizle(phone_msg), "Beni [gizlendi] veya [gizlendi] numaradan ara")
         self.assertEqual(w.ozet.gizle(safe_msg), safe_msg)
+        self.assertEqual(w.ozet.gizle("Visa 4111 1111 1111 1111, 5555-5555-5555-4444, usta 532 123 45 67"),
+                         "Visa [gizlendi], [gizlendi], usta [gizlendi]")
         dated = "01.12.2026 250 TL kira, 09-12-2026 123 numaralı oda"  # as many digits as a phone number
         self.assertEqual(w.ozet.gizle(dated), dated)
 

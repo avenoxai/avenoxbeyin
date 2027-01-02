@@ -359,16 +359,29 @@ class TestCorpus(VaultFixture):
         self.assertIn("+90 dakika", sent)
         self.assertIn("Depo kodu 0090", sent)
 
+    def test_tc_card_and_bare_mobile_numbers_stay_local(self):
+        for i, number in enumerate(("12345678901", "4111 1111 1111 1111", "5555-5555-5555-4444", "4111111111111111",
+                                     "532 123 45 67", "5321234567")):
+            self.note(f"knowledge/Kayit{i}.md", f"Usta, TC No, Visa: {number}\n\nVana kapalı kalır.")
+        plain = ("Detay 202612101430 kimlikli nottadır.", "2023 2024 2025 2026 arası karşılaştırıldı.",
+                 "Ölçüm 2026-12-10 14:30 ve 2026-12-11 15:30.")
+        self.note("knowledge/Olagan.md", "\n\n".join(plain))
+        sent = self.remote_text()
+        for value in ("12345678901", "1111", "5555", "532"):
+            self.assertNotIn(value, sent)
+        for line in ("Vana kapalı kalır.", *plain):
+            self.assertIn(line, sent)
+
     def test_an_index_from_before_the_phone_fix_drops_the_number_without_touching_the_note(self):
         before = corpus.re.compile(corpus.PERSONAL.pattern.replace(r"(?:(?:\+|\b00)90|\b0)", r"\b(?:\+90|0)"))
         self.assertNotEqual(before.pattern, corpus.PERSONAL.pattern)
-        self.note("knowledge/Usta.md", "Bahçe ustasına +90 532 123 45 67 üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        self.note("knowledge/Usta.md", "Bahçe ustasına +90 212 123 45 67 üzerinden ulaşılır.\n\nVana kapalı kalır.")
         stored = lambda: " ".join(row["body"] for row in self.corpus.db.execute("SELECT body FROM remote_terms"))
         with patch.object(corpus, "PERSONAL", before), patch.object(corpus, "INDEX_POLICY", 12):
             self.corpus.refresh()
-        self.assertIn("532", stored())
+        self.assertIn("212", stored())
         self.corpus.refresh()
-        self.assertNotIn("532", stored())
+        self.assertNotIn("212", stored())
         self.assertIn("vana", stored())
 
     def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
