@@ -99,6 +99,25 @@ class HistorySensitiveSourceTest(unittest.TestCase):
         self.assertEqual(code, 0, result)
         return result
 
+    def test_a_note_is_found_by_its_path_also_after_it_was_deleted(self):
+        engine = SyncEngine(self.vault, self.store.state_dir)
+        notes = {"Mantı.md": "", "Kira.md": "---\nid: kira\n---\n", "Doktor.md": "---\nvisibility: private\n---\n"}
+        for name, header in notes.items():
+            (self.vault / name).write_text(header + "Synthetic " + name, encoding="utf-8")
+        engine.sync()
+        (self.vault / "Mantı.md").write_text("Synthetic edit", encoding="utf-8")
+        engine.sync()
+        self.assertEqual(["Synthetic Mantı.md", "Synthetic edit"], [row["record"]["text"] for row in self.shown("Mantı.md")])
+        for name in notes:
+            (self.vault / name).unlink()
+        engine.sync()
+        self.assertEqual(["Synthetic Mantı.md", "Synthetic edit"],
+                         [row["record"]["text"] for row in self.shown("Mantı.md") if row["event_type"] != "delete"])
+        self.assertEqual(self.shown("kira"), self.shown("Kira.md"))
+        self.assertTrue(self.shown("Kira.md"))
+        self.assertEqual([], self.shown("Doktor.md"))
+        self.assertEqual([], self.shown("Yok.md"))
+
     def test_history_masks_task_secrets_when_secret_filter_is_on(self):
         engine = SyncEngine(self.vault, self.store.state_dir)
         secret = "Hunter2SuperGizli99"

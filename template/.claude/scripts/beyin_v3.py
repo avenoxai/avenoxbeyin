@@ -2177,6 +2177,10 @@ class MemoryStore:
         with self._connect() as db:
             current = db.execute("SELECT payload FROM records WHERE id=?", (record_id,)).fetchone()
             rows = db.execute("SELECT sequence,event_type,record_id,revision,record FROM events WHERE record_id=? ORDER BY sequence", (record_id,)).fetchall()
+            # A path works too: most notes carry no id, and a deleted one shows it nowhere.
+            if not rows and (named := db.execute("SELECT record_id FROM events WHERE json_extract(record,'$.source')=? "
+                                                 "ORDER BY sequence DESC LIMIT 1", (record_id,)).fetchone()):
+                return self.history(named[0], audience)
             quarantined = {}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_history'").fetchone():
                 quarantined = dict(db.execute("SELECT source,through_sequence FROM receipt_view_history"))
