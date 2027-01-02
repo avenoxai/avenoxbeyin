@@ -117,6 +117,26 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.hook('one')
         self.assertEqual(core.stat().st_mtime_ns, written)
 
+    def test_the_global_bridge_uses_the_same_cache(self):
+        project = self.root / 'project'
+        project.mkdir(exist_ok=True)
+
+        def bridge(**env):
+            done = self.python(self.scripts / 'beyin_v3_bridge.py', *self.args, '--harness', 'claude', '--project-root', project,
+                               payload={'session_id': 'one', 'hook_event_name': 'SessionStart', 'cwd': str(project)}, **env)
+            self.assertIn('additionalContext', done.stdout, done.stderr)
+            return done.stdout
+
+        def written():
+            return {path.name.split('.')[0]: path.stat().st_mtime_ns for path in self.cache.rglob('*.bin')}
+        expected = bridge(PYTHONDONTWRITEBYTECODE='1')
+        self.assertEqual(bridge(), expected)
+        first = written()
+        self.assertLessEqual({'beyin_v3_kapi', 'beyin_v3_hook_main'}, set(first))
+        self.assertEqual(bridge(), expected)
+        self.assertEqual(written(), first)
+        self.assertVaultClean()
+
     def test_a_missing_hook_program_is_quiet_only_during_an_update(self):
         (self.scripts / 'beyin_v3_hook_main.py').unlink()
         for harness, answer in (('claude', {}), ('antigravity', {'decision': 'stop'})):
