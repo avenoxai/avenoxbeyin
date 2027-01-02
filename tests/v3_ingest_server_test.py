@@ -424,6 +424,12 @@ class RequestTest(IngestCase):
         self.assertNotIn('None', content)
         self.assertNotIn('None', self.save({'title': 'Baslik', 'text': None}).read_text(encoding='utf-8'))
 
+    def test_a_field_with_another_name_is_kept_in_an_accepted_note(self):
+        _, response = self.post_in_memory(json.dumps({
+            'title': 'Market', 'metin': 'süt al\n2 ekmek', 'konum': {'il': 'Samsun'}, 'not': ' ', 'boş': None, 'x': ''}).encode())
+        content = (self.vault / response['file']).read_text(encoding='utf-8')
+        self.assertEqual(content.split('# Market')[1].split(), 'metin: süt al 2 ekmek konum: {"il": "Samsun"}'.split())
+
     def test_json_falsy_scalars_zero_and_false_are_accepted(self):
         cases = (
             (b'{"text": 0}', '# 0', '0'),

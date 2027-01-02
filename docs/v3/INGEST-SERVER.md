@@ -95,7 +95,8 @@ zorunludur; URL'ye yazılan token kabul edilmez.
 | `tags` | Etiket listesi; yoksa `mobil`, `yakalama` |
 | `source` | Kaynak adı; yoksa `mobile-ingest` |
 
-`text`, `title` ve `url` alanlarından en az biri bulunmalıdır.
+`text`, `title` ve `url` alanlarından en az biri bulunmalıdır. Başka adla gönderilen dolu alan notun sonuna
+`ad: değer` olarak yazılır.
 
 ```bash
 curl -sS http://127.0.0.1:8484/ingest -H "Content-Type: application/json" \
