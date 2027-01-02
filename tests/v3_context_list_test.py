@@ -135,8 +135,8 @@ class BalancedPackTest(unittest.TestCase):
         self.assertEqual(len(delivered['records']), 5)
         self.assertGreaterEqual(min(lengths(delivered)), 1000)
 
-PACK_SHA256 = '22cf3b4521b4ba42e7cd615aef19baaa1d197ab5b85f1da819dacf47f87a0bbb'
-DEFAULT_PATH_SHA256 = '168fc2df87f993c08ba36ef53588498818c5b2f6da399b2c6c98c73d07bfd38a'
+PACK_SHA256 = 'f26e5aea00cc972b87b66cb4c8d47750227091beeb043fa6c90c2c7c8c8945f6'
+DEFAULT_PATH_SHA256 = 'f892385020cb2b48f57cb6907208ac2e2cde191bdfc539130fa5d0053110f7b7'
 FILLER = ('İstanbul', 'KALDIK', 'ılık', '"quoted"', 'back\\slash', 'çay', 'bud', 'drain', 'gate', 'note')
 TERMS = ('orchard', 'pruning', 'tree', 'şifre', 'müşteri', 'arşivi')
 SIZES = (0, 120, 151, 480, 520, 1150, 2600, 5200)
@@ -433,8 +433,8 @@ class ContextShareTest(SmallVault):
 
     def assertTop(self, result):
         self.assertEqual(len(result['records']), 5)
-        self.assertGreater(lengths(result)[0], 4500)
-        self.assertLess(max(lengths(result)[1:]), 250)
+        self.assertGreater(lengths(result)[0], 2500)
+        self.assertLess(max(lengths(result)[1:]), 1200)
 
     def test_balanced_brings_the_answer_of_every_long_note(self):
         self.dossiers()
@@ -442,6 +442,8 @@ class ContextShareTest(SmallVault):
                                   for share in ((), ('--share', 'top'), ('--share', 'balanced')))
         self.assertEqual(default, top)
         self.assertTop(json.loads(top))
+        for item in json.loads(top)['records']:
+            self.assertIn('ANSWER_' + item['id'][-1], item['text'])
         balanced = json.loads(balanced)
         self.assertEqual((len(balanced['records']), balanced['omitted_count']), (5, 0))
         self.assertLessEqual(balanced['used_chars'], 8000)

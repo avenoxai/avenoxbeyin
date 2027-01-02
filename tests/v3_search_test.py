@@ -82,6 +82,40 @@ class SearchTest(unittest.TestCase):
                     found = self.store.retrieve("karavan " + name.lower(), explicit=True, budget_chars=budget)["records"][0]
                     self.assertIn(fact, found["text"])
 
+    def test_every_found_note_shows_its_matching_passage(self):
+        rooms = {"salon": "KOD1", "mutfak": "KOD2", "banyo": "KOD3", "balkon": "KOD4"}
+        for room, code in rooms.items():
+            self.write(f"{room}.md", f"{LONG}\nPergola boyası için {room} tarafına usta geldi, iki kat sürdü, akşama kadar kurumasını "
+                                     f"bekledi, masrafları tek tek deftere yazdı. Seçilen renk {code}.\n{LONG}")
+        found = {r["id"]: r["text"] for r in self.store.retrieve("pergola boyası", explicit=True)["records"]}
+        self.assertEqual({room: code in found[room] for room, code in rooms.items()}, dict.fromkeys(rooms, True))
+        alone = self.store.retrieve("pergola boyası mutfak", explicit=True, limit=1)["records"][0]["text"]
+        self.assertGreater(len(alone), 6000)  # the rest of the room still goes to the best note
+
+    def test_an_excerpt_names_the_heading_it_stands_under(self):
+        days = "\n\n".join(f"## 2026-{month:02}-05\n\n{LONG}\nPergola teklifi {month}0 bin lira.\n{LONG}" for month in (3, 9))
+        self.write("pergola.md", days)
+        text = self.store.retrieve("pergola teklifi", explicit=True, budget_chars=3000)["records"][0]["text"]
+        for day, price in (("2026-03-05", "30 bin"), ("2026-09-05", "90 bin")):
+            self.assertLess(text.index(day), text.index(price))
+        self.assertLess(text.index("30 bin"), text.index("2026-09-05"))
+        self.assertEqual(text.count("2026-"), 2)
+
+    def test_a_row_of_a_long_table_comes_with_the_names_of_its_columns(self):
+        for newline in ("\n", "\r\n"):
+            rows = [f"| {room} {thing} {n} | {n * 7} | {n * 11} | {n % 9} |" for n in range(1, 50)
+                    for room, thing in (("salon", "lambası"), ("bahçe", "feneri"), ("hol", "aynası"))]
+            project = f"fiyat{len(newline)}"
+            self.write(project + ".md", newline.join(["# Fiyatlar", "", "| Ürün | Alış | Satış | Stok |", "|---|--:|--:|--:|",
+                                                      *rows, "", "Kargo ayrı.", LONG]), project=project)
+            for options in (dict(strict=True, budget_chars=4000), dict(explicit=True, budget_chars=2000)):
+                with self.subTest(newline=newline, **options):
+                    text = self.store.retrieve("bahçe feneri 31 satışı", project=project, **options)["records"][0]["text"]
+                    self.assertIn("| bahçe feneri 31 | 217 | 341 | 4 |", text)
+                    self.assertLess(text.index("| Ürün | Alış | Satış | Stok |"), text.index("| bahçe feneri 31 |"))
+        for text, row in (("Karar | not\n| a | b |\n| c | d |", "| c"), ("| a |\n\n| b |\n", "| b"), ("x\n| a |", "| a")):
+            self.assertEqual(runtime.table_head(text, text.index(row)), "")
+
     def test_a_copy_of_the_question_in_a_diary_does_not_replace_the_answer(self):
         question = "Orkide için sulama ve gübre konusunda ne karar vermiştik"
         copy, answer = f'- (20:00) "{question}"\n', "Orkide sulama işinde gübre yerine KOD7000 seçildi."
