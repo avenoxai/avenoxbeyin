@@ -374,20 +374,22 @@ def _record_source(item):
     return item if isinstance(item, str) else ""
 
 
-def archive_hint(sources, records=None, limit=5):
-    """Count only visible, unretired archive notes, including older records with privacy tags."""
+def _visible_sources(pool):
+    """The notes search can show: neither retired nor private, including older records with privacy tags."""
     from beyin_v3 import RETIRED_STATUSES, _status_word, effective_visibility
-    pool = sources if records is None else records
-    visible = (_record_source(r) for r in pool if not isinstance(r, dict) or (
+    return (_record_source(r) for r in pool if not isinstance(r, dict) or (
         _status_word(r) not in RETIRED_STATUSES and effective_visibility(r) in ('public', 'internal')))
-    return _dir_report(visible, ARCHIVE_HINT_DIRS, limit)
+
+
+def archive_hint(sources, records=None, limit=5):
+    return _dir_report(_visible_sources(sources if records is None else records), ARCHIVE_HINT_DIRS, limit)
 
 
 def doctor(state, vault, sources=(), records=None):
     keys, root_dir_keys, report = _scope(state, vault, diagnostic=True)
     active_sources = [source for source in sources if not path_excluded(source, keys, root_dir_keys)]
     if records is not None:
-        records = (r for r in records if not path_excluded(_record_source(r), keys, root_dir_keys))
+        records = [r for r in records if not path_excluded(_record_source(r), keys, root_dir_keys)]
     for key, hint in [('vendored_hint', vendored_hint(active_sources)),
                       ('archive_hint', archive_hint(active_sources, records))]:
         if hint:
@@ -397,11 +399,10 @@ def doctor(state, vault, sources=(), records=None):
             found = sensitive_folders(vault, keys | root_dir_keys)
         except OSError:
             return report
-        if found['review']:
-            review = set(map(dir_key, found['review']))
-            roots = (dir_key(source.split('/', 1)[0]) for source in sources if '/' in source)
-            counts = Counter(root for root in roots if root in review)
-            report['sensitive_review'] = {
-                'dirs': [{'dir': name, 'notes': counts[dir_key(name)]} for name in found['review']],
-                **({'truncated': True} if found.get('truncated') else {})}
+        every, shown = (Counter(dir_key(source.split('/', 1)[0]) for source in found_in if '/' in source)
+                        for found_in in (sources, _visible_sources(sources if records is None else records)))
+        dirs = [{'dir': name, 'notes': shown[dir_key(name)]} for name in found['review']
+                if shown[dir_key(name)] or not every[dir_key(name)]]  # all of its notes are hidden already
+        if dirs:
+            report['sensitive_review'] = {'dirs': dirs, **({'truncated': True} if found.get('truncated') else {})}
     return report
