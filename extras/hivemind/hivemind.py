@@ -141,7 +141,7 @@ GIZLI = (
         r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}"
         r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.")),
     ("özel anahtar bloğu", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")),
-    ("adres içinde parola", re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@")),
+    ("adres içinde parola", re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@")),
     ("anahtar ya da parola ataması", re.compile(
         # Etiket Markdown ile de yazılır: **Şifre:** V, - `token`: V
         r"(?i)" + GIZLI_ETIKET + r"[:=]\s*(?:[\"'`*_~]{1,6}\s*)?(?=\S*\d)\S{8,}")),
