@@ -20,6 +20,7 @@ istediğiniz satıra aşağıdaki işareti ekleyin. Kanca yalnız işareti okur.
 
 Yolları değiştirin. Mevcut kancaları koruyun. `PreToolUse` listesi varsa yalnız yeni öğeyi ekleyin.
 Windows'ta `python3` yerine `py -3` yazın ve yollarda `/` kullanın.
+Git Bash yoksa ve Windows'ta Codex kullanıyorsanız `test -f … &&` bölümünü silin.
 
 **Claude Code** için kasanın `.claude/settings.local.json` dosyasını, bütün projelerde
 çalışması için `~/.claude/settings.json` dosyasını kullanın.
@@ -27,7 +28,7 @@ Windows'ta `python3` yerine `py -3` yazın ve yollarda `/` kullanın.
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit",
   "hooks": [{"type": "command", "timeout": 10,
-    "command": "python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
+    "command": "test -f \"/tam/yol/extras/kesin-sinirlar/duvar.py\" && python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
 ```
 
 **Codex** için kasanın `.codex/hooks.json` dosyasını kullanın. Windows'ta komutun sonuna
@@ -36,7 +37,7 @@ Windows'ta `python3` yerine `py -3` yazın ve yollarda `/` kullanın.
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash|apply_patch",
   "hooks": [{"type": "command", "timeout": 10,
-    "command": "python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
+    "command": "test -f \"/tam/yol/extras/kesin-sinirlar/duvar.py\" && python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
 ```
 
 Proje güvenilir olmalı. Codex'te `/hooks` ekranında kancayı onaylayın. Değiştirince yeniden onaylayın.
@@ -47,7 +48,8 @@ işaretleri ve yazım hatalarını gösterir. Kurulumu doğrulamaz. Kaldırmak i
 
 ## Sınırlar
 
-- **Güvenlik sınırı değildir.** Ajan işareti silebilir. Kanca arızalanırsa veya süresi dolarsa araç çalışır.
+- **Güvenlik sınırı değildir.** Ajan işareti silebilir. Betik taşınırsa, kanca arızalanırsa veya
+  süresi dolarsa araç çalışır.
 - `rm` ve `git branch -D` gibi silmeleri, betik içini, MCP'yi, Git takma adlarını, `git reset --har`
   gibi kısaltılmış seçenekleri, bitişik `curl -oa.py` yazımını, `eval`, `ssh`,
   `docker exec`, `find -exec` ve Codex'te açık kabuğa sonradan yazılanları görmez.

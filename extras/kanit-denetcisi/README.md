@@ -19,11 +19,12 @@ yazılan mesajlarda kurala uyan en son isteği bulur. Kanıt o istekten eskiyse 
    Parçaları ayrı komutlarla da kaydedebilirsiniz. Her parçanın istekten sonraki en yeni durumu geçerlidir.
 
 3. Yolları değiştirin. Kasanın `.claude/settings.local.json` dosyasında `Stop` listesi varsa yalnız
-   yeni öğeyi ekleyin. Beyin'in kancasını koruyun. Windows'ta `python3` yerine `py -3` yazın.
+   yeni öğeyi ekleyin. Beyin'in kancasını koruyun. Windows'ta `python3` yerine `py -3` yazın,
+   Git Bash yoksa `test -f … &&` bölümünü silin.
 
    ```json
    {"hooks": {"Stop": [{"hooks": [{"type": "command", "timeout": 5,
-     "command": "python3 \"/tam/yol/extras/kanit-denetcisi/kanit.py\" stop --durum \"/home/kullanici/.local/state/kanit\" --kurallar \"/tam/yol/kurallar.json\""}]}]}}
+     "command": "test -f \"/tam/yol/extras/kanit-denetcisi/kanit.py\" && python3 \"/tam/yol/extras/kanit-denetcisi/kanit.py\" stop --durum \"/home/kullanici/.local/state/kanit\" --kurallar \"/tam/yol/kurallar.json\""}]}]}}
    ```
 
 ## Sonucu okuma
@@ -38,7 +39,7 @@ python3 extras/kanit-denetcisi/kanit.py rapor --durum ~/.local/state/kanit
 - `bildirilmedi` araç çalıştığı halde yanıtta sorunlu kutunun adının geçmediğini gösterir.
   Örnekte Outlook açılamadıysa “yeni mail yok” demek yetmez.
 - Yanlış eşleşmeleri ayıklayın. Kuralın `mod` alanını `engelle` yaparsanız son iki sorun
-  (`eksik` ve `bildirilmedi`) turu bir kez geri çevirir. Kanca arızası turu durdurmaz.
+  (`eksik` ve `bildirilmedi`) turu bir kez geri çevirir. Taşınan betik veya kanca arızası turu durdurmaz.
 
 ## Kayıt ve kaldırma
 
