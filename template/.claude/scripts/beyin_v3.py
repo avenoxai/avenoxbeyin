@@ -2697,10 +2697,10 @@ def _clip_to(record, citation, room, query=None, project=None, near=()):
             if length >= right - left:
                 center = (left + right) // 2
                 # What stands before a found section belongs to another heading, what follows may go on with it.
-                start = max(0, min(left if near and _heading_of(text, left) else center - length // 2, len(text) - length))
+                start = max(0, min(left if _heading_of(text, left) else center - length // 2, len(text) - length))
             else:
                 start = max(left, min(hit - length // 2, right - length))
-        window = _under_heading(text, start, start + length) if near else text[start:start + length]
+        window = _under_heading(text, start, start + length) if span else text[start:start + length]
         # The two quotes and the truncation marker are already in clipped.
         if len(_json(window)) - 2 <= remaining:
             best, low = window, length + 1
