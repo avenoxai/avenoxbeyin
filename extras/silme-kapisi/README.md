@@ -18,11 +18,12 @@ Yalnız onay kartı istiyorsanız Claude Code'un `permissions.ask` listesi yeter
 ## Kurulum
 
 Kasadaki `.claude/settings.local.json` dosyasına ekleyin. `PreToolUse` varsa yalnız yeni öğeyi
-listeye ekleyin. Yolu değiştirin. Windows'ta `python3` yerine `py -3` yazın.
+listeye ekleyin. İki yolu da değiştirin. Windows'ta `python3` yerine `py -3` yazın.
+Git Bash yoksa `test -f … &&` bölümünü silin, PowerShell bu yazımı çalıştırmaz.
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "timeout": 5,
-  "command": "python3 \"/tam/yol/extras/silme-kapisi/kapi.py\""}]}]}}
+  "command": "test -f \"/tam/yol/extras/silme-kapisi/kapi.py\" && python3 \"/tam/yol/extras/silme-kapisi/kapi.py\""}]}]}}
 ```
 
 `python3 extras/silme-kapisi/kapi.py --dene "git stash drop"` komutu çalıştırmadan kararı gösterir.
@@ -60,4 +61,5 @@ Geçici SQLite dosyasındaki işlem ve `/tmp` altında tam yolla verilen Git ça
   eski dosya da geçici sayılır.
 - `cd` başarılı sayılır. Geçici klasördeki bağlantıları, koşul dallarındaki tüm değişkenleri ve
   `source` ile değişen yolları izlemez. Tam liste için `kapi.py` içindeki `KOMUTLAR` tablosuna bakın.
-- Zaman aşımı veya kancanın kendi arızası komutu durdurmaz. Alıntı verilip döküm okunamazsa komut durur.
+- Betik taşınmış veya silinmişse, süre aşılırsa ya da kanca arızalanırsa komut
+  denetlenmeden çalışır. Alıntı verilip döküm okunamazsa komut durur.

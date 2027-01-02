@@ -14,7 +14,7 @@ denemelere rağmen çözülememiş arızayı geçirir. Nedenin doğruluğunu sı
   İlk denemelerde bir çağrı yaklaşık 3 saniye sürdü. Süre ve ücret hesabınıza göre değişir.
 - Bir kullanıcının Türkçe örneklerinde, istemi düzeltmek için kullanılmayan 17 durdurmanın
   12'si yerindeydi. Küçük model Opus ile yaklaşık üçte birinde anlaştı. İngilizce ölçülmedi.
-- `claude` bulunamazsa, 15 saniyede yanıt gelmezse veya sonuç anlaşılmazsa tur biter.
+- Betik taşınmışsa, `claude` bulunamazsa, 15 saniyede yanıt gelmezse veya sonuç anlaşılmazsa tur biter.
   `BEYIN_V3_SKIP=1` denetimi susturur. Alt ajanları ve Codex'i kapsamaz.
 
 ## Kurulum
@@ -22,10 +22,11 @@ denemelere rağmen çözülememiş arızayı geçirir. Nedenin doğruluğunu sı
 Kasanın `.claude/settings.local.json` dosyasındaki `hooks` altında `Stop` listesine şu öğeyi ekleyin.
 Beyin'in kancasını koruyun. Yolları değiştirin ve durum klasörünü kasa dışında tutun.
 Windows'ta `python3` yerine `py -3` yazın ve yollarda `/` kullanın.
+Git Bash yoksa `test -f … &&` bölümünü silin.
 
 ```json
 {"hooks": [{"type": "command", "timeout": 20,
-  "command": "python3 \"/tam/yol/extras/gecistirme-denetcisi/gecistirme.py\" --durum \"/home/kullanici/.local/state/gecistirme\""}]}
+  "command": "test -f \"/tam/yol/extras/gecistirme-denetcisi/gecistirme.py\" && python3 \"/tam/yol/extras/gecistirme-denetcisi/gecistirme.py\" --durum \"/home/kullanici/.local/state/gecistirme\""}]}
 ```
 
 Varsayılan `rapor` modu yalnız sayar. `olaylar.jsonl` içinde zaman, oturum kimliği, sonuç, mod
