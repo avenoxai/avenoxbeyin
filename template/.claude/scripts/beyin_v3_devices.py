@@ -684,7 +684,9 @@ def _rev_counts(vault):
 def _short_err(proc):
     # Git leaves the password out of an address but names the user, who can be a token (https://TOKEN@host).
     text = re.sub(r'://[^/\s]+@', '://', (proc.stderr or proc.stdout or '').strip())
-    return text.splitlines()[-1][:240] if text else 'git command failed'
+    # The reason comes first: the last line over SSH is always 'and the repository exists.'
+    lines = [line.strip() for line in text.splitlines() if not line.startswith('hint:')]
+    return ' '.join(filter(None, lines))[:600] or 'git command failed'
 
 
 def _sync_summary(sync_out):

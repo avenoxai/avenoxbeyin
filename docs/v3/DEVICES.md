@@ -78,7 +78,7 @@ kalabilir. Bu durumda `synced` sonucunda da `ahead_after` sıfırdan büyük ola
 | `conflict` | 2 | `conflicts` içindeki dosyaları düzelt, `recovery_steps` içinde yazan Git komutunu çalıştır, sonra komutu yinele. Vazgeçme komutu da oradadır; `git rebase --abort` durduktan sonra yazdıklarını da siler, önce `git status` listesindeki değişen dosyaları başka yere kopyala. |
 | `unsafe_incoming` | 2 | Uzak depodan beklenmeyen bir dosya geliyor. Hiçbir dosya değişmedi; aşağıya bak. |
 | `sync_degraded` | 2 | Git adımı bitti ama indeks uyarı verdi, gönderim yapılmadı. `python3 beyin.py sync` ile nedenini gör. |
-| `push_rejected` | 2 | Uzak depo gönderimi kabul etmedi, çoğunlukla yeni commit gelmiştir. Aynı komutu yeniden çalıştır. |
+| `push_rejected` | 2 | Uzak depo gönderimi kabul etmedi, çoğunlukla yeni commit gelmiştir. Aynı komutu yeniden çalıştır. Yine olmuyorsa neden `message` içindedir (örneğin GitHub 100 MB'tan büyük dosyayı almaz). |
 | `push_timeout` | 2 | Gönderim 10 dakikada bitmedi; sonradan ulaşmış olabilir. Biraz sonra aynı komutu yinele: `up_to_date` ulaştığını gösterir. Ulaşmadıysa kasada `git push` çalıştır. |
 | `busy` | 2 | Bu makinede başka bir `--sync-once` sürüyor veya indeks yenilenirken dal değişti. Bekleyen commitleri inceleyip yeniden dene. |
 
