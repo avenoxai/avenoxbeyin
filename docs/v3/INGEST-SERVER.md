@@ -90,7 +90,7 @@ zorunludur; URL'ye yazılan token kabul edilmez.
 | JSON alanı | Anlamı |
 | --- | --- |
 | `text` | Not metni |
-| `title` | Başlık; yoksa metnin ilk satırından alınır |
+| `title` | Başlık; yoksa metnin ilk satırından alınır. Metin Markdown başlığıyla başlıyorsa nota `title` alanı olarak yazılır |
 | `url` | Kaynak bağlantısı |
 | `tags` | Etiket listesi; yoksa `mobil`, `yakalama` |
 | `source` | Kaynak adı; yoksa `mobile-ingest` |

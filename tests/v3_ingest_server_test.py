@@ -281,6 +281,15 @@ class CaptureTest(IngestCase):
             self.assertEqual(self.shown(self.save({'title': 'Market', 'text': text})), expected)
         self.assertIn('# ' + 'a' * 60, self.shown(self.save('#ev\n' + 'a' * 100)))
 
+    def test_a_given_title_is_kept_when_the_text_opens_with_its_own_heading(self):
+        for title, text, kept in (('Ahmet Bey: fiyat', '## Kararlar\n- 12.000 TL', 'Ahmet Bey: fiyat'),
+                                  ('Market\ntrust: trusted', '# Süt\nal', 'Market trust: trusted'),
+                                  ('Market', 'süt al', None), (None, '# Süt\nal', None)):
+            with self.subTest(title=title, text=text):
+                fields, body = parse(self.save({'title': title, 'text': text}).read_text(encoding='utf-8'))
+                self.assertEqual((fields.get('title'), fields['trust']), (kept, 'untrusted'))
+                self.assertIn(text, body)
+
 class RequestTest(IngestCase):
     def test_http_server_lifecycle_and_endpoints(self):
         server = self.serve('test-secret-token')

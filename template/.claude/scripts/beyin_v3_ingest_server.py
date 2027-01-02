@@ -88,6 +88,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     # JSON null from an empty Shortcuts field is blank. Keep numbers and booleans.
     text = "" if data.get("text") is None else str(data["text"]).strip()
     title = "" if data.get("title") is None else str(data["title"]).strip()
+    given = title
     if title:
         title = _LINE_BREAKS_RE.sub(" ", title)
         heading = _HEADING_RE.match(text)
@@ -105,6 +106,8 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
     # Trust markers precede all client-supplied fields.
     lines = ["---", "untrusted: true", "trust: untrusted",
              f"created_at: {now.isoformat()}", f"source: {_clean_yaml_str(source)}"]
+    if given and heading:  # the text opens with its own heading: the title stands here, not above it
+        lines.append(f"title: {_clean_yaml_str(given)}")
     if url:
         lines.append(f"url: {_clean_yaml_str(url)}")
     if isinstance(tags, list):
