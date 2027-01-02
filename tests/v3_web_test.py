@@ -684,6 +684,13 @@ class WebWriteTest(WebFixture):
             self.api('gorev', bad, 400)
         self.assertFalse(list((self.state / 'web').glob('istek-*')))  # request files never linger
 
+    def test_a_long_description_is_kept_whole_or_refused(self):
+        text = 'Toplantı notu: çatı, ödeme, teslim.\n' * 300 + 'Son satır: kapora 15 Ocak.'
+        task = self.api('gorev', dict(baslik='Çatı', sorumlu='ben', aciklama=text))['gorev']
+        self.assertIn(text, (self.vault / task['kaynak']).read_text(encoding='utf-8'))
+        self.assertNotIn(b' maxlength="4000"', self.request('GET', '/', {'Cookie': self.session[0]})[1])  # cuts a paste unsaid
+        self.api('gorev', dict(baslik='Çatı', sorumlu='ben', aciklama='ş' * 40_000), 413)
+
     def test_hand_written_task_statuses_reach_the_board_as_the_core_reads_them(self):
         for name, fields in (('buyuk-harf', {'status': 'Active'}), ('turkce', {'durum': 'blocked'}),
                              ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'}),
