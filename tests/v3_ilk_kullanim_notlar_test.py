@@ -222,6 +222,8 @@ READ = (
     ('km/saat:\n- 90', {'km/saat': ['90']}), ('title: !Dikkat', {'title': '!Dikkat'}),
     ('başlık: &Co ortaklık', {'başlık': '&Co ortaklık'}), ('status: [aktif]', {'status': 'aktif'}),
     ('project:\n  - Bağ Evi', {'project': 'Bağ Evi'}), ('project: []', {'project': None}),
+    ('tags:\n  - ', {'tags': None}), ('tags:\n-\nkonu: x', {'tags': None, 'konu': 'x'}),  # a template's empty list
+    ('tags:\n  - a\n  -\n  - b\n  - ', {'tags': ['a', 'b']}),
 )
 REFUSED = (
     ('meta: {a: 1}', 'write each `key: value` on its own line below the name'),

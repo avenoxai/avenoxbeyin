@@ -101,7 +101,7 @@ Emekli notu bilerek görmek için notta yazan kelimeyi ver: `status: eski` için
 Tek satırlık değerler, `[a, "b c"]` listeleri, `- öğe` satırları, `|` veya `>` ile açılan çok satırlı metin ve tek düzey iç
 içe eşleme okunur. Boşluk, emoji, parantez veya eğik çizgi taşıyan alan adları (`son tarih: 2027-01-15`, `📅 tarih:`,
 `Fiyat (TL):`), Obsidian'ın tırnaksız yazdığı bağlantı ve etiketler (`up: [[Not]]`, `tags: #proje`), değerden sonra
-` # açıklama` ve `{{TODAY}}` gibi şablon işaretleri de geçer.
+` # açıklama` ve `{{TODAY}}` gibi şablon işaretleri de geçer. Şablondan boş kalan `- ` satırı atlanır.
 
 `{a: b}`, daha derin yapı, `|` veya `>` olmadan alt satıra taşan değer, liste satırında açıklama ve iki kez yazılan alan
 okunmaz. Böyle bir not kısmen alınmaz; tamamı indeks dışında kalır, `sync` satırı ve doğru yazımı söyler. Karmaşık veri için

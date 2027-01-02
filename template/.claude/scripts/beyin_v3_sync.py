@@ -682,7 +682,7 @@ def _yaml_header(header_lines, offset):
                     cur = header_lines[index]
                     if cur.startswith('\t'):
                         raise UnsupportedYaml(SAME_INDENT)
-                    listed = re.fullmatch(r'( *)-[ ]+(.+)', cur)
+                    listed = re.fullmatch(r'( *)-(?:[ ]+(.*))?', cur)
                     mapped = _NESTED.fullmatch(cur)
                     if indent is None:
                         if not listed and not mapped:
@@ -705,6 +705,8 @@ def _yaml_header(header_lines, offset):
                             raise UnsupportedYaml(MAP_LINES)
                         _check_nested_gate(mapped[2], parsed)
                         mapping[mapped[2]] = parsed
+                    elif not (found[2] or '').strip():
+                        fresh = True  # a template's empty item
                     elif _BARE_ITEM.fullmatch(found[2].strip()):
                         items.append(found[2].strip())
                         fresh = True
