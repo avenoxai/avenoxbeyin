@@ -698,7 +698,7 @@ def _shareable_rows(sources: _Sources, text: str, skipped: list[dict[str, str]])
             continue  # the rest of an entry that was left out: indented, wrapped, below a blank line or under its heading
         blocked, titled, above = None, heading, line
         below = () if heading or not new else (new[1] + " ", new[1] + "\t")
-        for link in filter(None, map(first.search, (line, plain(line)))):
+        for link in filter(None, map(first.search, dict.fromkeys((line, plain(line))))):
             raw = link[1] or link[2] or link[3]
             # A link title and a #heading are not the name, but a name can hold their marks: the longest one that exists counts.
             ends = len(raw), *(m.start() for m in reversed([*re.finditer(r"""[ \t]+["'(]|[#)]""", raw)]))
