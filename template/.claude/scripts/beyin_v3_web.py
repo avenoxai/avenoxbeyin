@@ -134,15 +134,25 @@ def _title(record):
 _TURKISH_FOLD = str.maketrans('ıİğĞüÜşŞöÖçÇ', 'iigguussoocc')
 
 
+def _forms(word):
+    """The word, then what the search also finds it by: a note without kiramız is shown around its kira."""
+    from beyin_v3_search import _question
+    found = {form for spellings in _question(word, None, False)[0].values() for form in set().union(*spellings)}
+    return [re.escape(word.translate(_TURKISH_FOLD)),
+            *(r'\b' + re.escape(form) + end for end in (r'\b', '')  # kira itself before kiraz
+              for form in sorted(found, key=len, reverse=True) if len(form) >= 3)]
+
+
 def _snippet(text, query, width=240):
     text = unicodedata.normalize('NFC', ' '.join(str(text or '').split())).replace('i\u0307', 'i')  # 'İ'.lower()
     folded = text.translate(_TURKISH_FOLD)
     query = ' '.join(unicodedata.normalize('NFC', query).split()).replace('i\u0307', 'i')
     words = [word for word in re.findall(r'\w+', query) if len(word) >= 2]
     match = None
-    for word in (query, *sorted(words, key=len, reverse=True)):  # the whole date before its year
+    whole = re.escape(query.translate(_TURKISH_FOLD))  # the whole date before its year
+    for form in (whole, *(form for word in sorted(words, key=len, reverse=True) for form in _forms(word))):
         # The fold is 1-to-1 and str.lower() is not ('İ'), so match offsets stay aligned with text.
-        match = re.search(re.escape(word.translate(_TURKISH_FOLD)), folded, re.IGNORECASE)
+        match = re.search(form, folded, re.IGNORECASE)
         if match:
             break
     start = max(0, match.start() - width // 3) if match else 0
