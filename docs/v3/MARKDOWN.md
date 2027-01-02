@@ -276,7 +276,8 @@ JSON
   yalnız `due_at` alanına yazar ve `2026-12-31` biçimini alır.
 - En üstteki `📋 Templates` ya da `Şablonlar` klasöründe duran görev kalıbı açık görev sayılmaz. Orada son tarihi olan görev sayılır.
 - `tasks/` veya `Görevler/` içindeki `Arşiv`, `Arşivler`, `Archive` ve `Archives` alt klasörlerindeki işleri arayabilirsin.
-  Bu işler açılışta hatırlatılmaz, günlük özette ve görev panosunda listelenmez. Dosyadaki durum değişmez.
+  Klasör adının yanındaki simge, sayı ya da yıl fark etmez (`✅ Görevler/📦 900-Arşiv`). Bu işler açılışta
+  hatırlatılmaz, günlük özette ve görev panosunda listelenmez. Dosyadaki durum değişmez.
 - Beyin, metne bakarak bir görevi tamamlandı saymaz.
 
 <a id="strict-evidence-identity-validation"></a>

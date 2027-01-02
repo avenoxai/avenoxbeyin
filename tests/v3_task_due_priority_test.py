@@ -72,10 +72,11 @@ class TaskDuePriorityTest(SearchCase):
         from beyin_v3_recap import _collect_tasks
 
         for name, folder in (('retired', 'tasks/Arşiv'), ('old', 'Görevler/Atlas/Archive'),
-                             ('live', 'tasks/Arşivleme'), ('kept', 'Projeler/Archive')):
+                             ('icon', '✅ Görevler/📦 900-Arşiv'), ('year', 'tasks/Arşiv 2025'),
+                             ('live', 'tasks/Arşivleme'), ('beside', '✅ Görevler/Arşiv dışı'), ('kept', 'Projeler/Archive')):
             self.task(name, source=f'{folder}/{name}.md', title=name, due_at='2020-01-01',
                       text=f'Quartz {name} tracking', project='Quartz')
-        expected = {'live', 'kept'}
+        expected = {'live', 'beside', 'kept'}
         for read in (self.store.due_tasks_context, self.store.snapshot_context):
             with self.subTest(view=read.__name__):
                 self.assertEqual(set(ids(read(today=TODAY, budget_chars=4000))), expected)
