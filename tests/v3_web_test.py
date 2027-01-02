@@ -711,6 +711,17 @@ class WebWriteTest(WebFixture):
         self.assertEqual(len(cut['gorevler']), 1)
         self.assertEqual(cut['acik_sayilari'], {'toplam': 4, 'aktif': 3, 'engellenmis': 0})
 
+    def test_a_turkish_status_goes_to_the_column_of_that_name(self):
+        written = {'🟢 Aktif': 'active', 'açık': 'active', 'BEKLİYOR': 'waiting', 'beklemede - usta': 'waiting',
+                   'engellendi': 'blocked', '✅ Bitti': 'done', 'tamamlandı': 'done', 'iptal': 'cancelled',
+                   'ertelendi': 'ertelendi', 'arşivlendi': 'arşivlendi'}
+        for number, status in enumerate(written):
+            self.write(f'tasks/{number}.md', f'---\nid: g{number}\nkind: task\ndurum: {status}\n---\n# {status}\n')
+        self.core.run('sync')
+        data = self.api('gorevler')
+        self.assertEqual({g['baslik']: g['durum'] for g in data['gorevler'] if g['id'] != 'acik-gorev'}, written)
+        self.assertEqual(data['acik_sayilari'], {'toplam': 7, 'aktif': 3, 'engellenmis': 1})
+
     def test_a_task_closed_in_its_body_is_open_here_only_when_triage_keeps_it_open(self):
         for name, status, body in (('bitti', 'status: open\n', 'Durum: Tamamlandı'), ('durumsuz', '', '**Status:** done'),
                                    ('yeniden', '', 'Status: done\nStatus: active'),

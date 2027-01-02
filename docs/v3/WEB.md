@@ -45,8 +45,8 @@ güncellenir ya da geri alınırsa sunucu bir sonraki istekte kapanır; yeniden 
   aynıdır.
 - Görev bu arada değiştiyse güncelleme `revision conflict` ile reddedilir: Eşitle, sayfayı yenile,
   yeniden dene ([görevler](MARKDOWN.md#görevler)).
-- Standart sütunlara uymayan durumlar **Diğer** sütununda görünür. Kokpit sayıları 500 sınırından
-  etkilenmez.
+- Elle yazdığın `aktif`, `bekliyor`, `bitti` gibi durumlar kendi sütununda, sütunu olmayanlar **Diğer**
+  sütununda görünür. Kokpit sayıları 500 sınırından etkilenmez.
 - Tarihi olmayan görev ve konu bayat sayılmaz, **Tarihsiz** olarak ayrı gösterilir; ilk 20'si listelenir.
 
 ## Gizlilik
