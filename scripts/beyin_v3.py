@@ -2520,7 +2520,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
             repeated("--link", "External result as an http(s) URL (pull request, published page); repeatable, never a vault source"),
             option("--session", "Optional session identifier"))
     command("task-update", "Update task with expected revision", request_file("JSON {id, expected_revision, changes}"))
-    command("history", "Read ordered revision snapshots for a record", option("record_id"), no_wait)
+    command("history", "Read ordered revision snapshots for a record", option("record_id", "Note id, or its vault path"), no_wait)
     session_key = option("--session-key", "24-hex session key, as receipts and the write log show it")
     # Like context: the CLI never serves the private audience.
     audience = choice("--audience", ("public", "internal"), "Leave out notes above this visibility (default internal)",

@@ -315,7 +315,7 @@ Katkıcılar için motor çağrıları:
 
 ## Geçmiş ve saklama süresi
 
-`python3 beyin.py history KAYIT_KİMLİĞİ` önce eşitler, sonra notun saklanan sürümlerini verir. Olay türleri `ingest`, `update` ve `delete`dir. Güncel not görünmüyor, güvenilmiyor veya dizinden farklıysa geçmişi boş döner; tek tek sürümler de görünürlük süzgecinden geçer. Bu yerel bir denetim izidir, yedek değildir.
+`python3 beyin.py history KAYIT_KİMLİĞİ` (ya da notun yolu) önce eşitler, sonra notun saklanan sürümlerini verir. Olay türleri `ingest`, `update` ve `delete`dir. Güncel not görünmüyor, güvenilmiyor veya dizinden farklıysa geçmişi boş döner; tek tek sürümler de görünürlük süzgecinden geçer. Bu yerel bir denetim izidir, yedek değildir.
 
 | Veri | Ne kadar kalır |
 | --- | --- |

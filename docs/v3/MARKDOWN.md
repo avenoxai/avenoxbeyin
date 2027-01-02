@@ -192,7 +192,7 @@ Neden ve tarih zorunludur; eksikse not indekse girmez. Reddedilen not `--status 
 Ret yalnız o notu çıkarır. Aynı iddia `Core.md` gibi başka bir notta yazıyorsa orayı da düzelt. `doctor`, reddedilen nota
 bağlantı veren güncel notları `validity.rejected_dependents` altında listeler.
 
-`history`, silinen notun son 30 günlük kaydını da gösterir. Özel ve güvenilmeyen notların geçmişini göstermez.
+`history`, silinen notun son 30 günlük kaydını da gösterir. Kimlik yerine notun yolunu da yazabilirsin: `python3 beyin.py history "notes/eski-plan.md"`. Özel ve güvenilmeyen notların geçmişini göstermez.
 
 ## Notu komutla değiştirme
 
