@@ -142,9 +142,12 @@ def _current_receipt(vault, item):
 
 
 def _concept_ref(vault, ref):
-    """An entire parsed frontmatter field, never a substring or a 4 KiB prefix."""
+    """An entire parsed frontmatter field, never a substring or a 4 KiB prefix. A rule file keeps the lesson too (#4217)."""
+    from beyin_v3_corrections import COMPANION_RULES
     from beyin_v3_projections import is_distilled_note
     from beyin_v3_triage import _scan_front_values
+    if ref.rpartition('/')[2] in COMPANION_RULES:
+        return True
     if not is_distilled_note(ref):
         return False
     values = _scan_front_values(Path(vault) / ref, ('generated',))

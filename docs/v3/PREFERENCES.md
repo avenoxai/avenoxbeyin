@@ -523,7 +523,7 @@ Manuel profilde (`auto_sync` kapalı) hatırlatma yoktur. Ertelenen uyarı başk
 
 **Öğrenim satırı.** Receipt özetinde kalıcı ders ayrı satıra yazılır: `Öğrenilen: <tek cümle>` (`Ders:`, `Learned:` ve `Kalıcı öğrenim:` de olur). Ders yoksa gerekçesiyle: `Öğrenilen: yok (rutin kontrol)`. Özet tek satırsa, biten bir cümleden sonra gelen etiket de okunur (`Yedek alındı. Öğrenilen: ...`); `Ders:` hep kendi satırını ister.
 
-- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter. Ders bir `Kurallar.md`'ye yazıldıysa ve receipt o dosyayı gösteriyorsa hatırlatmaz.
+- Ders yazılmış ama bu dönemde `knowledge/`, `🧠 500-Knowledge/` ya da `500-Knowledge/` altında kavram notu düzenlenmemişse Stop bir kez `knowledge/concepts/` altına yazmayı hatırlatır. Gerekmiyorsa ajanın tek cümleyle söylemesi yeter. Ders `Kurallar.md`, `Core.md` ya da `Soul.md` dosyasına yazıldıysa ve receipt o dosyayı gösteriyorsa hatırlatmaz.
 - Gerekçesiz `Öğrenilen: yok` bir kez sorgulanır.
 - Hazır olmayan ders `learn --candidate` ile bekletilebilir; bu dönemde eklenen aday iki hatırlatmayı da karşılar ([öğrenim adayları](RUNTIME.md#öğrenim-adayları)).
 
@@ -539,7 +539,7 @@ Türkçe harf basamayan konsolda satır `Son bilgi damitmasi: ...` diye başlar.
 
 ### Yeni oturuma kalan öğrenimleri gözden geçirme
 
-Son görünür receipt bir ders bildirip kavram notu göstermiyorsa yeni oturumda bir satırlık hatırlatma çıkar. `BEYIN_V3_NO_RECEIPT_REMINDER=1` bunu da kapatır. İzlenecek yol:
+Son görünür receipt bir ders bildirip kavram notu ya da yukarıdaki üç dosyadan birini göstermiyorsa yeni oturumda bir satırlık hatırlatma çıkar. `BEYIN_V3_NO_RECEIPT_REMINDER=1` bunu da kapatır. İzlenecek yol:
 
 1. `python3 beyin.py learn --review` ile kaynakları gör ([kapsamı ve sınırları](RUNTIME.md#öğrenim-incelemesi)). Komut yalnız okur; `doctor --human` yalnız sayı verir.
 2. Önce receipt'i, sonra dayandığı notları oku. Ders bugün de geçerli mi, hangi projeyle sınırlı, doğrula. Etiketsiz kayıttan ders çıkarma.

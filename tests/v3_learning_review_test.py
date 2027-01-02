@@ -479,6 +479,15 @@ class ReviewTest(ReviewCase):
         self.assertFalse(learning._current_receipt(
             self.vault, dict(ev_custom, source=sources['ev-custom-client'])))
 
+    def test_a_lesson_kept_in_a_rule_file_is_not_left_over(self):
+        # #4217: the guide sends a rule to Kurallar.md and a preference to Core.md or Soul.md, not to knowledge/.
+        for index, ref in enumerate(('Companion/Core.md', 'Companion/Soul.md', 'projects/x/Kurallar.md')):
+            with self.subTest(ref=ref):
+                self.note(ref, '# Kurallar\n- Kısa yaz.')
+                receipt = self.engine.receipt(f'rule-{index}', f'Öğrenilen: Kısa yaz {index}', ['notes/a.md', ref], 'claude')
+                self.assertIsNone(learning.receipt_advice(self.engine, receipt))
+        self.assertEqual(self.review()['pending'], 0)
+
     def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
 
         receipt = self.engine.receipt('accepted', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
