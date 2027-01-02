@@ -853,6 +853,16 @@ class DailySummaryTest(InstalledVault):
         self.assertNotIn('Teklifi kontrol et', pending)
         self.assertNotIn('Geçmiş', pending)
 
+    def test_open_topics_without_a_step_are_counted_not_denied(self):
+        for body, count in (('### Muayene\n**Durum:** 🟢 Aktif\nRandevu 12 Ocak 2027.\n### Vergi\n- [x] Beyanname\n', 2),
+                            ('- Kombi servisi\n- [x] Vize\n', 1), ('### Muayene\nRandevu\n### Tez\n**Next:** Bölüm 3\n', 1),
+                            ('(yok)\n', 0)):
+            with self.subTest(body=body):
+                self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Aktif Konular\n' + body + '## Kapanan Konular\n### Eski\n')
+                pending = self.section(self.human(), PENDING)
+                self.assertEqual(f'- {count} açık konuda sıradaki adım yazmıyor' in pending, count > 0, pending)
+                self.assertEqual('notu görünmüyor' in pending, count == 0, pending)
+
     def test_the_step_checkpoint_wrote_reaches_the_summary(self):
         self.seed(COMPANION + '/Threads.md', '# Threads\n\n## Active Threads\n### Pompa\n- Vana sipariş edildi\n\n'
                   '### Yeni üstte\n- 2026-12-20: basınç ölçüldü\n- **12.12.2026:** vana söküldü\n- 1 Aralık 2026: arandı\n\n'

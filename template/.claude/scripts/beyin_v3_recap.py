@@ -302,8 +302,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
                     add(topic, step, **kind)
                     break
             else:  # checkpoint writes a next step without a label, below the topic's earlier items
-                for step in list(steps(_PLAIN_ITEM, body.partition('\n')[2]))[-1:]:
-                    add(topic, step, last=True)
+                plain = ['', *steps(_PLAIN_ITEM, body.partition('\n')[2])]
+                add(topic, plain[-1], last=True)  # without a step the topic is only counted
     except Exception:
         return list(found.values()), True
     return list(found.values()), False
@@ -650,8 +650,11 @@ def _done_section(summary: dict) -> list[str]:
 
 def _pending_section(summary: dict) -> list[str]:
     lines = ['## Bekleyenler']
-    carried = topics = 0
+    carried = topics = bare = 0
     for item in summary['thread_nexts']:
+        if not item['next']:
+            bare += 1
+            continue
         if item.get('carried'):
             carried += 1
             if carried <= MAX_SHOWN:
@@ -663,6 +666,8 @@ def _pending_section(summary: dict) -> list[str]:
             lines.append(_ensure_period(f'- Açık konu "{item["topic"]}" için {label}: {item["next"]}'))
     if topics > MAX_SHOWN:
         lines.append(f'- Ayrıca {topics - MAX_SHOWN} açık konu daha bulunuyor.')
+    if bare:
+        lines.append(f'- {bare} açık konuda sıradaki adım yazmıyor; konular Threads.md dosyasında.')
     if carried > MAX_SHOWN:
         lines.append(f'- Önceki oturumlardan {carried - MAX_SHOWN} açık iş daha bulunuyor.')
     lines += _listed(summary['open_tasks'], _format_open_task_line,
