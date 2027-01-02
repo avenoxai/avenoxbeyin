@@ -1386,8 +1386,18 @@ class CheckpointTest(CheckpointFixture):
             initial = preamble + f"Açık işler\n\n{heading}\nİçerik\n\n## Closed\nArşiv\n"
             written = self.add_step(initial)
             self.assertIn(preamble.split("---\n#")[0], written)
-            boundary = heading if heading not in excerpt("Threads.md", initial) else "## Closed"
+            boundary = heading if heading.startswith("## ") else "## Closed"
             self.assertIn("- Sonraki adımı bitir\n\n" + boundary, written, heading)
+            self.assertIn("- Sonraki adımı bitir", excerpt("Threads.md", written))
+
+    def test_a_new_topic_stands_in_the_active_section_that_recap_and_triage_read(self):
+        from beyin_v3_triage import _thread_topics
+        for after in ("## Fikirler\n- Sarmaşık dik\n", "## Bekleyen işler\n### Vize\nbekliyor\n\n## Kapanan Konular\n### Kombi\n", "# Notlar\nmetin\n"):
+            with self.subTest(after=after):
+                initial = "# Threads\n\n## Aktif Konular\n### Balkon\n- ustayı ara\n\n" + after
+                written = self.add_step(initial)
+                self.assertEqual(written, initial.replace(after, "### Deneme konusu\n- Sonraki adımı bitir\n\n" + after))
+                self.assertIn("Deneme konusu", [title for title, _ in _thread_topics(written)])
 
     def test_threads_can_create_missing_note(self):
         self.threads.unlink()
