@@ -896,6 +896,11 @@ class WebAssetTest(unittest.TestCase):
     def test_hidden_elements_stay_hidden_whatever_their_display_rule(self):
         self.assertRegex(ui.APP_CSS, r'\[hidden\]\s*\{\s*display:\s*none\s*!important')
 
+    def test_a_note_opened_from_far_down_a_list_stays_in_view(self):
+        self.assertRegex(ui.APP_CSS, r'\.ikili > :last-child \{ position: sticky; top:')
+        narrow = ui.APP_CSS.split('@media (max-width: 760px)', 1)[1]
+        self.assertRegex(narrow, r'\.ikili \{ display: block; \}\s+\.ikili > :last-child \{ top: auto; bottom: 0;')
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_a_date_without_a_time_is_shown_as_that_day(self):
         function = re.search(r'  function zaman\(value\).*?\n  }\n', ui.APP_JS, re.S).group(0)

@@ -69,6 +69,7 @@ form.form { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, min
 form.form label { display: flex; flex-direction: column; gap: 4px; color: var(--soluk); font-size: 12px; }
 form.form .genis { grid-column: 1 / -1; }
 .ikili { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.3fr); gap: 16px; }
+.ikili > :last-child { position: sticky; top: 16px; align-self: start; }
 .sonuc { cursor: pointer; }
 .sonuc:hover, .sonuc:focus { border-color: var(--limon); outline: none; }
 pre.onizleme { background: var(--panel); border: 1px solid var(--cizgi); border-radius: 6px; padding: 12px;
@@ -103,7 +104,8 @@ meter { width: 100%; height: 10px; }
 .kilit form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .kapandi { position: fixed; inset: 0; background: rgba(10, 14, 20, .94); display: flex; align-items: center; justify-content: center;
   font-size: 18px; z-index: 20; }
-@media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { grid-template-columns: 1fr; }
+@media (max-width: 760px) { .kabuk { grid-template-columns: 1fr; } .yan { position: static; height: auto; } .ikili { display: block; }
+  .ikili > :last-child { top: auto; bottom: 0; background: var(--zemin); } .ikili .onizleme { max-height: 40vh; }
   .kabuk { grid-template-rows: auto 1fr; } main { padding: 16px; }
   .yan { flex-flow: row wrap; gap: 10px; padding: 10px 16px 0; border-right: 0; border-bottom: 1px solid var(--cizgi); min-width: 0; }
   .yan .alt small { display: none; }
@@ -202,6 +204,7 @@ APP_JS = r"""
       baslik.textContent = kutu ? kayit.baslik : kayit.baslik + ' (' + kayit.kaynak + ')';
       if (kutu) { $('kutu-kaynak').textContent = kayit.kaynak; }
       alan.textContent = kayit.metin + (kayit.kisaltildi ? '\n\n[Kısaltıldı]' : '');
+      alan.scrollTop = 0;  // the note before this one may have been read to its end
     } catch (error) {
       if (onizlemeler.get(hedef) !== istek) { return; }
       baslik.textContent = kutu ? 'Açılamadı' : 'Önizleme';
