@@ -1160,11 +1160,13 @@ class HookInstallerTest(unittest.TestCase):
     def test_a_lesson_kept_as_a_rule_needs_no_second_note(self):
         # #4217: the guide sends a rule to Kurallar.md; Stop asked for a note under knowledge/ as well.
         engine = self.seed()
-        for index, folder in enumerate(('🔮 850-Companion', '🏰 300-Projects/ornek')):
+        # The user's own preferences go to Core.md or Soul.md in the same way.
+        for index, file in enumerate(('🔮 850-Companion/Kurallar.md', '🏰 300-Projects/ornek/Kurallar.md',
+                                      '🔮 850-Companion/Core.md', '🔮 850-Companion/Soul.md')):
             for case, silent in (('opens', True), ('later', True), ('not-shown', False), ('old', False)):
-                with self.subTest(folder=folder, case=case):
+                with self.subTest(file=file, case=case):
                     name = f'rule-{index}-{case}'
-                    note = self.vault / folder / 'Kurallar.md'
+                    note = self.vault / file
                     note.parent.mkdir(parents=True, exist_ok=True)
                     if case != 'opens':
                         self.lifecycle('PostToolUse', name, tool_input={'file_path': str(self.vault / 'notes/task.md')})

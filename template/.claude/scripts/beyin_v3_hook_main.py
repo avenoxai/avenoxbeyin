@@ -657,6 +657,7 @@ def _has_staged_candidates(state, session, since, own_id=None):
 def _has_knowledge_update(vault, receipt, since):
     if not receipt or not vault:
         return False
+    from beyin_v3_corrections import COMPANION_RULES
     from beyin_v3_projections import is_distillation, is_distilled_note
     root = Path(vault).resolve()
     refs = receipt.get("refs")
@@ -667,7 +668,7 @@ def _has_knowledge_update(vault, receipt, since):
             continue
         with suppress(ValueError, OSError):
             rel = ref.strip().replace('\\', '/')
-            rules = rel.rpartition('/')[2] == 'Kurallar.md'  # a lesson kept as a rule needs no second note (#4217)
+            rules = rel.rpartition('/')[2] in COMPANION_RULES  # a lesson kept as a rule needs no second note (#4217)
             if not rules and not is_distilled_note(rel):
                 continue
             lexical = root / rel
