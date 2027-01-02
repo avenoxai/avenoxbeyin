@@ -371,6 +371,45 @@ class MediaInputFfmpegTest(Base):
                 self.assertEqual(self.run_main("sor", video, "Hangi hata yazıyor?")[0], 0)
         self.assertEqual(given, [(True, True, False), (True, False, True)])
 
+    def test_sor_silent_video_keeps_original_copy_without_ffmpeg(self):
+        video = self.root / "sessiz.mp4"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=3", "-c:v", "mpeg4", video)
+        original = video.read_bytes()
+        lookup = kg.arac
+        received = []
+
+        def agy(komut, cwd, log, err, zaman_asimi):
+            target = Path(cwd) / "girdi.mp4"
+            received.append(target.read_bytes())
+            Path(log).write_text("\n".join([tool_line("read_file", target), result_line("tamam")]), encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
+            return 0
+
+        with patch.multiple(kg, motor_gerekli=lambda motor: "/fake/agy", agy_cagir=agy), \
+                patch.object(kg, "arac", side_effect=lambda ad: None if ad == "ffmpeg" else lookup(ad)):
+            self.assertEqual(self.run_main("sor", video, "Ne gorunuyor?")[0], 0)
+        self.assertEqual(received, [original])
+        self.assertEqual(video.read_bytes(), original)
+
+    def test_sor_silent_video_keeps_original_copy_when_remux_exceeds_limit(self):
+        video = self.root / "sessiz.mp4"
+        self.ffmpeg("-f", "lavfi", "-i", "testsrc=s=96x64:r=5:d=3", "-c:v", "mpeg4", video)
+        original = video.read_bytes()
+        received = []
+
+        def agy(komut, cwd, log, err, zaman_asimi):
+            target = Path(cwd) / "girdi.mp4"
+            received.append(target.read_bytes())
+            Path(log).write_text("\n".join([tool_line("read_file", target), result_line("tamam")]), encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
+            return 0
+
+        with patch.multiple(kg, motor_gerekli=lambda motor: "/fake/agy", agy_cagir=agy), \
+                patch.object(kg, "BOYUT_SINIRI", len(original) + 1):
+            self.assertEqual(self.run_main("sor", video, "Ne gorunuyor?")[0], 0)
+        self.assertEqual(received, [original])
+        self.assertEqual(video.read_bytes(), original)
+
     def picture_and_sound(self, name, fps, sound):
         video = self.root / name
         self.ffmpeg("-f", "lavfi", "-i", f"testsrc=s=96x64:r={fps}:d=4", "-f", "lavfi", "-i", f"sine=d={sound}",

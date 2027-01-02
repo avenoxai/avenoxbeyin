@@ -546,9 +546,12 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
 
 def _sessiz_iz_ekle(ffmpeg, kaynak, bicim, sure, cikti, gunluk):
     """Görüntüyü yeniden kodlamadan kopyalar, yanına boş ses izi koyar: agy ses izi olmayan videoyu geri çevirir."""
-    return _ffmpeg([ffmpeg, "-v", "error", "-y", *kaynak_girdisi(kaynak, bicim), "-f", "lavfi",
-                    "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
-                    "-t", f"{sure:.3f}", "-movflags", "+faststart", str(cikti)], gunluk, 300) == 0
+    if ffmpeg is None:
+        return False
+    kod = _ffmpeg([ffmpeg, "-v", "error", "-y", *kaynak_girdisi(kaynak, bicim), "-f", "lavfi",
+                   "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+                   "-t", f"{sure:.3f}", "-movflags", "+faststart", str(cikti)], gunluk, 300)
+    return kod == 0 and cikti.is_file() and 0 < cikti.stat().st_size <= BOYUT_SINIRI
 
 
 def _dilim_bos(ffprobe, dosya, tur, ses=True):
@@ -719,8 +722,9 @@ def hazirla(kaynak, is_klasoru=None, tur=None, ayar=None, sessiz=False):
             continue
         # Sesi görüntüden önce biten kayıtta (kısa müzik, kapanan mikrofon) kalan dilimler ses izi olmadan çıkar.
         sessiz_dilim = tur == "video" and bilgi["ses"] and _dilim_bos(ffprobe, cikti, "ses")
-        if sessiz_dilim and _sessiz_iz_ekle(ffmpeg, cikti, "mov", uzunluk, saat, gunluk):
-            shutil.copyfile(saat, cikti)
+        if sessiz_dilim:
+            if _sessiz_iz_ekle(ffmpeg, cikti, "mov", uzunluk, saat, gunluk):
+                shutil.copyfile(saat, cikti)
             saat.unlink(missing_ok=True)
         boyut_bayt = cikti.stat().st_size
         if boyut_bayt > BOYUT_SINIRI:
