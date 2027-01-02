@@ -173,7 +173,7 @@ def tek_komut(liste):
     """$(...) içindeki tek komutun sözcükleri; birden çok komut varsa boş liste."""
     if len(liste) != 1 or len(liste[0][0]) != 1:
         return []
-    return [''.join(p[1] for p in w.parcalar) if all(p[0] == 'duz' for p in w.parcalar) else '$'
+    return [''.join(p[1] if p[0] == 'duz' else '/tmp' for p in w.parcalar) if all(p[0] == 'duz' or p[1] == 'TMPDIR' for p in w.parcalar) else '$'
             for w in getattr(liste[0][0][0], 'sozcukler', None) or ()]
 
 
@@ -190,7 +190,7 @@ def degerlendir(sozcuk, d):
     yazi, akis, bol = '', Akis(), False
     ilk = sozcuk.parcalar[0] if sozcuk.parcalar else ('duz', '', True)
     atama = ATAMA.match(ilk[1]) if ilk[0] == 'duz' and not ilk[2] else None
-    for tur, deger, tirnakli in sozcuk.parcalar:
+    for sira, (tur, deger, tirnakli) in enumerate(sozcuk.parcalar, 1):
         if tur == 'duz':
             yazi += deger
         elif tur == 'ic':
@@ -206,7 +206,10 @@ def degerlendir(sozcuk, d):
                 akis += listeyi_denetle(deger, d.kopya(), Akis())
                 yazi += '$'
         else:
-            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban, '$': '?dongu', 'RANDOM': '?dongu'}.get(deger))
+            # Claude Code korumalı alanda (sandbox) geçici dosya için /tmp yerine $TMPDIR kullandırır. Tek başına geçmez:
+            # tanımlı değilse `cd "$TMPDIR"` olduğu yerde kalır.
+            altinda = str([*sozcuk.parcalar[sira:], ('duz', '')][0][1]).startswith('/')
+            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban, 'TMPDIR': '/tmp' if altinda else None, '$': '?dongu', 'RANDOM': '?dongu'}.get(deger))
             yazi += '$' + deger if bilinen is None else bilinen
             akis += d.akis.get(deger)
             bol |= bilinen is not None and not tirnakli and not atama
@@ -984,7 +987,7 @@ def karar(komut, dokum, cwd=None):
         return (f"DURDU ({islem}): silme kapısı. Kullanıcının bu işi isteyen cümlesini bul ve yeniden oku; 'eski', "
                 "'gereksiz', 'kullanmadığım' gibi sözcükler kapsamı daraltır, hedefler o kapsama uyuyor mu bak. "
                 "Uyuyorsa komutun başına KULLANICI_SOZU='<kullanıcının mesajından aynen parça>' ekleyip yeniden dene. "
-                "Kullanıcı bunu istemediyse çalıştırma, sor. Geçici dosyaları /tmp altında tutarsan rm serbest.")
+                "Kullanıcı bunu istemediyse çalıştırma, sor. Geçici dosyaları /tmp ya da $TMPDIR altında tutarsan rm serbest.")
     soz = norm(m.group(2) if m.group(1) is None else m.group(1).replace("'\\''", "'"))
     if sum(h.isalpha() for h in soz) < EN_AZ:
         return f'DURDU ({islem}): KULLANICI_SOZU çok kısa (en az {EN_AZ} harf).'
