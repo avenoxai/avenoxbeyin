@@ -67,9 +67,8 @@ class SearchTest(unittest.TestCase):
 
         narrow = self.store.context_for("codex", query, explicit=True, project="lab", budget_chars=1600)
         self.assertLessEqual(narrow["used_chars"], 1600)
-        # One window only: around the passage with the rarer word, which is why the note was found.
+        # The passage with the rarer word, which is why the note was found, and the other one where it fits.
         self.assertIn("Orchid adapter pending.", narrow["records"][0]["text"])
-        self.assertNotIn("[…]", narrow["records"][0]["text"])
 
     def test_a_narrow_excerpt_reads_on_below_a_heading_that_ends_the_found_passage(self):
         """A paragraph is one line in many notes, so its heading stays at the end of the passage before it."""
@@ -315,6 +314,25 @@ class SearchTest(unittest.TestCase):
                 (self.store.state_dir / "retrieval.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertEqual(self.ids(query), ["plan"])
                 self.assertIn("daily/Işık/2026-04-03", self.ids(query, False))
+
+    def test_a_section_of_a_long_note_is_found_like_a_note_of_its_own(self):
+        """Each heading begins a passage: what stands around a short section does not weaken it."""
+        fill = [f"## Gün {n}\n\n" + "\n".join(f"{i}. iş {n}{i}: liste, telefon, yürüyüş." for i in range(9)) + "\n" for n in range(6)]
+        for n, (question, answer) in enumerate((
+                ("kışlık lastikleri nereye bırakmıştık", "## Lastikler\n\nKışlıklar Selim ustanın deposunda, KOD0.\n"),
+                ("balkon camları için kiminle anlaşmıştık", "## Balkon\n\nCamları Yonca Cam takacak, KOD1.\n"))):
+            for kind, text in (("kisa", answer), ("uzun", "\n".join([*fill[:3], answer, *fill[3:]]))):
+                with self.subTest(question, kind=kind):
+                    self.write(f"{kind}{n}.md", text, project=f"{kind}{n}")
+                    found = self.store.retrieve(question, strict=True, project=f"{kind}{n}")["records"]
+                    self.assertIn(f"KOD{n}", found[0]["text"] if found else "")
+
+    def test_passages_cover_a_note_and_are_never_more_than_the_index_can_number(self):
+        for text in ("# A\n" * 40_000, "# A\n" + "b" * 2000 + "\n## C\n" + "d " * 50, LONG, "", "## X\nkısa"):
+            spans = core.passages({"text": text})
+            self.assertEqual("".join(text[start:end] for start, end in spans), text)
+            self.assertLessEqual(max(end - start for start, end in spans), core.PASSAGE)
+        self.assertLessEqual(len(core.passages({"text": ("#" + " a" * 9 + "\n") * 180_000})), 1 << core.BITS)
 
     def test_search_starts_with_the_previous_passage_module(self):
         import runpy

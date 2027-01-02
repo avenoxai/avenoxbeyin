@@ -461,7 +461,7 @@ class ContextShareTest(SmallVault):
     def test_dominant_rank1_falls_back_to_top(self):
         self.dossier(0, 'dominant', 'cobalt turbine calibration', title='Cobalt Turbine', filename='cobalt-turbine')
         for i in range(1, 5):
-            self.dossier(i, f'sec-{i}', 'cobalt turbine mention', title=f'Misc {i}')
+            self.dossier(i, f'sec-{i}', 'turbine mention', title=f'Misc {i}')
         self.cli('sync')
         top, balanced = (self.context('--share', share, query='cobalt turbine') for share in ('top', 'balanced'))
         self.assertEqual(balanced, top)

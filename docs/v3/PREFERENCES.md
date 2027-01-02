@@ -134,7 +134,7 @@ Varsayılan kapalıdır; Claude Code ve Codex'te yalnız son receipt, `off` seç
 - Yapıştırılan bağlantıda sayfa yolu ile `v` ve `id` değerleri aranır. Yanında en az iki konu kelimesi yazarsan soru metni öne geçer.
 - `api.fxtwitter.com` gibi noktalı adlar eşleşen notu öne taşır, tek başına yeni aday getirmez.
 - 1.500 karakteri ya da 120 kelimeyi aşan mesaj yapıştırılmış metin sayılır: en nadir 12 kelimeye bakılır ve bölüm bunlardan dördünü paylaşmalıdır.
-- Bölümler yaklaşık 900 karakterdir. Başlık, takma ad ve `facts` da aranır; öbür üst bilgi alanları aranmaz.
+- Uzun not başlıklarından bölünür, bir bölüm en çok 900 karakterdir. Başlık, takma ad ve `facts` da aranır; öbür üst bilgi alanları aranmaz.
 
 Not gelmediyse içinde geçen bir sözcükle [kendin ara](RUNTIME.md#açık-arama). Yanlış ya da eksik not gelmeye devam ederse `python3 beyin.py doctor` çalıştır. Sorun bildirirken sürümleri ve uyarının ilk mesajda mı sonra mı çıktığını yaz; not, istem ve ham günlük paylaşma.
 
