@@ -77,10 +77,12 @@ async function test() {
   };
   respond(search('fatura'), { sonuclar: [{ id: 'jan', baslik: 'Ocak', ozet: 'Fatura' }] });
   await flush();
+  get('onizleme').scrollTop = 300;  // the note opened before was read to its end
   get('arama-sonuclari').children[0].events.get('click')();
   respond(next('./api/kayit?id=jan'), { baslik: 'Ocak', kaynak: 'ocak.md', metin: 'Ocak faturası' });
   await flush();
   assert.equal(get('onizleme').textContent, 'Ocak faturası');
+  assert.equal(get('onizleme').scrollTop, 0, 'the next note opens at its start');
   respond(search('tatil'), { sonuclar: [] });
   await flush();
   assert.match(get('arama-sonuclari').text(), /Sonuç yok/);
