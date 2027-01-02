@@ -380,6 +380,26 @@ class DateTest(Base):
                 self.assertEqual(stored.get('completed_at'), '2026-03-04' if name == 'written' else None)
         self.assertEqual(self.counted(), ({'2026-03': 1, '2026-04': 1}, 2))
 
+    def test_a_status_edited_by_hand_after_an_update_is_the_one_that_counts(self):
+        for name, field in (('sade', 'durum: bekliyor'), ('simge', 'durum: ✅ Bitti  # usta geldi')):
+            self.write(name, field + '\noncelik: 2\n')
+        self.write('cumle', 'durum: bekliyor, usta salı gelecek\n')  # more than a status: the words stay
+        self.write('guvensiz', 'durum: untrusted\n')
+        self.engine.sync()
+        for name in ('sade', 'simge', 'cumle', 'guvensiz'):
+            self.update(1, name, status='active')
+        for name, kept in (('sade', ''), ('simge', '  # usta geldi')):
+            path = self.vault / f'tasks/{name}.md'
+            text = path.read_text(encoding='utf-8')
+            self.assertIn(f'status: "active"{kept}\noncelik: 2\n', text)
+            self.assertNotIn('durum', text)
+            path.write_text(text.replace('"active"', 'bitti'), encoding='utf-8')
+        self.engine.sync()
+        self.assertEqual({name: self.engine._record(name)['status'] for name in ('sade', 'simge')},
+                         {'sade': 'bitti', 'simge': 'bitti'})
+        self.assertEqual(self.stored('tasks/cumle.md')['durum'], 'bekliyor, usta salı gelecek')
+        self.assertEqual(self.stored('tasks/guvensiz.md')['durum'], 'untrusted')
+
     def test_task_create_dates_only_a_task_that_starts_and_ends_today(self):
         new = self.create(status='done')
         self.assertEqual(new['completed_at'], new['created_at'])
