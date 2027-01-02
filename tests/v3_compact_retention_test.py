@@ -576,6 +576,19 @@ class TopicFieldTest(unittest.TestCase):
         self.assertIn('IS_01', moved(topic(each, ''))['archive'])
         self.assertIn('KOD', moved(topic(NEWEST_FIRST, '**Açık kaynak:** KOD\n'))['archive'])
 
+    def test_an_unchecked_box_of_a_topic_stays_live_whatever_its_date(self):
+        boxes = ('- [ ] 2026-12-01 faturayı öde\n', '- [ ] Formu gönder (son gün 2026-12-02)\n', '- [ ] Elektriği taşı\n',
+                 '2. [ ] Ustayı ara\n', f'- 2026-12-01: Usta geldi. {DETAIL}\n  - [ ] Parçayı al\n')
+        for updates in (NEWEST_FIRST, NEWEST_FIRST[::-1]):
+            for box in boxes:
+                for position in (0, 10, 20):
+                    with self.subTest(box=box, position=position, updates=updates[0][:12]):
+                        result = moved(topic([*updates[:position], box, *updates[position:]], ''))
+                        self.assertIn(box, result['live'])
+                        self.assertGreater(result['moved_entries'], 10)
+        done = '- [x] 2026-12-01 faturayı ödedim\n'
+        self.assertIn(done, moved(topic([done, *NEWEST_FIRST], ''))['archive'])
+
     def test_the_opening_shows_the_same_next_step_after_compaction(self):
         for label in ('**Sonraki adım:**', '**Sonraki adım**:', '**Sonraki adımlar:**', '**Next steps**:',
                       '**Sonraki:**', 'Sıradaki:'):

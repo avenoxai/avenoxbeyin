@@ -105,7 +105,7 @@ Hiçbir metin silinmez ve model çağrılmaz. Arka planda kendiliğinden çalı�
   `**Durum:**` / `**Sonraki adım:**` / `**Açık:**` alanları yerinde kalır. Kart bölünmez.
 - Yalnız tarihli kayıtlar (`2026-10-12`, `12 Ekim 2026` veya `12.10.2026` ile başlayan başlık, paragraf, madde) ile
   `## Önceki` ve `## Kapalı` gibi bölümler (`## Tamamlananlar`, `## Biten konular`, `## Done` da olur) taşınır. Konunun
-  içindeki ileri tarihli kayıt (son tarih, planlanan adım) kalır.
+  içindeki ileri tarihli kayıt (son tarih, planlanan adım) ve işaretlenmemiş `- [ ]` bulunan kayıt kalır.
 - Arşiv `visibility: private` işaretlidir: aramaya girmez, gerekince dosyayı açarsın. Bu işareti kaldırırsan komut
   taşımayı durdurur (`needs_attention`).
 - `**Karar:**` satırları (yanı boşsa altındaki maddeler) ayrıca `Kararlar.md` dosyasına yazılır ve aramada bulunur, ama

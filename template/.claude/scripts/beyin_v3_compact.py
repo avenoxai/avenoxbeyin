@@ -84,6 +84,7 @@ OPEN_HEADING = "### Last-Session'dan taşınan açık işler"
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
 OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
 CHECKED_BOX = re.compile(r'\[[xX]\](?:[ \t]|$)')  # a checked task box; `[x](url)` is a link
+OPEN_BOX = re.compile(r'(?m)^[ \t>]*' + ITEM.pattern + r'+\[ \][ \t]')
 # A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
@@ -692,9 +693,10 @@ def plan(text, name, limit, pointer, active_sessions=None, now=None):
         # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
         protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
         protected.update(p for p in positions if parsed[p].get('field'))
-        if today and name == 'Threads.md':
-            # A deadline or a planned step is not old history: the nearest one would leave first.
-            protected.update(p for p in positions if parsed[p]['key'][0] > today)
+        if name == 'Threads.md':
+            # A deadline, a planned step or an unchecked box is not old history: the nearest one would leave first.
+            protected.update(p for p in positions if today and parsed[p]['key'][0] > today
+                             or OPEN_BOX.search(''.join(lines[parsed[p]['start']:parsed[p]['end']])))
 
     def terminated(line):
         return line if not line or line.endswith('\n') else line + newline
