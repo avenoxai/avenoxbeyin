@@ -580,6 +580,32 @@ class ComputersSyncTest(Base):
                 self.assertIn("git fetch failed: ", err)
                 self.assertIn("http://" + host, err)
 
+    def test_a_git_failure_says_why(self):
+        bare, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        real, answers = devices._git, {}
+
+        def refused(vault, *args, **kwargs):
+            if args[0] in answers:
+                return subprocess.CompletedProcess(args, 128, '', answers[args[0]])
+            return real(vault, *args, **kwargs)
+        (vault / "yeni.md").write_text("not\n", encoding="utf-8")
+        git(vault, "add", "yeni.md")
+        git(vault, "commit", "-qm", "yeni")
+        with mock.patch.object(devices, '_git', side_effect=refused):
+            # What Git 2.43 prints without a network, and GitHub for a large video.
+            answers['push'] = ("remote: error: File toplanti.mp4 is 150.00 MB; this exceeds GitHub's file size limit of "
+                               "100.00 MB\nTo github.com:ali/notlar.git\n ! [remote rejected] main -> main (pre-receive "
+                               "hook declined)\nerror: failed to push some refs to 'github.com:ali/notlar.git'\n")
+            result = devices._run_sync_once(vault, state, push=True, sync_callback=None)
+            self.assertEqual(result['status'], 'push_rejected')
+            self.assertIn('toplanti.mp4 is 150.00 MB', result['message'])
+            answers['fetch'] = ("ssh: Could not resolve hostname github.com: Name or service not known\n"
+                                "fatal: Could not read from remote repository.\n\nPlease make sure you have the correct "
+                                "access rights\nand the repository exists.\n")
+            with self.assertRaisesRegex(devices.DevicesError, 'git fetch failed: ssh: Could not resolve hostname'):
+                devices._run_sync_once(vault, state, push=False, sync_callback=None)
+
     def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
         _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
         devices.apply(vault_b, state_b, {"level": "computers"})
