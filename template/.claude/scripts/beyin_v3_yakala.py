@@ -2678,7 +2678,7 @@ def _clipper_text(vault, card):
     intro = intro.rsplit(closing, 1)[0].strip()
     if not intro:
         return '', None
-    if not rest:
+    if not rest or '\ntrust: untrusted\n' in head:  # no release that cut pages wrote that line: the rest is the person's
         return _CLIPPER_PRESERVED, _CLIPPER_EXISTING_NOTE
     if rest in intro:
         return intro, _CLIPPER_LEGACY_NOTE  # repaired by hand already
