@@ -946,7 +946,8 @@ def record_scope(record, scopes):
     """A blocked folder needs a more specific valid scope. Never fall back to its parent."""
     project = record.get("project")
     if isinstance(project, str) and project.strip():
-        return project
+        names, key = [name for _, name in scopes["folders"]], _scope_key(project)
+        return project if project in names else next((name for name in names if _scope_key(name) == key), project)
     source = _scope_key(str(record.get("source", "")))
     blocked = max((len(key) for key in scopes.get("blocked", ())
                    if key == "" or source.startswith(key + "/")), default=-1)
