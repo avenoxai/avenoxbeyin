@@ -56,6 +56,8 @@ DATE = re.compile(r'(?<!\d)' + _DATE, re.IGNORECASE)
 CLOCK = re.compile(r'(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.?\d)')
 ITEM = re.compile(r'(?:[-*+]|\d{1,3}[.)])[ \t]')
 LEADING = re.compile(r'(?:(?:[-*+>]|\d{1,3}[.)])[ \t]+)?[*_`\[(]*' + _DATE, re.IGNORECASE)
+# `Sözleşme 2025-09-01 tarihinde başladı`: the sentence goes on after the date.
+IN_SENTENCE = re.compile(r"['’ \t]*[^\W\d_]")
 _MARK = r'(?:\d{0,2}[^\w\s~][^\w\n~]*)?'  # an emoji, a number or bold before the name, as in _CLOSED_THREADS
 HISTORY = {'Last-Session.md': re.compile('(?i)## ' + _MARK + '(?:Previous|Önceki)'), 'Threads.md': _CLOSED_THREADS}
 # At or above this heading level a date names a container, never an entry.
@@ -618,8 +620,13 @@ def blocks(lines, name):
             found[-1]['field'] = True
             boundary = False
             continue
-        if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
+        text = unicodedata.normalize('NFC', bare)
+        if key and LEADING.match(text):
             begin('entry', index, key)
+        elif key and (boundary or ITEM.match(bare)):
+            # A sentence that goes on after its date is a fact of the topic, whatever the day: it stays.
+            stays = IN_SENTENCE.match(text, DATE.search(text).end()) and not CHECKED_BOX.search(text)
+            begin('static' if stays else 'entry', index, key)
         boundary = not bare.strip()
     if code and name == 'Threads.md' and found[-1]['kind'] == 'entry':
         found[-1]['field'] = True  # a block that never closes can hide current topics: the entry stays
