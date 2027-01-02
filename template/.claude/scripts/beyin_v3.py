@@ -2687,6 +2687,8 @@ def _clip_to(record, citation, room, query=None, project=None, near=()):
         start = 0
         if span:
             left, right, hit = span
+            if near and length >= near[0][1] - near[0][0]:
+                left, right = near[0]
             if length >= right - left:
                 center = (left + right) // 2
                 start = max(0, min(center - length // 2, len(text) - length))
@@ -2699,7 +2701,8 @@ def _clip_to(record, citation, room, query=None, project=None, near=()):
         else:
             high = length - 1
     second = text[slice(*near[1])].strip() if near[1:] and _locate_matching_passage(text, query, project, near=near[1]) else ""
-    if second not in best and (less := remaining - len(_json("\n\n[…]\n\n" + second)) + 2) >= TOP_CONTEXT_TEXT:
+    if second not in best and (less := remaining - len(_json("\n\n[…]\n\n" + second)) + 2) >= min(
+            TOP_CONTEXT_TEXT, len(_json(text[slice(*near[0])]))):
         best = _clip_to(record, citation, room - remaining + less, query, project, near[:1])["text"].removesuffix(CONTEXT_MARKER)
         best = "\n\n[…]\n\n".join((best, second) if near[0] < near[1] else (second, best))
     clipped["text"] = best + CONTEXT_MARKER
@@ -2712,6 +2715,13 @@ def _clipped_size(item, chars):
     if len(text) <= chars:
         return item.full
     clipped = dict(item.record, text=text[:chars] + CONTEXT_MARKER, text_truncated=True)
+    return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
+
+
+def _found_size(item, query):
+    """Cost of the passages that the search found in a note, capped like the one above."""
+    shown = "\n\n[…]\n\n".join(item.record["text"][slice(*span)] for span in _asked(query, item.record)[1:])
+    clipped = dict(item.record, text=shown + CONTEXT_MARKER, text_truncated=True)
     return min(item.full, len(_json(clipped)) + len(_json(item.citation)))
 
 
@@ -2942,10 +2952,11 @@ def pack_context(records, limit=5, budget_chars=8000, stale_count=0, query=None,
             if item.room < item.full and item.room < _clipped_size(item, BALANCED_MIN_TEXT):
                 return pack_context(records, limit, budget_chars, stale_count, query, project)
     else:
-        for item in admitted:
-            extra = min(spare, item.full - item.room)
-            item.room += extra
-            spare -= extra
+        for size in (lambda item: _found_size(item, query), lambda item: item.full):
+            for item in admitted:  # what was found in every note goes before the rest of the best one
+                extra = max(0, min(spare, size(item) - item.room))
+                item.room += extra
+                spare -= extra
 
     selected, citations, sources, selected_scores = [], [], [], []
     used, carry, clipped_any = 0, 0, False
